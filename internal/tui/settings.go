@@ -62,9 +62,9 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (a *App) localKeyMenu() (row, screen []menuItem) {
 	return []menuItem{
-		{label: "Copy key", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
+		{label: "Copy key", key: "c", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
 		a.revealKeyItem(),
-		{label: "New key", run: func() tea.Cmd { a.rotateLocalKey(); return nil }},
+		{label: "New key", key: "g", run: func() tea.Cmd { a.rotateLocalKey(); return nil }},
 	}, nil
 }
 
@@ -79,7 +79,7 @@ func (a *App) serviceMenu() (row, screen []menuItem) {
 	}
 	row = []menuItem{{label: label, run: func() tea.Cmd { a.runService(); return nil }}}
 	if st.Installed {
-		row = append(row, menuItem{label: "Uninstall", run: func() tea.Cmd { a.uninstallService(); return nil }})
+		row = append(row, menuItem{label: "Uninstall", key: "S", run: func() tea.Cmd { a.uninstallService(); return nil }})
 	}
 	return row, nil
 }
