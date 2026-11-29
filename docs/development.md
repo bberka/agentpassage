@@ -6,6 +6,7 @@
 |---|---|
 | `make check` | `gofmt`, `go vet`, `go test -race ./...`, and macOS and Windows builds. CI runs the same |
 | `make deploy` | Installs the current commit, restarts the user service and checks it serves that commit (Linux) |
+| `make lint` | staticcheck and govulncheck, run with `go run` at pinned versions. Needs network. CI runs it in a second job |
 | `make build` / `make install` | Builds `./apx` / installs it to `~/.local/bin` without restarting anything |
 | `make test`, `make bench`, `make size`, `make cross` | Tests, benchmarks, binary size, release binaries in `dist/` |
 | `apx routing explain <model>` | Shows which account a model would use, without spending quota |

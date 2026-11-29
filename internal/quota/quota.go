@@ -799,7 +799,7 @@ func extractGenericWindow(root map[string]any, keys ...string) *Window {
 			continue
 		}
 		used = math.Max(0, math.Min(100, used))
-		lbl := strings.Title(k)
+		lbl := strings.ToUpper(k[:1]) + k[1:]
 		if mins, okM := asFloat(sub["windowDurationMins"]); okM && mins > 0 {
 			lbl = FormatWindowLabel(int(mins))
 		}

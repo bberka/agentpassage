@@ -22,7 +22,6 @@
 
 - Fixtures for the fields T3 Code reads (see [t3-code-integration.md](t3-code-integration.md)).
 - TUI render tests at 80x24 and a wide size.
-- Run staticcheck and govulncheck in CI.
 
 ## Cleanup
 
