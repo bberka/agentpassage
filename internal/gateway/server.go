@@ -978,7 +978,7 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	if len(models) > 0 {
 		prevAvail := strings.Join(acct.AvailableModels, "\x00")
 		prevModels := strings.Join(acct.Models, "\x00")
-		acct.MergeDiscoveredModels(models)
+		acct.MergeDiscoveredModels(models, s.cfg.Accounts...)
 		if strings.Join(acct.AvailableModels, "\x00") != prevAvail ||
 			strings.Join(acct.Models, "\x00") != prevModels {
 			changed = true
@@ -1026,7 +1026,7 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 				continue
 			}
 			if len(models) > 0 {
-				disk.Accounts[i].MergeDiscoveredModels(models)
+				disk.Accounts[i].MergeDiscoveredModels(models, disk.Accounts...)
 			}
 			disk.Accounts[i].MergeModelLabels(labels)
 			if replaceEfforts {

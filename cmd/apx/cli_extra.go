@@ -84,7 +84,7 @@ func cmdModelsImportLocal(dataDir string) error {
 			if existing := cfg.FindAccount(id); existing != nil {
 				existing.BaseURL = sp.BaseURL
 				existing.AuthStyle = config.AuthNone
-				existing.MergeDiscoveredModels(hit.models)
+				existing.MergeDiscoveredModels(hit.models, cfg.Accounts...)
 				continue
 			}
 			cfg.Accounts = append(cfg.Accounts, config.AccountConfig{

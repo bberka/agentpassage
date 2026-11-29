@@ -284,12 +284,48 @@ func (a AccountConfig) EffectivePrefix() string {
 	return a.Name + "-"
 }
 
+// DuplicatesDirectModel reports whether an agent account's model ID
+// "<backend>/<model>" repeats a model that an enabled direct account of that
+// backend already serves. OpenCode's "ollama/dolphin-llama3:8b" is one such
+// duplicate when a direct "ollama" account serves "dolphin-llama3:8b".
+// Only agent accounts (ACP and CLI) are checked; siblings is the full account list.
+func DuplicatesDirectModel(agent AccountConfig, modelID string, siblings []AccountConfig) bool {
+	if agent.Kind != KindACP && agent.Kind != KindCLI {
+		return false
+	}
+	backend, model, ok := strings.Cut(modelID, "/")
+	if !ok || backend == "" || model == "" {
+		return false
+	}
+	for _, d := range siblings {
+		if !d.Enabled || d.ID == agent.ID || d.Backend != backend || d.Kind == KindACP || d.Kind == KindCLI {
+			continue
+		}
+		for _, m := range d.Models {
+			if strings.TrimSpace(m) == model {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // MergeDiscoveredModels updates AvailableModels with newly fetched models and enables
-// any model that has not been explicitly disabled.
-func (a *AccountConfig) MergeDiscoveredModels(fetched []string) {
+// any model that has not been explicitly disabled. A model new to the catalog that
+// DuplicatesDirectModel flags starts switched off and is written to DisabledModels.
+// Models already in the catalog keep their state, so a later refresh never
+// overrides a choice the user has made.
+func (a *AccountConfig) MergeDiscoveredModels(fetched []string, siblings ...AccountConfig) {
 	disabled := make(map[string]bool, len(a.DisabledModels))
 	for _, m := range a.DisabledModels {
 		disabled[m] = true
+	}
+	known := make(map[string]bool, len(a.AvailableModels)+len(a.Models))
+	for _, m := range a.AvailableModels {
+		known[m] = true
+	}
+	for _, m := range a.Models {
+		known[m] = true
 	}
 	seen := make(map[string]bool)
 	var catalog []string
@@ -307,11 +343,19 @@ func (a *AccountConfig) MergeDiscoveredModels(fetched []string) {
 	addCatalog(a.AvailableModels)
 	addCatalog(a.Models)
 
-	var enabled []string
+	var enabled, startOff []string
 	for _, m := range catalog {
-		if !disabled[m] {
-			enabled = append(enabled, m)
+		if disabled[m] {
+			continue
 		}
+		if !known[m] && DuplicatesDirectModel(*a, m, siblings) {
+			startOff = append(startOff, m)
+			continue
+		}
+		enabled = append(enabled, m)
+	}
+	if len(startOff) > 0 {
+		a.DisabledModels = append(append([]string(nil), a.DisabledModels...), startOff...)
 	}
 	// If real models were fetched from the provider, drop placeholder "default" unless it was returned by the provider.
 	if len(fetched) > 0 {

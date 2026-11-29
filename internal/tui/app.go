@@ -412,7 +412,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.setStatus("Model fetch failed: "+msg.err.Error(), true)
 			} else {
 				a.modelPicker.fetchErr = ""
-				a.modelPicker.mergeFetched(msg.models, true)
+				a.modelPicker.mergeDiscovered(msg.models)
 				a.setStatus(fmt.Sprintf("Loaded %d models (%d enabled)", len(a.modelPicker.models), a.modelPicker.enabledCount()), false)
 			}
 			return a, nil
@@ -421,7 +421,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && msg.accountID != "" && len(msg.models) > 0 {
 			cfg := a.srv.Config()
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
-				acct.MergeDiscoveredModels(msg.models)
+				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
 				_ = a.srv.ReloadConfig(cfg)
 				a.setStatus(fmt.Sprintf("Loaded %d models for %s/%s (%d enabled)", len(acct.AvailableModels), acct.Backend, acct.Name, len(acct.Models)), false)
 			}
@@ -453,7 +453,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				acct.MergeModelEfforts(msg.efforts)
 			}
 			if len(msg.models) > 0 {
-				acct.MergeDiscoveredModels(msg.models)
+				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
 			}
 			if acct.DisabledReason != "" {
 				acct.Enabled = true

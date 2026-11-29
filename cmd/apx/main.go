@@ -596,7 +596,7 @@ func cmdAdd(args []string) error {
 			return fmt.Errorf("connection test failed: %w (re-run with --no-test to add anyway)", err)
 		}
 		if len(discovered) > 0 {
-			acct.MergeDiscoveredModels(discovered)
+			acct.MergeDiscoveredModels(discovered, cfg.Accounts...)
 		}
 		fmt.Printf("Connection OK (%d enabled / %d total models).\n", len(acct.Models), len(acct.AvailableModels))
 	}
@@ -731,7 +731,7 @@ func cmdModels(args []string) error {
 				continue
 			}
 			replaceEfforts := a.Kind == config.KindACP && res.EffortsComplete
-			a.MergeDiscoveredModels(res.Models)
+			a.MergeDiscoveredModels(res.Models, cfg.Accounts...)
 			a.MergeModelLabels(res.Labels)
 			if replaceEfforts {
 				a.ReplaceModelEfforts(res.Efforts)
@@ -755,7 +755,7 @@ func cmdModels(args []string) error {
 						continue
 					}
 					if len(hit.models) > 0 {
-						a.MergeDiscoveredModels(hit.models)
+						a.MergeDiscoveredModels(hit.models, cfg.Accounts...)
 					}
 					a.MergeModelLabels(hit.labels)
 					if hit.replaceEfforts {

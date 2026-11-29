@@ -40,6 +40,8 @@ type modelPickerState struct {
 	enabled       map[string]bool     // concrete modelID -> enabled
 	modelEfforts  map[string][]string // optional ACP thought_level metadata
 	groupThinking bool
+	agent         config.AccountConfig   // account being edited; its discovered duplicates start off
+	siblings      []config.AccountConfig // all accounts, for the duplicate check
 	cursor        int
 	loading       bool
 	fetchErr      string
@@ -187,6 +189,23 @@ func (p *modelPickerState) mergeFetched(fetched []string, enableNew bool) {
 	sort.Strings(p.models)
 }
 
+// mergeDiscovered merges models returned by a fetch. A model new to the catalog
+// that duplicates a model a direct account serves starts switched off; models the
+// catalog already has keep their state.
+func (p *modelPickerState) mergeDiscovered(fetched []string) {
+	known := make(map[string]bool, len(p.models))
+	for _, m := range p.models {
+		known[m] = true
+	}
+	p.mergeFetched(fetched, true)
+	for _, m := range fetched {
+		m = strings.TrimSpace(m)
+		if m != "" && !known[m] && config.DuplicatesDirectModel(p.agent, m, p.siblings) {
+			p.enabled[m] = false
+		}
+	}
+}
+
 func (p *modelPickerState) filtered() []string {
 	q := strings.ToLower(strings.TrimSpace(p.searchInput.Value()))
 	if q == "" {
@@ -262,7 +281,7 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 				changed = true
 			}
 			if len(res.Models) > 0 {
-				acct.MergeDiscoveredModels(res.Models)
+				acct.MergeDiscoveredModels(res.Models, cfg.Accounts...)
 				changed = true
 				total += len(res.Models)
 			}
@@ -284,6 +303,7 @@ func (a *App) openAccountModelsModal(acct config.AccountConfig) tea.Cmd {
 		catalog = acct.Models
 	}
 	a.modelPicker = newModelPicker(acct.ID, "Models — "+acct.Backend+"/"+acct.Name, catalog, acct.Models)
+	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
 	a.modelPicker.groupThinking = !a.srv.Config().Catalog.ShowEffortVariants
 	a.modelPicker.modelEfforts = acct.ModelEfforts
 	a.modal = modalAccountModels
