@@ -30,46 +30,92 @@ func (a *App) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		total := len(a.currentQuotaRows(a.srv.LiveQuota().Accounts))
 		a.usageQuotaOffset = min(a.usageQuotaOffset+6, max(total-1, 0))
+	case "enter":
+		a.openMenu("Usage", a.usageMenu)
 	case "v":
-		a.usageTotalView = !a.usageTotalView
-		a.usageQuotaOffset = 0
-		if a.usageTotalView {
-			a.setStatus("Usage view -> total (pooled by provider)", false)
-		} else {
-			a.setStatus("Usage view -> accounts (per account)", false)
-		}
+		a.toggleUsageView()
 	case "u":
-		a.copyToClipboard("Usage Hub URL", a.srv.UsageHubURL(true))
+		a.copyUsageURL()
 	case "o":
-		url := a.srv.UsageHubURL(true)
-		if err := openBrowser(url); err != nil {
-			a.copyToClipboard("Usage Hub URL", url)
-			a.setStatus("Browser open failed; copied URL: "+a.srv.UsageHubURL(false), false)
-		} else {
-			a.setStatus("Opened Usage Hub in browser: "+a.srv.UsageHubURL(false), false)
-		}
+		a.openUsagePage()
 	case "t":
 		a.usageShow14d = !a.usageShow14d
 	case "p":
-		periods := []string{"all", "1h", "24h", "7d", "30d"}
-		cur := a.usagePeriod
-		if cur == "" {
-			cur = "all"
-		}
-		next := periods[0]
-		for i, p := range periods {
-			if p == cur {
-				next = periods[(i+1)%len(periods)]
-				break
-			}
-		}
-		a.usagePeriod = next
-		a.setStatus("Usage period -> "+next, false)
+		a.cycleUsagePeriod()
 	case "r", "R":
-		a.setStatus("Refreshing live subscription limits...", false)
-		return a, a.refreshQuotaCmd()
+		return a, a.refreshUsageLimits()
 	}
 	return a, nil
+}
+
+// usageMenu has no row to act on, so every item is for the whole screen.
+func (a *App) usageMenu() (row, screen []menuItem) {
+	view := "accounts"
+	if a.usageTotalView {
+		view = "total"
+	}
+	period := a.usagePeriod
+	if period == "" {
+		period = "all"
+	}
+	chart := "24h"
+	if a.usageShow14d {
+		chart = "14d"
+	}
+	return nil, []menuItem{
+		{label: "View", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
+		{label: "Period", value: period, stay: true, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
+		{label: "Chart range", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
+		{label: "Refresh limits", run: a.refreshUsageLimits},
+		{label: "Copy web page URL", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
+		{label: "Open web page", run: func() tea.Cmd { a.openUsagePage(); return nil }},
+	}
+}
+
+func (a *App) toggleUsageView() {
+	a.usageTotalView = !a.usageTotalView
+	a.usageQuotaOffset = 0
+	if a.usageTotalView {
+		a.setStatus("Usage view -> total (pooled by provider)", false)
+	} else {
+		a.setStatus("Usage view -> accounts (per account)", false)
+	}
+}
+
+func (a *App) copyUsageURL() {
+	a.copyToClipboard("Usage Hub URL", a.srv.UsageHubURL(true))
+}
+
+func (a *App) openUsagePage() {
+	url := a.srv.UsageHubURL(true)
+	if err := openBrowser(url); err != nil {
+		a.copyToClipboard("Usage Hub URL", url)
+		a.setStatus("Browser open failed; copied URL: "+a.srv.UsageHubURL(false), false)
+	} else {
+		a.setStatus("Opened Usage Hub in browser: "+a.srv.UsageHubURL(false), false)
+	}
+}
+
+func (a *App) cycleUsagePeriod() {
+	periods := []string{"all", "1h", "24h", "7d", "30d"}
+	cur := a.usagePeriod
+	if cur == "" {
+		cur = "all"
+	}
+	next := periods[0]
+	for i, p := range periods {
+		if p == cur {
+			next = periods[(i+1)%len(periods)]
+			break
+		}
+	}
+	a.usagePeriod = next
+	a.setStatus("Usage period -> "+next, false)
+}
+
+func (a *App) refreshUsageLimits() tea.Cmd {
+	a.setStatus("Refreshing live subscription limits...", false)
+	return a.refreshQuotaCmd()
 }
 
 // quotaRow is one line of the subscription limits table.
@@ -211,7 +257,7 @@ func pooledWindow(ws []*quota.Window) *quota.Window {
 	return &out
 }
 
-func openBrowser(url string) error {
+func openBrowserOS(url string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", url).Start()
