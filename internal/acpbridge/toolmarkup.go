@@ -22,6 +22,9 @@ var markupOpeners = []string{
 	"<invoke name=",
 	"<｜tool▁calls▁begin｜>",
 	"<｜tool▁call▁begin｜>",
+	// DeepSeek V4 writes DSML, seen with one bar and with two.
+	"<｜DSML｜",
+	"<｜｜DSML｜｜",
 }
 
 // markupGate drops tool-call markup written as text. Lines inside a fence
