@@ -106,7 +106,7 @@ func (a *App) updateRouting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // An index outside the rules leaves only the screen items.
 func (a *App) ruleMenu(idx int) menuBuilder {
 	return func() (row, screen []menuItem) {
-		screen = []menuItem{{label: "Add rule", run: a.addRule}}
+		screen = []menuItem{{label: "Add rule", key: "a", run: a.addRule}}
 		rules := a.srv.Config().Routing
 		if idx < 0 || idx >= len(rules) {
 			return nil, screen
@@ -137,16 +137,16 @@ func (a *App) ruleMenu(idx int) menuBuilder {
 			fallbacks = strings.Join(r.FallbackModels, ",")
 		}
 		row = []menuItem{
-			{label: "Strategy", value: r.Strategy, stay: true, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
-			{label: "Accounts", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
-			{label: "Project", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
-			{label: "Fallback models", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
+			{label: "Strategy", key: "s", value: r.Strategy, stay: true, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
+			{label: "Accounts", key: "e", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
+			{label: "Project", key: "p", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
+			{label: "Fallback models", key: "b", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
 			{label: "Retry on 429", value: onOff(r.AllowCrossAccountRetryOn429), run: func() tea.Cmd { a.toggleRule429Retry(idx); return nil }},
-			{label: "Quota limit", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
-			{label: "Thinking", value: effort, stay: true, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
-			{label: "System prompt", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
-			{label: "Cache", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
-			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},
+			{label: "Quota limit", key: "t", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
+			{label: "Thinking", key: "o", value: effort, stay: true, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
+			{label: "System prompt", key: "P", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
+			{label: "Cache", key: "c", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
+			{label: "Delete", key: "x", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},
 		}
 		return row, screen
 	}

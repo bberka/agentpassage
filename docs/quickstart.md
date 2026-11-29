@@ -12,6 +12,8 @@ apx status
 
 Open the interactive TUI with `apx` (press `enter` on a row for its actions and `?` for the keys), or add accounts via CLI:
 
+Each action in that menu shows its shortcut key on the right.
+
 ```sh
 # ACP subscription agent (isolated profile)
 apx add --kind acp --backend codex --name main

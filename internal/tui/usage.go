@@ -63,12 +63,12 @@ func (a *App) usageMenu() (row, screen []menuItem) {
 		chart = "14d"
 	}
 	return nil, []menuItem{
-		{label: "View", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
-		{label: "Period", value: period, stay: true, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
-		{label: "Chart range", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
-		{label: "Refresh limits", run: a.refreshUsageLimits},
-		{label: "Copy web page URL", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
-		{label: "Open web page", run: func() tea.Cmd { a.openUsagePage(); return nil }},
+		{label: "View", key: "v", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
+		{label: "Period", key: "p", value: period, stay: true, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
+		{label: "Chart range", key: "t", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
+		{label: "Refresh limits", key: "r", run: a.refreshUsageLimits},
+		{label: "Copy web page URL", key: "u", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
+		{label: "Open web page", key: "o", run: func() tea.Cmd { a.openUsagePage(); return nil }},
 	}
 }
 
