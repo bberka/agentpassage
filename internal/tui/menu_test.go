@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/service"
@@ -509,5 +511,122 @@ func TestMenuNavigation(t *testing.T) {
 	app.Update(escKey)
 	if app.modal != modalNone || app.menu != nil {
 		t.Errorf("esc did not close the menu: modal=%v", app.modal)
+	}
+}
+
+// menuKey is the key the menu should show for a table row. The space key is
+// shown as its name.
+func menuKey(key string) string {
+	if key == " " {
+		return "space"
+	}
+	return key
+}
+
+// TestMenuShowsTheShortcutOfEachItem checks the key column against the table
+// above. An item shows the key that triggers it, and an item the table gives no
+// key shows none.
+func TestMenuShowsTheShortcutOfEachItem(t *testing.T) {
+	for _, tc := range menuCases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newMenuApp(t, tc.screen, tc.down)
+			if tc.setup != nil {
+				tc.setup(app)
+			}
+			app.Update(enterKey)
+			last := len(tc.path) - 1
+			for _, label := range tc.path[:last] {
+				pickMenuItem(t, app, label)
+			}
+			var item *menuItem
+			for i := range app.menu.items {
+				if app.menu.items[i].label == tc.path[last] {
+					item = &app.menu.items[i]
+				}
+			}
+			if item == nil {
+				t.Fatalf("menu does not list %q: %v", tc.path[last], menuLabels(app))
+			}
+			if want := menuKey(tc.key); item.key != want {
+				t.Errorf("%q shows key %q, but its shortcut is %q", item.label, item.key, want)
+			}
+		})
+	}
+}
+
+// menuBody is one rendered line without the card border and the outer padding.
+func menuBody(line string) string {
+	return strings.TrimPrefix(strings.Trim(line, " │"), "> ")
+}
+
+// TestMenuRowsFitTheScreen renders the Accounts menu at two terminal sizes. No
+// line may be wider than the terminal, and each item line must end with its key.
+func TestMenuRowsFitTheScreen(t *testing.T) {
+	for _, size := range []struct{ width, height int }{{80, 24}, {160, 50}} {
+		app := newMenuApp(t, "2", 0)
+		app.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+		app.Update(enterKey)
+		name := fmt.Sprintf("%dx%d", size.width, size.height)
+
+		checked := 0
+		for i, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+			if w := lipgloss.Width(line); w > size.width {
+				t.Errorf("%s: line %d is %d cells wide: %q", name, i+1, w, line)
+			}
+			body := menuBody(line)
+			for _, it := range app.menu.items {
+				if it.key == "" || !strings.HasPrefix(body, it.label+" ") {
+					continue
+				}
+				fields := strings.Fields(body)
+				if fields[len(fields)-1] != it.key {
+					t.Errorf("%s: %q does not end with its key %q: %q", name, it.label, it.key, line)
+				}
+				checked++
+				break
+			}
+		}
+		// Short terminals scroll the list, so not every item is on screen.
+		if checked == 0 {
+			t.Errorf("%s: no item line with a key was rendered", name)
+		}
+	}
+}
+
+// TestMenuTruncatesALongLabelBeforeItsKey gives one item a label too long for
+// the card. It must be cut with an ellipsis on one line, and the key must still
+// end the line.
+func TestMenuTruncatesALongLabelBeforeItsKey(t *testing.T) {
+	long := strings.Repeat("Very long action name ", 4)
+	for _, size := range []struct{ width, height int }{{80, 24}, {160, 50}} {
+		app := newRenderApp(t)
+		app.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+		app.menu = &menuState{title: "Test", items: []menuItem{
+			{label: long, value: "on", key: "x"},
+			{label: "Short", key: "f"},
+		}}
+		app.modal = modalMenu
+		name := fmt.Sprintf("%dx%d", size.width, size.height)
+
+		var longLines, shortLines []string
+		for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+			if w := lipgloss.Width(line); w > size.width {
+				t.Errorf("%s: line is %d cells wide: %q", name, w, line)
+			}
+			switch body := menuBody(line); {
+			case strings.HasPrefix(body, "Very long"):
+				longLines = append(longLines, body)
+			case strings.HasPrefix(body, "Short"):
+				shortLines = append(shortLines, body)
+			}
+		}
+		if len(longLines) != 1 || !strings.Contains(longLines[0], "…") {
+			t.Errorf("%s: long label lines %q, want one line cut with an ellipsis", name, longLines)
+		} else if f := strings.Fields(longLines[0]); f[len(f)-1] != "x" {
+			t.Errorf("%s: long label line does not end with its key: %q", name, longLines[0])
+		}
+		if len(shortLines) != 1 || !strings.HasSuffix(shortLines[0], "f") {
+			t.Errorf("%s: short item lines %q, want one line ending with its key", name, shortLines)
+		}
 	}
 }
