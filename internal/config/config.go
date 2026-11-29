@@ -256,35 +256,45 @@ type LimitsConfig struct {
 	Balance float64 `toml:"balance,omitempty" json:"balance,omitempty"` // in the balance's currency
 }
 
+// ModelMeta is what a provider's model list said about one model. Free models
+// cost nothing, and TrainsOnPrompts marks a free model whose use needs the
+// provider's training opt-in.
+type ModelMeta struct {
+	Free            bool `toml:"free,omitempty" json:"free,omitempty"`
+	TrainsOnPrompts bool `toml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
+}
+
 type AccountConfig struct {
-	ID               string              `toml:"id"`
-	Name             string              `toml:"name"`
-	Kind             string              `toml:"kind"`    // "acp" or "api_key"
-	Backend          string              `toml:"backend"` // descriptor id or preset id
-	Enabled          bool                `toml:"enabled"`
-	DisabledReason   string              `toml:"disabled_reason,omitempty"`
-	BaseURL          string              `toml:"base_url,omitempty"`
-	AuthStyle        string              `toml:"auth_style,omitempty"` // bearer, anthropic, none
-	DefaultCwd       string              `toml:"default_cwd,omitempty"`
-	PermissionMode   string              `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
-	UseHostProfile   bool                `toml:"use_host_profile,omitempty"`
-	CustomCommand    []string            `toml:"custom_command,omitempty"`
-	CustomLogin      []string            `toml:"custom_login,omitempty"`
-	CustomEnv        map[string]string   `toml:"custom_env,omitempty"`
-	Models           []string            `toml:"models,omitempty"`           // enabled models served by this account
-	AvailableModels  []string            `toml:"available_models,omitempty"` // full discovered catalog for enable/disable toggling
-	DisabledModels   []string            `toml:"disabled_models,omitempty"`  // explicitly disabled models from the catalog
-	ModelLabels      map[string]string   `toml:"model_labels,omitempty"`     // upstream model id -> human display name (e.g. "fable" -> "Fable 5.2")
-	ModelEfforts     map[string][]string `toml:"model_efforts,omitempty"`    // upstream model id (or "*" default) -> ACP thought_level options (e.g. ["low","medium","high"])
-	ExposeMode       string              `toml:"expose_mode,omitempty"`      // "pool" (default), "prefix", "both"
-	ModelPrefix      string              `toml:"model_prefix,omitempty"`     // e.g. "a-", "b-" (defaults to "<name>-")
-	MaxConcurrency   int                 `toml:"max_concurrency"`
-	HourlyLimit      int                 `toml:"hourly_limit,omitempty"`
-	DailyLimit       int                 `toml:"daily_limit,omitempty"`
-	WeeklyLimit      int                 `toml:"weekly_limit,omitempty"`
-	DailyBudgetUSD   float64             `toml:"daily_budget_usd,omitempty"`
-	MonthlyBudgetUSD float64             `toml:"monthly_budget_usd,omitempty"`
-	Limits           *LimitsConfig       `toml:"limits,omitempty"`
+	ID               string               `toml:"id"`
+	Name             string               `toml:"name"`
+	Kind             string               `toml:"kind"`    // "acp" or "api_key"
+	Backend          string               `toml:"backend"` // descriptor id or preset id
+	Enabled          bool                 `toml:"enabled"`
+	DisabledReason   string               `toml:"disabled_reason,omitempty"`
+	BaseURL          string               `toml:"base_url,omitempty"`
+	AuthStyle        string               `toml:"auth_style,omitempty"` // bearer, anthropic, none
+	DefaultCwd       string               `toml:"default_cwd,omitempty"`
+	PermissionMode   string               `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
+	UseHostProfile   bool                 `toml:"use_host_profile,omitempty"`
+	CustomCommand    []string             `toml:"custom_command,omitempty"`
+	CustomLogin      []string             `toml:"custom_login,omitempty"`
+	CustomEnv        map[string]string    `toml:"custom_env,omitempty"`
+	Models           []string             `toml:"models,omitempty"`           // enabled models served by this account
+	AvailableModels  []string             `toml:"available_models,omitempty"` // full discovered catalog for enable/disable toggling
+	DisabledModels   []string             `toml:"disabled_models,omitempty"`  // explicitly disabled models from the catalog
+	ModelMeta        map[string]ModelMeta `toml:"model_meta,omitempty"`       // upstream model id -> what its provider's model list said
+	ModelLabels      map[string]string    `toml:"model_labels,omitempty"`     // upstream model id -> human display name (e.g. "fable" -> "Fable 5.2")
+	ModelEfforts     map[string][]string  `toml:"model_efforts,omitempty"`    // upstream model id (or "*" default) -> ACP thought_level options (e.g. ["low","medium","high"])
+	ExposeMode       string               `toml:"expose_mode,omitempty"`      // "pool" (default), "prefix", "both"
+	ModelPrefix      string               `toml:"model_prefix,omitempty"`     // e.g. "a-", "b-" (defaults to "<name>-")
+	MaxConcurrency   int                  `toml:"max_concurrency"`
+	HourlyLimit      int                  `toml:"hourly_limit,omitempty"`
+	DailyLimit       int                  `toml:"daily_limit,omitempty"`
+	WeeklyLimit      int                  `toml:"weekly_limit,omitempty"`
+	ExtraUsage       bool                 `toml:"extra_usage,omitempty"` // OpenCode Go pays past its meters with Console credit
+	DailyBudgetUSD   float64              `toml:"daily_budget_usd,omitempty"`
+	MonthlyBudgetUSD float64              `toml:"monthly_budget_usd,omitempty"`
+	Limits           *LimitsConfig        `toml:"limits,omitempty"`
 
 	// Sandbox limits the files the agent process can reach (Linux only, off
 	// by default). SandboxFolders are the folders sessions may work in;
@@ -459,6 +469,29 @@ func (a *AccountConfig) MergeDiscoveredModels(fetched []string, siblings ...Acco
 	}
 	a.AvailableModels = catalog
 	a.Models = enabled
+}
+
+// MergeModelMeta merges what a provider's model list said about its models.
+// Returns true if any entry was added or changed.
+func (a *AccountConfig) MergeModelMeta(meta map[string]ModelMeta) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	if a.ModelMeta == nil {
+		a.ModelMeta = make(map[string]ModelMeta, len(meta))
+	}
+	changed := false
+	for id, m := range meta {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if old, ok := a.ModelMeta[id]; !ok || old != m {
+			a.ModelMeta[id] = m
+			changed = true
+		}
+	}
+	return changed
 }
 
 // MergeModelLabels merges upstream display names (e.g. "fable" -> "Fable 5.2") onto the account.

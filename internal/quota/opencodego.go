@@ -11,8 +11,8 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 )
 
-// openCodeGoSource marks meters read from OpenCode Go. Routing ignores them:
-// see windowsForModel.
+// openCodeGoSource marks meters read from OpenCode Go. Routing uses them for
+// paid models only: see windowsForModel.
 const openCodeGoSource = "opencode-go-live"
 
 type openCodeGoMeter struct {

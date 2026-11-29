@@ -119,14 +119,30 @@ func (q AccountQuota) UsageForModel(upstreamModel string, now time.Time) ModelUs
 
 func (q AccountQuota) windowsForModel(upstreamModel string) (rank, all []*Window) {
 	if q.Source == openCodeGoSource {
-		// Go's meters don't cover its free models, which apx can't tell apart,
-		// and a plan with extra usage keeps serving past them. A weekly limit
-		// the user set on the account still applies.
+		// Go's meters cover paid models only. A free model, a plan with extra
+		// usage, and an account whose model list apx has not read yet all keep
+		// serving past them. A weekly limit the user set still applies.
+		var weekly *Window
 		if q.WeeklyLimit > 0 {
-			w := makeLocalWindow("Weekly", q.Local7d, q.WeeklyLimit, 10080)
-			return []*Window{w}, []*Window{w}
+			weekly = makeLocalWindow("Weekly", q.Local7d, q.WeeklyLimit, 10080)
 		}
-		return nil, nil
+		meta, known := q.ModelMeta[upstreamModel]
+		if q.ExtraUsage || !known || meta.Free {
+			if weekly == nil {
+				return nil, nil
+			}
+			return []*Window{weekly}, []*Window{weekly}
+		}
+		all := []*Window{q.Primary, q.Secondary}
+		for _, g := range q.Groups {
+			if g.ID != "" {
+				all = append(all, g.Primary, g.Secondary)
+			}
+		}
+		if weekly != nil {
+			all = append(all, weekly)
+		}
+		return all, all
 	}
 	if q.Backend == "agy" && len(q.Groups) > 0 {
 		gid := GroupForModel(q.Backend, upstreamModel)
@@ -194,17 +210,21 @@ type AccountQuota struct {
 	Primary     *Window      `json:"primary,omitempty"`
 	Secondary   *Window      `json:"secondary,omitempty"`
 	Groups      []QuotaGroup `json:"groups,omitempty"`
-	Local1h     int          `json:"local_1h_reqs"`
-	Local5h     int          `json:"local_5h_reqs"`
-	Local24h    int          `json:"local_24h_reqs"`
-	Local7d     int          `json:"local_7d_reqs"`
-	Tokens5h    int          `json:"tokens_5h"`
-	Tokens7d    int          `json:"tokens_7d"`
-	HourlyLimit int          `json:"hourly_limit,omitempty"`
-	DailyLimit  int          `json:"daily_limit,omitempty"`
-	WeeklyLimit int          `json:"weekly_limit,omitempty"`
-	CheckedAt   time.Time    `json:"checked_at,omitempty"`
-	Error       string       `json:"error,omitempty"`
+	// ModelMeta is the provider model list's cost and training data, keyed by
+	// upstream model ID. Go uses it to keep free models out of its meters.
+	ModelMeta   map[string]config.ModelMeta `json:"model_meta,omitempty"`
+	ExtraUsage  bool                        `json:"extra_usage,omitempty"` // Go serves past its meters from Console credit
+	Local1h     int                         `json:"local_1h_reqs"`
+	Local5h     int                         `json:"local_5h_reqs"`
+	Local24h    int                         `json:"local_24h_reqs"`
+	Local7d     int                         `json:"local_7d_reqs"`
+	Tokens5h    int                         `json:"tokens_5h"`
+	Tokens7d    int                         `json:"tokens_7d"`
+	HourlyLimit int                         `json:"hourly_limit,omitempty"`
+	DailyLimit  int                         `json:"daily_limit,omitempty"`
+	WeeklyLimit int                         `json:"weekly_limit,omitempty"`
+	CheckedAt   time.Time                   `json:"checked_at,omitempty"`
+	Error       string                      `json:"error,omitempty"`
 }
 
 type Report struct {
@@ -493,6 +513,9 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 		q.Source = "local-tracked"
 	}
 
+	q.ExtraUsage = acct.ExtraUsage
+	q.ModelMeta = cloneModelMeta(acct.ModelMeta)
+
 	f.mu.Lock()
 	f.cache[acct.ID] = q
 	f.mu.Unlock()
@@ -551,6 +574,8 @@ func (f *Fetcher) Report() Report {
 		q.HourlyLimit = a.HourlyLimit
 		q.DailyLimit = a.DailyLimit
 		q.WeeklyLimit = a.WeeklyLimit
+		q.ExtraUsage = a.ExtraUsage
+		q.ModelMeta = cloneModelMeta(a.ModelMeta)
 
 		// Populate local budget windows if the provider did not return live quota percentages.
 		if q.Primary == nil && a.HourlyLimit > 0 {
@@ -582,6 +607,17 @@ func (f *Fetcher) Report() Report {
 		UpdatedAt: updatedAt,
 		Accounts:  out,
 	}
+}
+
+func cloneModelMeta(meta map[string]config.ModelMeta) map[string]config.ModelMeta {
+	if meta == nil {
+		return nil
+	}
+	out := make(map[string]config.ModelMeta, len(meta))
+	for id, m := range meta {
+		out[id] = m
+	}
+	return out
 }
 
 func makeLocalWindow(label string, used, limit, mins int) *Window {

@@ -302,12 +302,24 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		return res, makeHTTPError(resp, body)
 	}
 
+	type price struct {
+		Price *float64 `json:"price"`
+	}
 	type listed struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		Type string `json:"type"`
 		// Each server shapes this its own way: Go sends an object, llama.cpp a list.
 		Capabilities json.RawMessage `json:"capabilities"`
+		Cost         struct {
+			Text struct {
+				Input  price `json:"input"`
+				Output price `json:"output"`
+			} `json:"text"`
+		} `json:"cost"`
+		Go *struct {
+			Training bool `json:"training"`
+		} `json:"go"`
 	}
 	var parsed struct {
 		Data   []listed `json:"data"`
@@ -328,6 +340,16 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		}
 		seen[id] = true
 		res.Models = append(res.Models, id)
+		input, output := m.Cost.Text.Input.Price, m.Cost.Text.Output.Price
+		if input != nil || output != nil || m.Go != nil {
+			if res.ModelMeta == nil {
+				res.ModelMeta = make(map[string]config.ModelMeta)
+			}
+			res.ModelMeta[id] = config.ModelMeta{
+				Free:            input != nil && *input == 0 && output != nil && *output == 0,
+				TrainsOnPrompts: m.Go != nil && m.Go.Training,
+			}
+		}
 		if preset.ModelType == "" {
 			return
 		}

@@ -451,6 +451,7 @@ func cmdAdd(args []string) error {
 	modelsCSV := fs.String("models", "", "comma-separated model IDs")
 	expose := fs.String("expose", config.ExposePool, "model exposure mode: pool, prefix, or both")
 	prefix := fs.String("prefix", "", "model prefix when expose=prefix|both (e.g. a-, b-)")
+	extraUsage := fs.Bool("extra-usage", false, "OpenCode Go: pay past the usage meters from Console credit")
 	noTest := fs.Bool("no-test", false, "skip live connection test")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -554,6 +555,7 @@ func cmdAdd(args []string) error {
 			ModelPrefix:    *prefix,
 			Models:         models,
 			MaxConcurrency: 8,
+			ExtraUsage:     *extraUsage,
 		}
 	} else if *kind == config.KindCLI {
 		desc, ok := reg.GetCLI(*backendID)
@@ -625,14 +627,15 @@ func cmdAdd(args []string) error {
 	if !*noTest && acct.Kind == config.KindAPIKey {
 		fmt.Printf("Testing %s/%s...\n", acct.Backend, acct.Name)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		discovered, err := srv.TestAccount(ctx, acct)
+		res, err := srv.DiscoverAccount(ctx, acct, nil)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("connection test failed: %w (re-run with --no-test to add anyway)", err)
 		}
-		if len(discovered) > 0 {
-			acct.MergeDiscoveredModels(discovered, cfg.Accounts...)
+		if len(res.Models) > 0 {
+			acct.MergeDiscoveredModels(res.Models, cfg.Accounts...)
 		}
+		acct.MergeModelMeta(res.ModelMeta)
 		fmt.Printf("Connection OK (%d enabled / %d total models).\n", len(acct.Models), len(acct.AvailableModels))
 	}
 

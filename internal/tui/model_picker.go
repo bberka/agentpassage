@@ -17,6 +17,7 @@ import (
 type fetchModelsMsg struct {
 	accountID string // empty when fetching during Add Account wizard Step 4
 	models    []string
+	meta      map[string]config.ModelMeta
 	err       error
 }
 
@@ -36,9 +37,10 @@ type modelPickerRow struct {
 type modelPickerState struct {
 	accountID     string // non-empty when editing an existing account; empty during Add Account wizard
 	title         string
-	models        []string            // full sorted concrete catalog
-	enabled       map[string]bool     // concrete modelID -> enabled
-	modelEfforts  map[string][]string // optional ACP thought_level metadata
+	models        []string                    // full sorted concrete catalog
+	enabled       map[string]bool             // concrete modelID -> enabled
+	modelMeta     map[string]config.ModelMeta // what the provider's model list said
+	modelEfforts  map[string][]string         // optional ACP thought_level metadata
 	groupThinking bool
 	agent         config.AccountConfig   // account being edited; its discovered duplicates start off
 	siblings      []config.AccountConfig // all accounts, for the duplicate check
@@ -233,6 +235,22 @@ func (p *modelPickerState) mergeDiscovered(fetched []string) {
 	}
 }
 
+// mergeMeta keeps what the model list said about each fetched model, so the
+// account saved from the wizard carries its free and training flags.
+func (p *modelPickerState) mergeMeta(meta map[string]config.ModelMeta) {
+	if len(meta) == 0 {
+		return
+	}
+	if p.modelMeta == nil {
+		p.modelMeta = make(map[string]config.ModelMeta, len(meta))
+	}
+	for id, m := range meta {
+		if id = strings.TrimSpace(id); id != "" {
+			p.modelMeta[id] = m
+		}
+	}
+}
+
 func (p *modelPickerState) filtered() []string {
 	q := strings.ToLower(strings.TrimSpace(p.searchInput.Value()))
 	if q == "" {
@@ -273,8 +291,8 @@ func (a *App) fetchModelsCmd(accountID string, acct config.AccountConfig, apiKey
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		models, err := a.srv.FetchModelsWithKey(ctx, acct, apiKey)
-		return fetchModelsMsg{accountID: accountID, models: models, err: err}
+		res, err := a.srv.DiscoverAccountWithKey(ctx, acct, apiKey)
+		return fetchModelsMsg{accountID: accountID, models: res.Models, meta: res.ModelMeta, err: err}
 	}
 }
 
@@ -297,6 +315,9 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 				continue
 			}
 			changed := false
+			if acct.MergeModelMeta(res.ModelMeta) {
+				changed = true
+			}
 			if len(res.Labels) > 0 && acct.MergeModelLabels(res.Labels) {
 				changed = true
 			}
@@ -331,6 +352,7 @@ func (a *App) openAccountModelsModal(acct config.AccountConfig) tea.Cmd {
 	}
 	a.modelPicker = newModelPicker(acct.ID, "Models — "+acct.Backend+"/"+acct.Name, catalog, acct.Models)
 	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
+	a.modelPicker.modelMeta = acct.ModelMeta
 	a.modelPicker.groupThinking = !a.srv.Config().Catalog.ShowEffortVariants
 	a.modelPicker.modelEfforts = acct.ModelEfforts
 	a.modal = modalAccountModels

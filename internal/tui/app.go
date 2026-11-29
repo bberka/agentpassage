@@ -82,6 +82,7 @@ type testResultMsg struct {
 	labels          map[string]string
 	efforts         map[string][]string
 	effortsComplete bool
+	meta            map[string]config.ModelMeta
 	err             error
 }
 
@@ -418,6 +419,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				a.modelPicker.fetchErr = ""
 				a.modelPicker.mergeDiscovered(msg.models)
+				a.modelPicker.mergeMeta(msg.meta)
 				if suffix := a.modelPicker.preselectSuffix; suffix != "" {
 					a.modelPicker.preselectOnly(msg.models, suffix)
 				}
@@ -430,6 +432,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cfg := a.srv.Config()
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
 				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
+				acct.MergeModelMeta(msg.meta)
 				_ = a.srv.ReloadConfig(cfg)
 				a.setStatus(fmt.Sprintf("Loaded %d models for %s/%s (%d enabled)", len(acct.AvailableModels), acct.Backend, acct.Name, len(acct.Models)), false)
 			}
@@ -452,6 +455,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cfg := a.srv.Config()
 		if acct := cfg.FindAccount(msg.accountID); acct != nil {
+			acct.MergeModelMeta(msg.meta)
 			if len(msg.labels) > 0 {
 				acct.MergeModelLabels(msg.labels)
 			}
@@ -1192,6 +1196,7 @@ func (a *App) testAccountCmd(acct config.AccountConfig) tea.Cmd {
 			labels:          res.Labels,
 			efforts:         res.Efforts,
 			effortsComplete: res.EffortsComplete,
+			meta:            res.ModelMeta,
 			err:             err,
 		}
 	}

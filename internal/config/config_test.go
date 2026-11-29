@@ -124,6 +124,60 @@ func TestAccountModelCatalogEnableDisableAndMerge(t *testing.T) {
 	}
 }
 
+func TestMergeModelMetaKeepsFreeAndTrainingFlags(t *testing.T) {
+	acct := AccountConfig{ID: "go", Kind: KindAPIKey, Backend: "opencode-go"}
+	if !acct.MergeModelMeta(map[string]ModelMeta{
+		"beam-free":               {Free: true},
+		"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		"kimi-k3":                 {},
+	}) {
+		t.Fatal("first merge should report a change")
+	}
+	if acct.MergeModelMeta(map[string]ModelMeta{
+		"beam-free":               {Free: true},
+		"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		"kimi-k3":                 {},
+	}) {
+		t.Fatal("an identical merge should report no change")
+	}
+	if !acct.ModelMeta["iceman-contributor-free"].Free || !acct.ModelMeta["iceman-contributor-free"].TrainsOnPrompts {
+		t.Fatalf("iceman meta = %+v", acct.ModelMeta["iceman-contributor-free"])
+	}
+	if acct.ModelMeta["kimi-k3"].Free {
+		t.Fatalf("paid model marked free: %+v", acct.ModelMeta["kimi-k3"])
+	}
+}
+
+func TestModelMetaAndExtraUsageRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	cfg.Accounts = []AccountConfig{{
+		ID: "go", Name: "default", Kind: KindAPIKey, Backend: "opencode-go", Enabled: true,
+		ExtraUsage: true,
+		ModelMeta: map[string]ModelMeta{
+			"beam-free":               {Free: true},
+			"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		},
+	}}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.Accounts[0]
+	if !got.ExtraUsage {
+		t.Error("extra usage was not saved")
+	}
+	if !got.ModelMeta["beam-free"].Free || got.ModelMeta["beam-free"].TrainsOnPrompts {
+		t.Errorf("beam-free meta = %+v", got.ModelMeta["beam-free"])
+	}
+	if m := got.ModelMeta["iceman-contributor-free"]; !m.Free || !m.TrainsOnPrompts {
+		t.Errorf("iceman meta = %+v", m)
+	}
+}
+
 func TestReplaceModelEffortsClearsStaleEntries(t *testing.T) {
 	acct := AccountConfig{
 		ID:      "claude-main",

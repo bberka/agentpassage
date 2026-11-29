@@ -144,8 +144,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 					s.recordEffortProbe(acct.ID)
 				}
 				replaceEfforts := acct.Kind == config.KindACP && res.EffortsComplete
-				if len(res.Models) > 0 || len(res.Labels) > 0 || len(res.Efforts) > 0 || replaceEfforts {
-					s.persistAccountMetadata(acct.ID, res.Models, res.Labels, res.Efforts, replaceEfforts)
+				if len(res.Models) > 0 || len(res.Labels) > 0 || len(res.Efforts) > 0 || len(res.ModelMeta) > 0 || replaceEfforts {
+					s.persistAccountMetadata(acct.ID, res.Models, res.Labels, res.Efforts, replaceEfforts, res.ModelMeta)
 				}
 			}
 			return res.Models, err
@@ -955,7 +955,7 @@ func sameModelSet(a, b []string) bool {
 	return true
 }
 
-func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string, replaceEfforts bool) {
+func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string, replaceEfforts bool, meta map[string]config.ModelMeta) {
 	s.mu.Lock()
 	idx := -1
 	for i := range s.cfg.Accounts {
@@ -973,6 +973,13 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	acct.Models = append([]string(nil), acct.Models...)
 	acct.AvailableModels = append([]string(nil), acct.AvailableModels...)
 	acct.DisabledModels = append([]string(nil), acct.DisabledModels...)
+	if acct.ModelMeta != nil {
+		cp := make(map[string]config.ModelMeta, len(acct.ModelMeta))
+		for k, v := range acct.ModelMeta {
+			cp[k] = v
+		}
+		acct.ModelMeta = cp
+	}
 	if acct.ModelLabels != nil {
 		cp := make(map[string]string, len(acct.ModelLabels))
 		for k, v := range acct.ModelLabels {
@@ -997,6 +1004,9 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 			strings.Join(acct.Models, "\x00") != prevModels {
 			changed = true
 		}
+	}
+	if acct.MergeModelMeta(meta) {
+		changed = true
 	}
 	if acct.MergeModelLabels(labels) {
 		changed = true
@@ -1042,6 +1052,7 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 			if len(models) > 0 {
 				disk.Accounts[i].MergeDiscoveredModels(models, disk.Accounts...)
 			}
+			disk.Accounts[i].MergeModelMeta(meta)
 			disk.Accounts[i].MergeModelLabels(labels)
 			if replaceEfforts {
 				disk.Accounts[i].ReplaceModelEfforts(efforts)
@@ -1054,18 +1065,22 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	})
 }
 
-// FetchModelsWithKey fetches all available models from an API-key, ACP, or direct CLI backend.
-func (s *Server) FetchModelsWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) ([]string, error) {
+// DiscoverAccountWithKey is DiscoverAccount for a draft account whose key is
+// not stored yet. It lists models only; agent accounts keep the old no-probe
+// path.
+func (s *Server) DiscoverAccountWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
 	switch acct.Kind {
 	case config.KindACP:
-		return s.acpBE.TestAccount(ctx, acct)
+		models, err := s.acpBE.TestAccount(ctx, acct)
+		return backend.DiscoveryResult{Models: models}, err
 	case config.KindCLI:
-		return s.cliBE.TestAccount(ctx, acct)
+		models, err := s.cliBE.TestAccount(ctx, acct)
+		return backend.DiscoveryResult{Models: models}, err
 	default:
 		if apiKey == "" {
 			apiKey, _ = s.secrets.Get(acct.ID)
 		}
-		return s.httpBE.TestAccount(ctx, acct, apiKey)
+		return s.httpBE.DiscoverAccount(ctx, acct, apiKey)
 	}
 }
 

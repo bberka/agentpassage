@@ -30,6 +30,9 @@ func printFreeSources(w io.Writer, rows []descriptors.FreeSourceStatus) {
 	fmt.Fprintln(tw, "SOURCE\tSTATE\tCATCH")
 	for _, r := range rows {
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Source.ID, r.State, r.Source.Catch)
+		for _, m := range r.Models {
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", m.ID, m.State, m.Note)
+		}
 	}
 	_ = tw.Flush()
 	fmt.Fprintln(w, "")

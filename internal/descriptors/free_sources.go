@@ -1,6 +1,10 @@
 package descriptors
 
-import "github.com/bberka/agentpassage/internal/config"
+import (
+	"sort"
+
+	"github.com/bberka/agentpassage/internal/config"
+)
 
 // FreeSourcesCheckedOn is the date the free sources below were checked against
 // each provider's own pages and live endpoints.
@@ -19,7 +23,12 @@ const (
 	FreeStateNeedsSignIn  = "needs sign-in"
 	FreeStateNeedsInstall = "needs install"
 	FreeStateByHand       = "install by hand"
+	FreeStateNeedsSetting = "needs setting"
 )
+
+// FreeGoTrainingSetting is the OpenCode Go workspace switch a free model that
+// trains on requests needs before it answers.
+const FreeGoTrainingSetting = "Allow paid endpoints that train on request data"
 
 // FreeSource is a place to get model use without paying. Ref is the preset ID
 // (api) or the ACP descriptor ID (agent). Catch is the cost in a few words.
@@ -86,6 +95,14 @@ var freeSources = []FreeSource{
 	},
 }
 
+// FreeModelStatus is one free model discovered from an API source's account.
+// Note is the setting a model needs before it answers.
+type FreeModelStatus struct {
+	ID    string
+	State string
+	Note  string
+}
+
 // FreeSourceStatus is one row of the free sources list.
 type FreeSourceStatus struct {
 	Source FreeSource
@@ -94,6 +111,9 @@ type FreeSourceStatus struct {
 	Install *ACPDescriptor
 	// Preset is set for API sources: the preset the add-account flow opens.
 	Preset *ProviderPreset
+	// Models lists the free models the source's account reported, when the
+	// provider's model list told apx which ones cost nothing.
+	Models []FreeModelStatus
 }
 
 // FreeSources lists every source with its state for the given accounts. A source
@@ -111,6 +131,7 @@ func FreeSources(reg *Registry, accounts []config.AccountConfig) []FreeSourceSta
 			if hasAccount(accounts, config.KindAPIKey, p.BackendID()) {
 				st.State = FreeStateReady
 			}
+			st.Models = freeModels(accounts, p.BackendID(), src.ID == "opencode-go")
 			out = append(out, st)
 		case FreeKindAgent:
 			d, ok := reg.GetACP(src.Ref)
@@ -133,6 +154,35 @@ func FreeSources(reg *Registry, accounts []config.AccountConfig) []FreeSourceSta
 			out = append(out, st)
 		}
 	}
+	return out
+}
+
+// freeModels collects the free models the accounts of one backend reported. A
+// Go model whose list says it trains on requests needs the workspace setting
+// before it answers, so it is not listed as ready.
+func freeModels(accounts []config.AccountConfig, backend string, goSource bool) []FreeModelStatus {
+	seen := make(map[string]FreeModelStatus)
+	for _, a := range accounts {
+		if a.Kind != config.KindAPIKey || a.Backend != backend {
+			continue
+		}
+		for id, meta := range a.ModelMeta {
+			if !meta.Free {
+				continue
+			}
+			m := FreeModelStatus{ID: id, State: FreeStateReady}
+			if goSource && meta.TrainsOnPrompts {
+				m.State = FreeStateNeedsSetting
+				m.Note = FreeGoTrainingSetting
+			}
+			seen[id] = m
+		}
+	}
+	out := make([]FreeModelStatus, 0, len(seen))
+	for _, m := range seen {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 

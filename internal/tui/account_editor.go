@@ -22,6 +22,7 @@ type accountEditorState struct {
 	exposeMode     string
 	permissionMode string
 	useHostProfile bool
+	extraUsage     bool
 }
 
 func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
@@ -76,6 +77,7 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		exposeMode:     expose,
 		permissionMode: acct.PermissionMode,
 		useHostProfile: acct.UseHostProfile,
+		extraUsage:     acct.ExtraUsage,
 	}
 	a.modal = modalEditAccount
 	return textinput.Blink
@@ -83,6 +85,9 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 
 func (ed *accountEditorState) fieldCount() int {
 	if ed.kind == config.KindAPIKey {
+		if ed.backend == "opencode-go" {
+			return 8 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, extraUsage
+		}
 		return 7 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode
 	}
 	return 9 // name, cwd, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, permMode, hostProfile
@@ -145,7 +150,11 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.exposeMode = config.ExposePool
 				}
-			case 7: // permissionMode
+			case 7: // extraUsage, or permissionMode for agent accounts
+				if ed.kind == config.KindAPIKey {
+					ed.extraUsage = !ed.extraUsage
+					break
+				}
 				switch ed.permissionMode {
 				case config.PermDeny:
 					ed.permissionMode = config.PermAsk
@@ -243,6 +252,7 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		}
 		acct.ModelPrefix = prefix
 		acct.ExposeMode = ed.exposeMode
+		acct.ExtraUsage = ed.extraUsage
 		acct.MaxConcurrency = maxConc
 		acct.DailyBudgetUSD = dailyBudget
 		acct.MonthlyBudgetUSD = monthlyBudget
@@ -374,7 +384,13 @@ func (a *App) viewAccountEditorModal() string {
 	}
 
 	renderToggle(6, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
-	if ed.kind != config.KindAPIKey {
+	if ed.kind == config.KindAPIKey && ed.backend == "opencode-go" {
+		extra := "off"
+		if ed.extraUsage {
+			extra = "on"
+		}
+		renderToggle(7, "Extra Usage", extra, "(space: on / off; pays past the meters)")
+	} else if ed.kind != config.KindAPIKey {
 		renderToggle(7, "Permissions", ed.permissionMode, "(space: deny / ask / auto-approve)")
 		prof := "isolated profile"
 		if ed.useHostProfile {

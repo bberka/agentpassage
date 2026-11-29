@@ -66,6 +66,36 @@ func TestFreeSourceAPIStateFollowsAccounts(t *testing.T) {
 	}
 }
 
+// A Go free model whose list says it trains on requests is not ready until the
+// workspace allows training endpoints. Other free models stay ready, and paid
+// models are not in the free list.
+func TestFreeSourceGoListsFreeModelsAndTheirSetting(t *testing.T) {
+	emptyPath(t)
+	reg, _ := LoadRegistry(t.TempDir())
+	accounts := []config.AccountConfig{{
+		Kind: config.KindAPIKey, Backend: "opencode-go",
+		ModelMeta: map[string]config.ModelMeta{
+			"beam-free":               {Free: true},
+			"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+			"kimi-k3":                 {},
+		},
+	}}
+	row := findFree(t, FreeSources(reg, accounts), "opencode-go")
+	if row.State != FreeStateReady {
+		t.Fatalf("source state = %q, want %q", row.State, FreeStateReady)
+	}
+	if len(row.Models) != 2 {
+		t.Fatalf("free models = %+v, want beam-free and iceman only", row.Models)
+	}
+	if row.Models[0].ID != "beam-free" || row.Models[0].State != FreeStateReady {
+		t.Errorf("first model = %+v, want beam-free ready", row.Models[0])
+	}
+	ice := row.Models[1]
+	if ice.ID != "iceman-contributor-free" || ice.State != FreeStateNeedsSetting || ice.Note != FreeGoTrainingSetting {
+		t.Errorf("iceman = %+v, want needs setting with %q", ice, FreeGoTrainingSetting)
+	}
+}
+
 func TestFreeSourceAgentStateInstallThenSignIn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake binary is a shell script")

@@ -1378,6 +1378,7 @@ func (a *App) submitAddAccount() (tea.Model, tea.Cmd) {
 		acct.AvailableModels = catalog
 		acct.Models = enabled
 		acct.DisabledModels = disabled
+		acct.MergeModelMeta(a.modelPicker.modelMeta)
 	}
 
 	cfg := a.srv.Config()

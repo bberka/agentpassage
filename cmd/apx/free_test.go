@@ -30,3 +30,28 @@ func TestPrintFreeSourcesOneRowPerSource(t *testing.T) {
 		t.Error("missing the add hint")
 	}
 }
+
+// A free model that needs a workspace setting is listed under its source with
+// that setting, not printed as ready.
+func TestPrintFreeSourcesListsFreeModels(t *testing.T) {
+	rows := []descriptors.FreeSourceStatus{{
+		Source: descriptors.FreeSource{ID: "opencode-go", Catch: "usage cap"},
+		State:  descriptors.FreeStateReady,
+		Models: []descriptors.FreeModelStatus{
+			{ID: "beam-free", State: descriptors.FreeStateReady},
+			{ID: "iceman-contributor-free", State: descriptors.FreeStateNeedsSetting, Note: descriptors.FreeGoTrainingSetting},
+		},
+	}}
+	var buf bytes.Buffer
+	printFreeSources(&buf, rows)
+	out := buf.String()
+	if !strings.Contains(out, "iceman-contributor-free") || !strings.Contains(out, descriptors.FreeStateNeedsSetting) {
+		t.Fatalf("iceman not marked as needing a setting:\n%s", out)
+	}
+	if !strings.Contains(out, descriptors.FreeGoTrainingSetting) {
+		t.Errorf("setting text missing:\n%s", out)
+	}
+	if !strings.Contains(out, "beam-free") {
+		t.Errorf("ready free model missing:\n%s", out)
+	}
+}
