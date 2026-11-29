@@ -851,8 +851,8 @@ func (a *App) renderFooter() string {
 		switch a.modal {
 		case modalLimits:
 			hints = []string{
+				a.styles.KeyHint("↑/↓", "period"),
 				a.styles.KeyHint("tab", "next"),
-				a.styles.KeyHint("←/→", "period"),
 				a.styles.KeyHint("enter", "save"),
 				a.styles.KeyHint("ctrl+a", "allow more"),
 				a.styles.KeyHint("esc", "cancel"),
@@ -1028,7 +1028,11 @@ func (a *App) View() string {
 	banners := a.renderBanners()
 	footer := a.renderFooter()
 
-	chromeLines := lipgloss.Height(topBar) + len(banners) + lipgloss.Height(footer)
+	chromeLines := lipgloss.Height(topBar) + lipgloss.Height(footer)
+	for _, b := range banners {
+		// A banner can wrap onto several rows at narrow widths.
+		chromeLines += lipgloss.Height(b)
+	}
 	bodyHeight := max(a.height-chromeLines, 10)
 
 	var body string

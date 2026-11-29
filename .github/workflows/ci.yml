@@ -17,3 +17,14 @@ jobs:
         run: make check
       - name: Build static binary
         run: make build && ls -lh apx
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          # staticcheck and govulncheck need a newer Go than go.mod asks for.
+          go-version: stable
+      - name: Static analysis and vulnerability scan
+        run: make lint

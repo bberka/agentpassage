@@ -360,6 +360,142 @@ func TestACPBridgeCleanModelDisplayNames(t *testing.T) {
 	}
 }
 
+func TestACPBridgeAPIKeyToolMarkup(t *testing.T) {
+	const fence = "```"
+	cases := []struct {
+		name   string
+		chunks []string
+		fail   bool
+		// text is assistant text that must be present. absent must not be streamed.
+		text   string
+		absent string
+	}{
+		{
+			name:   "tool_call",
+			chunks: []string{"<tool_call>{\"name\":\"read_file\"}</tool_call>"},
+			fail:   true,
+			absent: "<tool_call>",
+		},
+		{
+			name:   "function_calls",
+			chunks: []string{"<function_calls>\n<invoke name=\"read_file\">\n</invoke>\n</function_calls>"},
+			fail:   true,
+			absent: "<function_calls>",
+		},
+		{
+			name:   "deepseek",
+			chunks: []string{"<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>read_file<｜tool▁calls▁end｜>"},
+			fail:   true,
+			absent: "tool▁calls▁begin",
+		},
+		{
+			name:   "normal",
+			chunks: []string{"the answer is 4"},
+			text:   "the answer is 4",
+		},
+		{
+			name:   "fenced",
+			chunks: []string{"Example:\n" + fence + "\n<tool_call>{\"name\":\"read_file\"}</tool_call>\n" + fence + "\n"},
+			text:   "<tool_call>",
+		},
+		{
+			name:   "split",
+			chunks: []string{"<tool_", "call>{\"name\":\"read_file\"}</tool_call>"},
+			fail:   true,
+			absent: "<tool_",
+		},
+		{
+			name:   "mid sentence",
+			chunks: []string{"Wrap the call in a ", "<tool_call> tag like this."},
+			text:   "Wrap the call in a <tool_call> tag like this.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, c := range tc.chunks {
+					payload, _ := json.Marshal(c)
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\n", payload)
+				}
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			}))
+			defer up.Close()
+
+			dir := t.TempDir()
+			cfg := config.Default()
+			cfg.Accounts = []config.AccountConfig{{
+				ID: "ds", Name: "main", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true,
+				BaseURL: up.URL + "/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposePool,
+				Models: []string{"deepseek-chat"}, MaxConcurrency: 2,
+			}}
+			sec := secrets.NewFileOnly(dir)
+			reg, _ := descriptors.LoadRegistry(dir)
+			gw := gateway.New(dir, cfg, sec, reg, nil)
+
+			var lines []map[string]any
+			runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+				send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+				_ = readLine()
+				send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}`)
+				newRes := readLine()
+				sid, _ := newRes["result"].(map[string]any)["sessionId"].(string)
+				send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"deepseek/deepseek-chat"}}`, sid))
+				_ = readLine()
+				send(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"read the file"}]}}`, sid))
+				for {
+					m := readLine()
+					lines = append(lines, m)
+					if id, ok := m["id"].(float64); ok && id == 4 {
+						break
+					}
+				}
+			})
+
+			var streamed strings.Builder
+			var result map[string]any
+			for _, m := range lines {
+				if id, ok := m["id"].(float64); ok && id == 4 {
+					result = m
+					continue
+				}
+				params, _ := m["params"].(map[string]any)
+				update, _ := params["update"].(map[string]any)
+				content, _ := update["content"].(map[string]any)
+				if text, _ := content["text"].(string); text != "" {
+					streamed.WriteString(text)
+				}
+			}
+			got := streamed.String()
+			if tc.absent != "" && strings.Contains(got, tc.absent) {
+				t.Fatalf("streamed markup %q in:\n%s", tc.absent, got)
+			}
+			if tc.text != "" && !strings.Contains(got, tc.text) {
+				t.Fatalf("missing %q in:\n%s", tc.text, got)
+			}
+			errObj, _ := result["error"].(map[string]any)
+			resObj, _ := result["result"].(map[string]any)
+			if tc.fail {
+				msg, _ := errObj["message"].(string)
+				if msg != toolMarkupMessage {
+					t.Fatalf("prompt error %q, result %#v", msg, result)
+				}
+				if resObj != nil {
+					t.Fatalf("failed turn still has a result: %#v", result)
+				}
+				return
+			}
+			if errObj != nil {
+				t.Fatalf("turn failed: %#v", result)
+			}
+			if resObj["stopReason"] != "end_turn" {
+				t.Fatalf("stopReason %#v", result)
+			}
+		})
+	}
+}
+
 func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()

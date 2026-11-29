@@ -26,6 +26,14 @@ check:
 	GOOS=darwin go build ./...
 	GOOS=windows go build ./...
 
+# Static analysis and known-vulnerability scan. Needs network for the vuln DB,
+# so it is not part of check. Both tools are pinned to their latest releases,
+# which declare Go 1.26, so CI runs this job on the stable Go release.
+.PHONY: lint
+lint:
+	go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
 # Install the committed, pushed build and verify the running service (Linux).
 deploy:
 	./scripts/deploy.sh

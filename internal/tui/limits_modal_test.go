@@ -51,3 +51,34 @@ func TestLimitsModalSavesAccountLimits(t *testing.T) {
 		t.Fatalf("saved %+v, %v", saved.Accounts[0].Limits, err)
 	}
 }
+
+func TestLimitsModalSelectsPace(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.UI.OnboardingComplete = true
+	cfg.UI.HostAuthPromptDismissed = true
+	cfg.Accounts = []config.AccountConfig{{ID: "claude-a", Name: "a", Kind: config.KindACP, Backend: "claude", Enabled: true}}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(20, dir, sec.KnownSecrets)
+	defer logs.Close()
+	app := New(gateway.New(dir, cfg, sec, reg, logs))
+	defer app.Close()
+	app.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	press := func(keys ...tea.KeyMsg) {
+		for _, k := range keys {
+			app.Update(k)
+		}
+	}
+	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+	press(runes("2"), runes("L"))
+	view := app.View()
+	if strings.Contains(view, "‹") || !strings.Contains(view, "pace") || !strings.Contains(view, "period") {
+		t.Fatalf("picker:\n%s", view)
+	}
+	press(tea.KeyMsg{Type: tea.KeyUp}, tea.KeyMsg{Type: tea.KeyEnter})
+	got := app.srv.Config().Accounts[0].Limits
+	if got == nil || got.Every != "pace" {
+		t.Fatalf("limits %+v", got)
+	}
+}

@@ -65,6 +65,30 @@ func TestLoadSaveAndProfileIsolation(t *testing.T) {
 	}
 }
 
+func TestPaceModeRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	cfg.Limits = LimitsConfig{Every: "pace", Weekly: 20}
+	cfg.Accounts = []AccountConfig{{
+		ID: "claude-a", Name: "a", Kind: KindACP, Backend: "claude", Enabled: true,
+		Limits: &LimitsConfig{Every: "pace", Monthly: 5},
+	}}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Limits.Every != "pace" || loaded.Limits.Weekly != 20 {
+		t.Fatalf("default limits %+v", loaded.Limits)
+	}
+	got := loaded.Accounts[0].Limits
+	if got == nil || got.Every != "pace" || got.Monthly != 5 || got.Weekly != 0 {
+		t.Fatalf("account limits %+v", got)
+	}
+}
+
 func TestAccountModelCatalogEnableDisableAndMerge(t *testing.T) {
 	acct := AccountConfig{
 		ID:      "deepseek-default",
