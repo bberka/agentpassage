@@ -190,6 +190,15 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	}
 	s.httpBE.SetHeaderHook(s.quota.RecordHTTPHeaders)
 	if logs != nil {
+		s.httpBE.SetStartLog(func(acct config.AccountConfig, message string, err error) {
+			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "start", Account: acct.Backend + "/" + acct.Name, Message: message}
+			if err != nil {
+				e.Level, e.Error = logbuf.LevelWarn, err.Error()
+			}
+			logs.Add(e)
+		})
+	}
+	if logs != nil {
 		logs.RegisterSecret(cfg.Server.LocalKey)
 		for _, k := range cfg.Server.APIKeys {
 			logs.RegisterSecret(k.Key)
@@ -267,6 +276,10 @@ func (s *Server) Usage() *usage.Tracker           { return s.usage }
 func (s *Server) Health() *health.Checker         { return s.health }
 func (s *Server) Quota() *quota.Fetcher           { return s.quota }
 func (s *Server) DataDir() string                 { return s.dataDir }
+
+// StopStartCommands stops account start commands that are still running. An
+// apx process that serves requests calls it before it exits.
+func (s *Server) StopStartCommands() { s.httpBE.Close() }
 
 func (s *Server) ReloadConfig(cfg *config.Config) error {
 	if cfg == nil {
@@ -827,6 +840,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.running = false
 	s.mu.Unlock()
 	s.acpBE.Close()
+	s.httpBE.Close()
 	if s.health != nil {
 		s.health.Stop()
 	}

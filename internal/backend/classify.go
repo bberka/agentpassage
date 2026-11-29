@@ -1,6 +1,9 @@
 package backend
 
 import (
+	"context"
+	"errors"
+	"net"
 	"regexp"
 	"strings"
 )
@@ -38,4 +41,11 @@ func ClassifyAgentError(err error) error {
 	default:
 		return &BackendError{Kind: ErrKindTransient, StatusCode: 502, Message: strings.TrimSpace(msg), Cause: err}
 	}
+}
+
+// IsDialError reports whether err is a failure to connect, as when nothing is
+// listening at the address. A caller that gave up is not one.
+func IsDialError(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, context.Canceled)
 }

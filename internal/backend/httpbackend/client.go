@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -39,6 +38,7 @@ type Client struct {
 	replyIdle  time.Duration
 	hookMu     sync.RWMutex
 	onHeaders  func(config.AccountConfig, http.Header)
+	start      starter
 }
 
 func New() *Client {
@@ -78,7 +78,26 @@ func (c *Client) postChat(ctx context.Context, acct config.AccountConfig, apiKey
 	return c.send(ctx, acct, apiKey, path, body, accept, name, value)
 }
 
+// send posts body to the account. When the account has a start command and
+// its server is not listening, it starts the server and posts once more.
 func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept, header, value string) (*http.Response, error) {
+	resp, err := c.sendOnce(ctx, acct, apiKey, path, body, accept, header, value)
+	if err != nil {
+		retry, startErr := c.StartIfDown(ctx, acct, apiKey, err)
+		if startErr != nil {
+			return nil, startErr
+		}
+		if retry {
+			resp, err = c.sendOnce(ctx, acct, apiKey, path, body, accept, header, value)
+		}
+	}
+	if err != nil {
+		return nil, sendError(acct, err)
+	}
+	return resp, nil
+}
+
+func (c *Client) sendOnce(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept, header, value string) (*http.Response, error) {
 	limit := c.replyIdle
 	if accept == "text/event-stream" {
 		limit = c.streamIdle
@@ -102,7 +121,7 @@ func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, pa
 	if err != nil {
 		err = watch.explain(err)
 		watch.stop()
-		return nil, sendError(acct, err)
+		return nil, err
 	}
 	watch.body = resp.Body
 	resp.Body = watch
@@ -121,8 +140,7 @@ func sendError(acct config.AccountConfig, err error) *backend.BackendError {
 // Unreachable explains a failure to connect to the account's server, which for
 // a local one usually means it isn't started. It returns nil for other errors.
 func Unreachable(acct config.AccountConfig, err error) *backend.BackendError {
-	var op *net.OpError
-	if !errors.As(err, &op) || op.Op != "dial" || errors.Is(err, context.Canceled) {
+	if !backend.IsDialError(err) {
 		return nil
 	}
 	host := acct.BaseURL
@@ -359,7 +377,9 @@ func (c *Client) DiscoverAccount(ctx context.Context, acct config.AccountConfig,
 	if be, ok := backend.AsBackendError(err); ok && be.StatusCode == http.StatusNotFound && len(acct.Models) > 0 {
 		testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		_, err2 := c.Complete(testCtx, acct, apiKey, backend.ChatRequest{
+		probed := acct
+		probed.StartCommand = nil // a probe never starts the server
+		_, err2 := c.Complete(testCtx, probed, apiKey, backend.ChatRequest{
 			Model:         acct.Models[0],
 			UpstreamModel: acct.Models[0],
 			Messages:      []backend.Message{{Role: "user", Content: "ping"}},
