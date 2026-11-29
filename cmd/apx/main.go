@@ -653,12 +653,28 @@ func cmdList(args []string) error {
 		fmt.Printf("  %-20s %-8s %-8s expose=%-8s models=%d\n", a.Backend+"/"+a.Name, a.Kind, state, a.ExposeMode, len(a.Models))
 	}
 
-	fmt.Printf("\nModels (%d):\n", len(models))
+	chatCount, imageCount := 0, 0
+	for _, m := range models {
+		if m.IsImage() {
+			imageCount++
+		} else {
+			chatCount++
+		}
+	}
+	if imageCount > 0 {
+		fmt.Printf("\nModels (%d, %d image):\n", chatCount, imageCount)
+	} else {
+		fmt.Printf("\nModels (%d):\n", chatCount)
+	}
 	if len(models) == 0 {
 		fmt.Println("  (none)")
 	}
 	for _, m := range models {
-		fmt.Printf("  %-36s %-30s (%s)\n", m.ID, router.Label(m), m.Kind)
+		if m.IsImage() {
+			fmt.Printf("  %-36s %-30s (%s, image model)\n", m.ID, router.Label(m), m.Kind)
+		} else {
+			fmt.Printf("  %-36s %-30s (%s)\n", m.ID, router.Label(m), m.Kind)
+		}
 	}
 	return nil
 }
@@ -690,13 +706,40 @@ func cmdModels(args []string) error {
 			if len(catalog) == 0 {
 				catalog = a.Models
 			}
-			fmt.Printf("%s/%s (%d enabled / %d total):\n", a.Backend, a.Name, len(a.Models), len(catalog))
+			chatEnabled, imageEnabled := 0, 0
+			for _, m := range a.Models {
+				if config.IsImageModel(a.Backend, m) {
+					imageEnabled++
+				} else {
+					chatEnabled++
+				}
+			}
+			chatTotal, imageTotal := 0, 0
+			for _, m := range catalog {
+				if config.IsImageModel(a.Backend, m) {
+					imageTotal++
+				} else {
+					chatTotal++
+				}
+			}
+			switch {
+			case imageTotal == 0:
+				fmt.Printf("%s/%s (%d enabled / %d total):\n", a.Backend, a.Name, chatEnabled, chatTotal)
+			case chatTotal == 0:
+				fmt.Printf("%s/%s (%d image enabled / %d image total):\n", a.Backend, a.Name, imageEnabled, imageTotal)
+			default:
+				fmt.Printf("%s/%s (%d enabled / %d total, %d image):\n", a.Backend, a.Name, chatEnabled, chatTotal, imageEnabled)
+			}
 			for _, m := range catalog {
 				st := "enabled "
 				if disabled[m] {
 					st = "disabled"
 				}
-				fmt.Printf("  [%s] %s\n", st, m)
+				if config.IsImageModel(a.Backend, m) {
+					fmt.Printf("  [%s] %s (image model)\n", st, m)
+				} else {
+					fmt.Printf("  [%s] %s\n", st, m)
+				}
 			}
 		}
 		return nil
