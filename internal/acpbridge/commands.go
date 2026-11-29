@@ -72,6 +72,8 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 		ReasoningEffort: bs.effort,
 		MCPServers:      bs.mcpServers,
 		HostTools:       s.hostTools(),
+		Messages:        append([]backend.Message(nil), bs.history...),
+		ResumeSession:   bs.agentSession,
 		Stream:          true,
 		SessionKey:      bs.id,
 		Cwd:             bs.cwd,
