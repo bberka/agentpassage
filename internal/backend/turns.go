@@ -56,6 +56,18 @@ func ContinueSession(stored string, req ChatRequest) (next string, ok bool) {
 	return addTurn(earlier, newest), stored == earlier
 }
 
+// HistorySum returns the turn hash for all user messages in messages, matching
+// the value ContinueSession stores after the last of them has been answered.
+func HistorySum(messages []Message) string {
+	sum := ""
+	for _, m := range messages {
+		if m.Role == "user" {
+			sum = addTurn(sum, m.Content)
+		}
+	}
+	return sum
+}
+
 func addTurn(sum, message string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(sum+"\x00"+message)))
 }

@@ -8,7 +8,31 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// MaxAgentSessionAge is how long a persisted upstream agent session ID stays
+// eligible for resume across restarts before it is treated as stale and dropped.
+const MaxAgentSessionAge = 30 * 24 * time.Hour
+
+// AgentSession records an upstream ACP agent session so a conversation can
+// resume it across bridge restarts when the account and history still match.
+type AgentSession struct {
+	AccountID string    `json:"account_id,omitempty"`
+	SessionID string    `json:"session_id,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
+	History   string    `json:"history,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
+}
+
+// Expired reports whether the saved session reference is missing a timestamp or
+// older than MaxAgentSessionAge.
+func (s AgentSession) Expired(now time.Time) bool {
+	if s.UpdatedAt.IsZero() {
+		return true
+	}
+	return now.Sub(s.UpdatedAt) > MaxAgentSessionAge
+}
 
 // DiscoveryResult holds metadata returned by probing an upstream account.
 // EffortsComplete is true only when every model was probed without error or timeout.
@@ -40,8 +64,14 @@ type ChatRequest struct {
 	HostTools bool
 	// OnCommands receives the slash commands an agent offers in this
 	// conversation's session, as the JSON list it sent. Only local ACP hosts set it.
-	OnCommands  func(commands json.RawMessage)
-	Messages    []Message
+	OnCommands func(commands json.RawMessage)
+	// ResumeSession is a persisted upstream agent session for this conversation.
+	// An ACP backend may resume it when the account, cwd, and history match.
+	ResumeSession *AgentSession
+	// OnSession reports the upstream agent session after a turn succeeds or is
+	// cleanly cancelled, so the caller can persist it across restarts.
+	OnSession func(AgentSession)
+	Messages  []Message
 	Stream      bool
 	Temperature *float64
 	MaxTokens   int

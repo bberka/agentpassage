@@ -39,10 +39,13 @@ type initializeResult struct {
 		Version string `json:"version"`
 	} `json:"agentInfo"`
 	AgentCapabilities struct {
+		LoadSession        bool                 `json:"loadSession"`
 		PromptCapabilities promptCapabilities   `json:"promptCapabilities"`
 		MCPCapabilities    hostmcp.Capabilities `json:"mcpCapabilities"`
 		Session            struct {
-			Close json.RawMessage `json:"close"`
+			Close  json.RawMessage `json:"close"`
+			Load   json.RawMessage `json:"load"`
+			Resume json.RawMessage `json:"resume"`
 		} `json:"sessionCapabilities"`
 	} `json:"agentCapabilities"`
 }
@@ -56,6 +59,12 @@ type promptCapabilities struct {
 }
 
 type sessionNewParams struct {
+	Cwd        string `json:"cwd"`
+	MCPServers []any  `json:"mcpServers"`
+}
+
+type sessionLoadParams struct {
+	SessionID  string `json:"sessionId"`
 	Cwd        string `json:"cwd"`
 	MCPServers []any  `json:"mcpServers"`
 }
@@ -78,7 +87,7 @@ type configOption struct {
 type sessionNewResult struct {
 	SessionID     string         `json:"sessionId"`
 	ConfigOptions []configOption `json:"configOptions,omitempty"`
-	Models        *struct {
+	Models *struct {
 		CurrentModelID  string `json:"currentModelId"`
 		AvailableModels []struct {
 			ModelID string `json:"modelId"`
@@ -86,6 +95,9 @@ type sessionNewResult struct {
 			Name    string `json:"name"`
 		} `json:"availableModels"`
 	} `json:"models,omitempty"`
+	Modes *struct {
+		CurrentModeID string `json:"currentModeId"`
+	} `json:"modes,omitempty"`
 }
 
 type setConfigOptionParams struct {

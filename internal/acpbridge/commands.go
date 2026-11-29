@@ -67,11 +67,18 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 	s.sessMu.Lock()
 	previous := bs.prepared
 	bs.prepared = done
+	var resume *backend.AgentSession
+	if bs.agentSession != nil {
+		cp := *bs.agentSession
+		resume = &cp
+	}
 	req := backend.ChatRequest{
 		Model:           bs.model,
 		ReasoningEffort: bs.effort,
 		MCPServers:      bs.mcpServers,
 		HostTools:       s.hostTools(),
+		Messages:        append([]backend.Message(nil), bs.history...),
+		ResumeSession:   resume,
 		Stream:          true,
 		SessionKey:      bs.id,
 		Cwd:             bs.cwd,

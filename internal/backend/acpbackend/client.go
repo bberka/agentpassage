@@ -209,16 +209,22 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
-	w, sess, reused, err := m.openSession(ctx, acct, req)
+	w, sess, reused, err := m.openSession(ctx, acct, req, false)
 	if err != nil {
 		return err
 	}
+	keepSession := false
 	defer func() {
-		// A failed turn may be missing from the session, so a later request
-		// replays the full history into a fresh one.
-		w.releaseSession(req, sess, err == nil)
-		if err == nil {
+		// Keep the session when the turn succeeded or the agent confirmed a
+		// clean cancel (and is still alive). Otherwise drop it so a later
+		// request replays the full history into a fresh session.
+		ok := keepSession && w.alive()
+		saved, kept := w.releaseSession(req, sess, ok)
+		if kept {
 			backend.RecordAnswer(req.SessionKey, acct.ID)
+			if req.OnSession != nil {
+				req.OnSession(saved)
+			}
 		}
 	}()
 
@@ -232,6 +238,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	var cbMu sync.Mutex
 	var quotaReply string
 	unregister := w.registerStream(sess.id, func(update json.RawMessage) {
+		if ctx.Err() != nil {
+			return
+		}
 		delta, thought, passthrough := extractUpdateParts(update, toolMode)
 		if delta == "" && thought == "" && !passthrough {
 			return
@@ -267,13 +276,15 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	}
 	blocks = append(blocks, attachmentBlocks(ctx, atts, w.promptCaps)...)
 
-	resRaw, err := w.call(ctx, "session/prompt", sessionPromptParams{
+	resRaw, cancelled, err := w.callPrompt(ctx, sessionPromptParams{
 		SessionID: sess.id,
 		Prompt:    blocks,
 	})
 	if err != nil {
+		if cancelled {
+			return err
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			_ = w.notify("session/cancel", sessionCancelParams{SessionID: sess.id})
 			return ctx.Err()
 		}
 		return backend.ClassifyAgentError(err)
@@ -310,17 +321,21 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			CacheWriteTokens: u.CachedWriteTokens,
 		}
 	}
-	return cb(backend.StreamChunk{
+	if err := cb(backend.StreamChunk{
 		Usage:        used,
 		FinishReason: finish,
 		ToolsIgnored: req.HasTools,
 		SessionID:    sess.id,
-	})
+	}); err != nil {
+		return err
+	}
+	keepSession = true
+	return nil
 }
 
 // openSession returns the account's agent process and the session req runs in.
 // reused says the session already holds the earlier turns.
-func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*worker, *acpSession, bool, error) {
+func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, isPrepare bool) (*worker, *acpSession, bool, error) {
 	if acct.Backend == "pi" && !acct.UseHostProfile {
 		m.dropWorkerUnless(acct.ID, req.HostTools)
 	}
@@ -350,7 +365,7 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 			mcpServers = m.withHostMCP(mcpServers, acct.Backend, cwd, w.mcpCaps)
 		}
 	}
-	sess, reused, err := w.acquireSession(ctx, req, cwd, mcpServers)
+	sess, reused, err := w.acquireSession(ctx, req, cwd, mcpServers, isPrepare)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -516,6 +531,8 @@ type worker struct {
 	promptCaps promptCapabilities   // set once at initialize
 	mcpCaps    hostmcp.Capabilities // set once at initialize
 	canClose   bool                 // set once at initialize
+	canResume  bool                 // set once at initialize
+	canLoad    bool                 // set once at initialize
 
 	cmdMu     sync.Mutex
 	commands  map[string]json.RawMessage       // upstream sessionId -> latest command list
@@ -595,8 +612,9 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 	_ = json.Unmarshal(initRaw, &initRes)
 	w.promptCaps = initRes.AgentCapabilities.PromptCapabilities
 	w.mcpCaps = initRes.AgentCapabilities.MCPCapabilities
-	closeCap := string(initRes.AgentCapabilities.Session.Close)
-	w.canClose = closeCap != "" && closeCap != "null" && closeCap != "false"
+	w.canClose = hasCapability(initRes.AgentCapabilities.Session.Close)
+	w.canResume = hasCapability(initRes.AgentCapabilities.Session.Resume)
+	w.canLoad = initRes.AgentCapabilities.LoadSession || hasCapability(initRes.AgentCapabilities.Session.Load)
 
 	if mgr.logs != nil {
 		c := w.promptCaps
@@ -717,6 +735,85 @@ func (w *worker) call(ctx context.Context, method string, params any) (json.RawM
 			return nil, fmt.Errorf("RPC error %d: %s", resp.Error.Code, resp.Error.Message)
 		}
 		return resp.Result, nil
+	}
+}
+
+// cancelWaitTimeout is how long callPrompt waits after sending session/cancel
+// for the agent to confirm stopReason == "cancelled" before dropping the session.
+const cancelWaitTimeout = 5 * time.Second
+
+func hasCapability(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != "false"
+}
+
+func (w *worker) callPrompt(ctx context.Context, params sessionPromptParams) (resRaw json.RawMessage, cancelled bool, err error) {
+	id := fmt.Sprintf("%d", w.nextID.Add(1))
+	idRaw := json.RawMessage(id)
+	pRaw, err := json.Marshal(params)
+	if err != nil {
+		return nil, false, err
+	}
+
+	ch := make(chan rpcMessage, 1)
+	w.pendingMu.Lock()
+	if w.closed.Load() {
+		w.pendingMu.Unlock()
+		return nil, false, errors.New("ACP worker exited")
+	}
+	w.pending[id] = ch
+	w.pendingMu.Unlock()
+
+	if err := w.writeJSON(rpcMessage{
+		JSONRPC: "2.0",
+		ID:      idRaw,
+		Method:  "session/prompt",
+		Params:  pRaw,
+	}); err != nil {
+		w.pendingMu.Lock()
+		delete(w.pending, id)
+		w.pendingMu.Unlock()
+		return nil, false, err
+	}
+
+	select {
+	case <-ctx.Done():
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			w.pendingMu.Lock()
+			delete(w.pending, id)
+			w.pendingMu.Unlock()
+			return nil, false, ctx.Err()
+		}
+		_ = w.notify("session/cancel", sessionCancelParams{SessionID: params.SessionID})
+		timer := time.NewTimer(cancelWaitTimeout)
+		defer timer.Stop()
+		select {
+		case resp, ok := <-ch:
+			if ok && resp.Error == nil {
+				var res sessionPromptResult
+				if json.Unmarshal(resp.Result, &res) == nil && strings.EqualFold(res.StopReason, "cancelled") {
+					return resp.Result, true, ctx.Err()
+				}
+			}
+			return nil, false, ctx.Err()
+		case <-w.doneCh:
+			return nil, false, ctx.Err()
+		case <-timer.C:
+			w.pendingMu.Lock()
+			delete(w.pending, id)
+			w.pendingMu.Unlock()
+			return nil, false, ctx.Err()
+		}
+	case <-w.doneCh:
+		return nil, false, errors.New("ACP worker exited unexpectedly")
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, false, errors.New("ACP worker closed")
+		}
+		if resp.Error != nil {
+			return nil, false, fmt.Errorf("RPC error %d: %s", resp.Error.Code, resp.Error.Message)
+		}
+		return resp.Result, false, nil
 	}
 }
 
@@ -913,9 +1010,45 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 	if res.SessionID == "" {
 		return nil, fmt.Errorf("ACP agent returned empty sessionId")
 	}
+	return w.buildSession(res.SessionID, cwd, res), nil
+}
 
+func (w *worker) resumeSession(ctx context.Context, sessionID, cwd string, mcpServers []any) (*acpSession, error) {
+	method := ""
+	switch {
+	case w.canResume:
+		method = "session/resume"
+	case w.canLoad:
+		method = "session/load"
+	default:
+		return nil, errors.New("ACP agent does not advertise session/resume or session/load")
+	}
+	if mcpServers == nil {
+		mcpServers = []any{}
+	}
+	w.clearConfigOptions(sessionID)
+	resRaw, err := w.call(ctx, method, sessionLoadParams{
+		SessionID:  sessionID,
+		Cwd:        cwd,
+		MCPServers: mcpServers,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var res sessionNewResult
+	if len(resRaw) > 0 {
+		_ = json.Unmarshal(resRaw, &res)
+	}
+	sid := strings.TrimSpace(res.SessionID)
+	if sid == "" {
+		sid = sessionID
+	}
+	return w.buildSession(sid, cwd, res), nil
+}
+
+func (w *worker) buildSession(sid, cwd string, res sessionNewResult) *acpSession {
 	s := &acpSession{
-		id:          res.SessionID,
+		id:          sid,
 		cwd:         cwd,
 		modelLabels: make(map[string]string),
 	}
@@ -967,6 +1100,9 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 			s.currentMode = strings.TrimSpace(opt.CurrentValue)
 		}
 	}
+	if s.currentMode == "" && res.Modes != nil {
+		s.currentMode = strings.TrimSpace(res.Modes.CurrentModeID)
+	}
 	if res.Models != nil {
 		if s.modelConfigID == "" {
 			s.useSetModel = true
@@ -982,7 +1118,7 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 			}
 		}
 	}
-	return s, nil
+	return s
 }
 
 func isThoughtLevelOption(opt configOption) bool {
@@ -1267,23 +1403,33 @@ func (w *worker) forgetSession(sessionKey string) {
 	}
 }
 
-// releaseSession ends a turn. The session stays only if the turn succeeded and
-// it is still the one kept for the conversation.
-func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bool) {
+// releaseSession ends a turn. The session stays only if the turn succeeded or
+// was cleanly cancelled and it is still the one kept for the conversation.
+func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bool) (backend.AgentSession, bool) {
 	w.sessMu.Lock()
 	sess.busy = false
 	kept := req.SessionKey != "" && w.sessions[req.SessionKey] == sess
+	var saved backend.AgentSession
 	if kept && ok {
 		sess.fresh = false
 		sess.history, _ = backend.ContinueSession(sess.history, req)
 		sess.lastUsed = time.Now()
+		saved = backend.AgentSession{
+			AccountID: w.account().ID,
+			SessionID: sess.id,
+			Cwd:       sess.cwd,
+			History:   sess.history,
+			UpdatedAt: sess.lastUsed,
+		}
 	} else if kept {
 		delete(w.sessions, req.SessionKey)
 	}
 	w.sessMu.Unlock()
 	if !kept || !ok {
 		w.closeSession(sess)
+		return backend.AgentSession{}, false
 	}
+	return saved, true
 }
 
 // closeSession frees a session apx will not use again.
@@ -1305,7 +1451,7 @@ func (w *worker) closeSession(sess *acpSession) {
 
 // takeSession returns the session to continue req in, or nil when it needs a
 // new one. keep says whether that new one may be stored for the conversation.
-func (w *worker) takeSession(req backend.ChatRequest, cwd string) (sess *acpSession, keep bool) {
+func (w *worker) takeSession(req backend.ChatRequest, cwd string, isPrepare bool) (sess *acpSession, keep bool) {
 	var closing []*acpSession
 	w.sessMu.Lock()
 	for key, s := range w.sessions {
@@ -1316,7 +1462,12 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string) (sess *acpSess
 	}
 	keep = req.SessionKey != ""
 	if s, ok := w.sessions[req.SessionKey]; ok && keep {
-		_, continues := backend.ContinueSession(s.history, req)
+		var continues bool
+		if isPrepare {
+			continues = s.history == backend.HistorySum(req.Messages)
+		} else {
+			_, continues = backend.ContinueSession(s.history, req)
+		}
 		switch {
 		case s.busy:
 			// Another turn holds it; two prompts can't share a session.
@@ -1335,10 +1486,50 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string) (sess *acpSess
 	return sess, keep
 }
 
-func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cwd string, mcpServers []any) (*acpSession, bool, error) {
+func (w *worker) canResumeRef(ref *backend.AgentSession, cwd string, req backend.ChatRequest, isPrepare bool) bool {
+	if ref == nil || ref.SessionID == "" || ref.History == "" {
+		return false
+	}
+	acctID := w.account().ID
+	if ref.AccountID != acctID || ref.Cwd != cwd {
+		return false
+	}
+	if ref.Expired(time.Now()) {
+		return false
+	}
+	if backend.AnsweredElsewhere(req.SessionKey, acctID) {
+		return false
+	}
+	if isPrepare {
+		return ref.History == backend.HistorySum(req.Messages)
+	}
+	_, ok := backend.ContinueSession(ref.History, req)
+	return ok
+}
+
+func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cwd string, mcpServers []any, isPrepare bool) (*acpSession, bool, error) {
 	upstreamModel, reasoningEffort, acpMode := req.UpstreamModel, req.ReasoningEffort, req.ACPMode
-	sess, keep := w.takeSession(req, cwd)
+	sess, keep := w.takeSession(req, cwd, isPrepare)
 	reused := sess != nil && !sess.fresh
+
+	if sess == nil && keep && (w.canResume || w.canLoad) && w.canResumeRef(req.ResumeSession, cwd, req, isPrepare) {
+		resumed, err := w.resumeSession(ctx, req.ResumeSession.SessionID, cwd, mcpServers)
+		if err == nil {
+			sess = resumed
+			reused = true
+			w.sessMu.Lock()
+			sess.busy, sess.fresh, sess.host, sess.history, sess.lastUsed = true, false, req.HostTools, req.ResumeSession.History, time.Now()
+			w.sessions[req.SessionKey] = sess
+			w.sessMu.Unlock()
+		} else {
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			if w.mgr.logs != nil {
+				w.mgr.logs.Warn("acp", fmt.Sprintf("resume session %s failed, falling back to new session: %v", req.ResumeSession.SessionID, err))
+			}
+		}
+	}
 
 	if sess == nil {
 		var err error

@@ -40,19 +40,21 @@ type rpcErr struct {
 }
 
 type bridgeSession struct {
-	id         string
-	cwd        string
-	model      string
-	effort     string
-	mode       string
-	hostMode   bool // mode was set by the host (set_mode / set_config_option)
-	title      string
-	updatedAt  time.Time
-	mcpServers []any
-	history    []backend.Message
+	id           string
+	cwd          string
+	model        string
+	effort       string
+	mode         string
+	hostMode     bool // mode was set by the host (set_mode / set_config_option)
+	title        string
+	updatedAt    time.Time
+	mcpServers   []any
+	history      []backend.Message
+	agentSession *backend.AgentSession
 
-	promptMu sync.Mutex
-	cancel   context.CancelFunc
+	promptMu  sync.Mutex
+	cancel    context.CancelFunc
+	cancelSeq uint64
 
 	cmdMu    sync.Mutex
 	commands []map[string]any // the agent's own slash commands
@@ -61,15 +63,16 @@ type bridgeSession struct {
 }
 
 type persistedSession struct {
-	ID        string            `json:"id"`
-	Cwd       string            `json:"cwd,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	Effort    string            `json:"effort,omitempty"`
-	Mode      string            `json:"mode,omitempty"`
-	HostMode  bool              `json:"host_mode,omitempty"`
-	Title     string            `json:"title,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	History   []backend.Message `json:"history,omitempty"`
+	ID           string                `json:"id"`
+	Cwd          string                `json:"cwd,omitempty"`
+	Model        string                `json:"model,omitempty"`
+	Effort       string                `json:"effort,omitempty"`
+	Mode         string                `json:"mode,omitempty"`
+	HostMode     bool                  `json:"host_mode,omitempty"`
+	Title        string                `json:"title,omitempty"`
+	UpdatedAt    time.Time             `json:"updated_at"`
+	History      []backend.Message     `json:"history,omitempty"`
+	AgentSession *backend.AgentSession `json:"agent_session,omitempty"`
 }
 
 // Server exposes apx itself as an ACP JSON-RPC 2.0 stdio server (`apx acp`).
@@ -540,6 +543,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			reqCwd := bs.cwd
 			reqMCP := bs.mcpServers
 			prepared := bs.prepared
+			var reqResume *backend.AgentSession
+			if bs.agentSession != nil {
+				cp := *bs.agentSession
+				reqResume = &cp
+			}
 			s.sessMu.Unlock()
 			onCommands := s.commandReceiver(bs, notify)
 
@@ -549,6 +557,8 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			if bs.cancel != nil {
 				bs.cancel()
 			}
+			bs.cancelSeq++
+			myCancelSeq := bs.cancelSeq
 			bs.cancel = promptCancel
 			bs.promptMu.Unlock()
 
@@ -631,7 +641,9 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				defer func() {
 					promptCancel()
 					bs.promptMu.Lock()
-					bs.cancel = nil
+					if bs.cancelSeq == myCancelSeq {
+						bs.cancel = nil
+					}
 					bs.promptMu.Unlock()
 				}()
 
@@ -660,6 +672,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						},
 					})
 				}
+				var updatedAgentSession atomic.Bool
 				_, err := s.gw.StreamDirect(promptCtx, backend.ChatRequest{
 					Model:             reqModel,
 					ReasoningEffort:   reqEffort,
@@ -669,10 +682,18 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					MCPServers:        reqMCP,
 					HostTools:         s.hostTools(),
 					OnCommands:        onCommands,
-					Messages:          histSnap,
-					Stream:            true,
-					SessionKey:        bs.id,
-					Cwd:               reqCwd,
+					ResumeSession:     reqResume,
+					OnSession: func(as backend.AgentSession) {
+						s.sessMu.Lock()
+						cp := as
+						bs.agentSession = &cp
+						s.sessMu.Unlock()
+						updatedAgentSession.Store(true)
+					},
+					Messages:   histSnap,
+					Stream:     true,
+					SessionKey: bs.id,
+					Cwd:        reqCwd,
 				}, func(ch backend.StreamChunk) error {
 					if len(ch.RawACPUpdate) > 0 {
 						notify("session/update", map[string]any{
@@ -704,9 +725,22 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				})
 				if err != nil {
 					if errors.Is(err, context.Canceled) || errors.Is(promptCtx.Err(), context.Canceled) {
+						if updatedAgentSession.Load() {
+							s.sessMu.Lock()
+							bs.updatedAt = time.Now()
+							s.sessMu.Unlock()
+							s.saveSession(bs)
+						} else {
+							s.sessMu.Lock()
+							bs.agentSession = nil
+							s.sessMu.Unlock()
+						}
 						replyOK(msgID, map[string]any{"stopReason": "cancelled"})
 						return
 					}
+					s.sessMu.Lock()
+					bs.agentSession = nil
+					s.sessMu.Unlock()
 					if errors.Is(err, errToolMarkup) {
 						replyErr(msgID, -32000, toolMarkupMessage)
 						return
@@ -723,6 +757,9 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 				s.sessMu.Lock()
 				bs.history = append(bs.history, backend.Message{Role: "assistant", Content: replySB.String()})
+				if !updatedAgentSession.Load() {
+					bs.agentSession = nil
+				}
 				if bs.title == "" && userText != "" {
 					t := strings.TrimSpace(strings.SplitN(userText, "\n", 2)[0])
 					if len(t) > 64 {
@@ -1102,16 +1139,22 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	}
 	_ = os.MkdirAll(dir, 0o700)
 	s.sessMu.Lock()
+	var savedAgent *backend.AgentSession
+	if bs.agentSession != nil && !bs.agentSession.Expired(time.Now()) {
+		cp := *bs.agentSession
+		savedAgent = &cp
+	}
 	ps := persistedSession{
-		ID:        bs.id,
-		Cwd:       bs.cwd,
-		Model:     bs.model,
-		Effort:    bs.effort,
-		Mode:      bs.mode,
-		HostMode:  bs.hostMode,
-		Title:     bs.title,
-		UpdatedAt: bs.updatedAt,
-		History:   append([]backend.Message(nil), bs.history...),
+		ID:           bs.id,
+		Cwd:          bs.cwd,
+		Model:        bs.model,
+		Effort:       bs.effort,
+		Mode:         bs.mode,
+		HostMode:     bs.hostMode,
+		Title:        bs.title,
+		UpdatedAt:    bs.updatedAt,
+		History:      append([]backend.Message(nil), bs.history...),
+		AgentSession: savedAgent,
 	}
 	s.sessMu.Unlock()
 	if ps.UpdatedAt.IsZero() {
@@ -1152,16 +1195,22 @@ func (s *Server) loadOrGetSession(sid string) (*bridgeSession, bool) {
 	if json.Unmarshal(raw, &ps) != nil || ps.ID == "" {
 		return nil, false
 	}
+	var agentSess *backend.AgentSession
+	if ps.AgentSession != nil && !ps.AgentSession.Expired(time.Now()) {
+		cp := *ps.AgentSession
+		agentSess = &cp
+	}
 	bs := &bridgeSession{
-		id:        ps.ID,
-		cwd:       ps.Cwd,
-		model:     ps.Model,
-		effort:    ps.Effort,
-		mode:      ps.Mode,
-		hostMode:  ps.HostMode,
-		title:     ps.Title,
-		updatedAt: ps.UpdatedAt,
-		history:   ps.History,
+		id:           ps.ID,
+		cwd:          ps.Cwd,
+		model:        ps.Model,
+		effort:       ps.Effort,
+		mode:         ps.Mode,
+		hostMode:     ps.HostMode,
+		title:        ps.Title,
+		updatedAt:    ps.UpdatedAt,
+		history:      ps.History,
+		agentSession: agentSess,
 	}
 	s.sessMu.Lock()
 	s.sess[bs.id] = bs
