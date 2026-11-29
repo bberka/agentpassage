@@ -714,21 +714,21 @@ func cmdModels(args []string) error {
 			}
 			fmt.Printf("Fetching models for %s/%s...\n", a.Backend, a.Name)
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-			discovered, labels, efforts, err := srv.TestAccountDiscovery(ctx, *a)
+			res, err := srv.DiscoverAccount(ctx, *a, nil)
 			cancel()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  failed: %v\n", err)
 				continue
 			}
-			a.MergeDiscoveredModels(discovered)
-			a.MergeModelLabels(labels)
-			if a.Kind == config.KindACP {
-				a.ReplaceModelEfforts(efforts)
+			a.MergeDiscoveredModels(res.Models)
+			a.MergeModelLabels(res.Labels)
+			if a.Kind == config.KindACP && res.EffortsComplete {
+				a.ReplaceModelEfforts(res.Efforts)
 			} else {
-				a.MergeModelEfforts(efforts)
+				a.MergeModelEfforts(res.Efforts)
 			}
 			updated++
-			fmt.Printf("  loaded %d models (%d enabled / %d total)\n", len(discovered), len(a.Models), len(a.AvailableModels))
+			fmt.Printf("  loaded %d models (%d enabled / %d total)\n", len(res.Models), len(a.Models), len(a.AvailableModels))
 		}
 		if updated > 0 {
 			if err := config.Save(dataDir, cfg); err != nil {

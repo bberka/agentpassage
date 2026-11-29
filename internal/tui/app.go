@@ -75,11 +75,12 @@ type logEntryMsg logbuf.Entry
 type permReqMsg backend.PermissionRequest
 
 type testResultMsg struct {
-	accountID string
-	models    []string
-	labels    map[string]string
-	efforts   map[string][]string
-	err       error
+	accountID       string
+	models          []string
+	labels          map[string]string
+	efforts         map[string][]string
+	effortsComplete bool
+	err             error
 }
 
 type loginDoneMsg struct {
@@ -433,7 +434,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(msg.labels) > 0 {
 				acct.MergeModelLabels(msg.labels)
 			}
-			if acct.Kind == config.KindACP {
+			if acct.Kind == config.KindACP && msg.effortsComplete {
 				acct.ReplaceModelEfforts(msg.efforts)
 			} else if len(msg.efforts) > 0 {
 				acct.MergeModelEfforts(msg.efforts)
@@ -1236,8 +1237,15 @@ func (a *App) testAccountCmd(acct config.AccountConfig) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		models, labels, efforts, err := a.srv.TestAccountDiscovery(ctx, acct)
-		return testResultMsg{accountID: acct.ID, models: models, labels: labels, efforts: efforts, err: err}
+		res, err := a.srv.DiscoverAccount(ctx, acct, nil)
+		return testResultMsg{
+			accountID:       acct.ID,
+			models:          res.Models,
+			labels:          res.Labels,
+			efforts:         res.Efforts,
+			effortsComplete: res.EffortsComplete,
+			err:             err,
+		}
 	}
 }
 

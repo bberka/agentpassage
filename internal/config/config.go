@@ -751,7 +751,9 @@ func (c *Config) Normalize() {
 				a.PermissionMode = PermAutoApprove
 			}
 		} else {
-			a.Kind = KindAPIKey
+			if a.Kind != KindAPIKey {
+				a.Kind = KindAPIKey
+			}
 			if a.MaxConcurrency <= 0 {
 				a.MaxConcurrency = 8
 			}

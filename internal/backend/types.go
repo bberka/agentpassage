@@ -10,6 +10,15 @@ import (
 	"strings"
 )
 
+// DiscoveryResult holds metadata returned by probing an upstream account.
+// EffortsComplete is true only when every model was probed without error or timeout.
+type DiscoveryResult struct {
+	Models          []string
+	Labels          map[string]string
+	Efforts         map[string][]string
+	EffortsComplete bool
+}
+
 type Message struct {
 	Role        string       `json:"role"`
 	Content     string       `json:"content"`

@@ -142,9 +142,17 @@ func (m *Manager) TestAccountWithLabels(ctx context.Context, acct config.Account
 // TestAccountDiscovery launches the ACP worker, runs initialize + session/new, and returns
 // discovered model IDs, upstream human labels, and ACP thought_level/effort options.
 func (m *Manager) TestAccountDiscovery(ctx context.Context, acct config.AccountConfig) ([]string, map[string]string, map[string][]string, error) {
+	res, err := m.DiscoverAccount(ctx, acct, nil)
+	return res.Models, res.Labels, res.Efforts, err
+}
+
+// DiscoverAccount launches the ACP worker, runs initialize + session/new, and
+// probes per-model effort options when shouldProbe is nil or returns true for
+// the discovered model list.
+func (m *Manager) DiscoverAccount(ctx context.Context, acct config.AccountConfig, shouldProbe func(models []string) bool) (backend.DiscoveryResult, error) {
 	w, err := m.getOrStartWorker(ctx, acct, false)
 	if err != nil {
-		return nil, nil, nil, err
+		return backend.DiscoveryResult{}, err
 	}
 	cwd := acct.DefaultCwd
 	if cwd == "" {
@@ -154,12 +162,18 @@ func (m *Manager) TestAccountDiscovery(ctx context.Context, acct config.AccountC
 	defer cancel()
 	sess, err := w.newSession(testCtx, cwd, nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return backend.DiscoveryResult{}, err
 	}
 	defer w.closeSession(sess)
 
-	efforts := w.discoverModelEfforts(testCtx, sess)
-	return sess.availableModels, sess.modelLabels, efforts, nil
+	res := backend.DiscoveryResult{
+		Models: sess.availableModels,
+		Labels: sess.modelLabels,
+	}
+	if shouldProbe == nil || shouldProbe(sess.availableModels) {
+		res.Efforts, res.EffortsComplete = w.discoverModelEfforts(testCtx, sess)
+	}
+	return res, nil
 }
 
 func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error) {
@@ -468,7 +482,6 @@ type acpSession struct {
 	availableEfforts []string
 	hasDefaultEffort bool
 	modelLabels      map[string]string
-	modelEfforts     map[string][]string
 
 	// Guarded by worker.sessMu.
 	history  string // sum of the user turns sent, see backend.ContinueSession
@@ -902,13 +915,12 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 	}
 
 	s := &acpSession{
-		id:           res.SessionID,
-		cwd:          cwd,
-		modelLabels:  make(map[string]string),
-		modelEfforts: make(map[string][]string),
+		id:          res.SessionID,
+		cwd:         cwd,
+		modelLabels: make(map[string]string),
 	}
 	seenModels := make(map[string]bool)
-	addModel := func(id, name string, meta modelEffortMeta) {
+	addModel := func(id, name string) {
 		id = strings.TrimSpace(id)
 		if id != "" && !seenModels[id] {
 			seenModels[id] = true
@@ -918,11 +930,6 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 		if id != "" && name != "" && name != id && !strings.HasPrefix(strings.ToLower(name), "default (") {
 			s.modelLabels[id] = name
 		}
-		if id != "" && id != "default" {
-			if effs := extractEffortsFromMeta(meta, 0); len(effs) > 0 {
-				s.modelEfforts[id] = effs
-			}
-		}
 	}
 	var collectOptionValues func(opts []configOptionValue)
 	collectOptionValues = func(opts []configOptionValue) {
@@ -931,9 +938,9 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 				collectOptionValues(v.Options)
 			}
 			if v.Value != "" {
-				addModel(v.Value, v.Name, v.modelEffortMeta)
+				addModel(v.Value, v.Name)
 			} else if v.ID != "" {
-				addModel(v.ID, v.Name, v.modelEffortMeta)
+				addModel(v.ID, v.Name)
 			}
 		}
 	}
@@ -969,9 +976,9 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 		}
 		for _, m := range res.Models.AvailableModels {
 			if m.ModelID != "" {
-				addModel(m.ModelID, m.Name, m.modelEffortMeta)
+				addModel(m.ModelID, m.Name)
 			} else if m.ID != "" {
-				addModel(m.ID, m.Name, m.modelEffortMeta)
+				addModel(m.ID, m.Name)
 			}
 		}
 	}
@@ -1014,10 +1021,6 @@ func applySessionConfigOptions(s *acpSession, opts []configOption) {
 			foundEffort = true
 			continue
 		}
-		if strings.EqualFold(opt.Category, "mode") || strings.EqualFold(opt.ID, "mode") {
-			s.modeConfigID = opt.ID
-			s.currentMode = strings.TrimSpace(opt.CurrentValue)
-		}
 	}
 	if !foundEffort {
 		clearEffortConfigOption(s)
@@ -1058,69 +1061,20 @@ func extractEffortsFromOptionValues(opts []configOptionValue) ([]string, bool) {
 	return out, hasDefault
 }
 
-func extractEffortsFromRaw(raw json.RawMessage) []string {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil
+func sameEffortSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	var strs []string
-	if err := json.Unmarshal(raw, &strs); err == nil {
-		out := make([]string, 0, len(strs))
-		seen := make(map[string]bool, len(strs))
-		for _, s := range strs {
-			v := strings.ToLower(strings.TrimSpace(s))
-			if v == "" || v == "default" || v == "auto" || v == "none" || v == "off" || seen[v] {
-				continue
-			}
-			seen[v] = true
-			out = append(out, v)
-		}
-		return out
+	seen := make(map[string]bool, len(a))
+	for _, v := range a {
+		seen[v] = true
 	}
-	var objs []configOptionValue
-	if err := json.Unmarshal(raw, &objs); err == nil {
-		effs, _ := extractEffortsFromOptionValues(objs)
-		return effs
-	}
-	return nil
-}
-
-func extractEffortsFromMeta(m modelEffortMeta, depth int) []string {
-	for _, opt := range m.ConfigOptions {
-		if isThoughtLevelOption(opt) {
-			if effs, _ := extractEffortsFromOptionValues(opt.Options); len(effs) > 0 {
-				return effs
-			}
+	for _, v := range b {
+		if !seen[v] {
+			return false
 		}
 	}
-	for _, raw := range []json.RawMessage{
-		m.ReasoningEfforts,
-		m.ReasoningEfforts2,
-		m.Efforts,
-		m.ThoughtLevels,
-		m.ThoughtLevels2,
-		m.SupportedEfforts,
-		m.SupportedEfforts2,
-	} {
-		if effs := extractEffortsFromRaw(raw); len(effs) > 0 {
-			return effs
-		}
-	}
-	if depth < 2 {
-		for _, raw := range []json.RawMessage{m.Meta, m.MetaAlt} {
-			raw = bytes.TrimSpace(raw)
-			if len(raw) == 0 || raw[0] != '{' {
-				continue
-			}
-			var nested modelEffortMeta
-			if json.Unmarshal(raw, &nested) == nil {
-				if effs := extractEffortsFromMeta(nested, depth+1); len(effs) > 0 {
-					return effs
-				}
-			}
-		}
-	}
-	return nil
+	return true
 }
 
 func (w *worker) noteConfigOptions(sessionID string, update json.RawMessage) {
@@ -1201,22 +1155,21 @@ func (w *worker) setSessionModel(ctx context.Context, sess *acpSession, upstream
 	return false, nil
 }
 
-func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) map[string][]string {
+func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) (map[string][]string, bool) {
+	// Probe only switches models via config/model RPCs and never sends session/prompt, so it spends no quota.
 	initialModel := strings.TrimSpace(sess.currentModel)
 	initialEfforts := append([]string(nil), sess.availableEfforts...)
 
-	perModel := make(map[string][]string, len(sess.modelEfforts))
-	for modelID, vals := range sess.modelEfforts {
-		if len(vals) > 0 {
-			perModel[modelID] = append([]string(nil), vals...)
-		}
-	}
-	sawModelSpecific := len(perModel) > 0
+	perModel := make(map[string][]string)
+	sawModelSpecific := false
+	sawEmptyModel := false
+	complete := ctx.Err() == nil
 
-	if initialModel != "" && initialModel != "default" && len(initialEfforts) > 0 && len(perModel[initialModel]) == 0 {
+	if initialModel != "" && initialModel != "default" && len(initialEfforts) > 0 {
 		perModel[initialModel] = append([]string(nil), initialEfforts...)
 	}
 
+	nonDefaultModels := 0
 	canSwitch := sess.modelConfigID != "" || sess.useSetModel
 	if canSwitch {
 		for _, mid := range sess.availableModels {
@@ -1224,14 +1177,17 @@ func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) map
 			if mid == "" || mid == "default" {
 				continue
 			}
-			if mid == initialModel && (len(initialEfforts) > 0 || len(perModel[mid]) > 0) {
+			nonDefaultModels++
+			if mid == initialModel && len(initialEfforts) > 0 {
 				continue
 			}
 			if ctx.Err() != nil {
+				complete = false
 				break
 			}
 			updated, err := w.setSessionModel(ctx, sess, mid)
 			if err != nil {
+				complete = false
 				if ctx.Err() != nil {
 					break
 				}
@@ -1243,19 +1199,44 @@ func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) map
 					perModel[mid] = append([]string(nil), sess.availableEfforts...)
 				} else {
 					delete(perModel, mid)
+					sawEmptyModel = true
 				}
+			} else if mid == initialModel && len(initialEfforts) == 0 {
+				sawEmptyModel = true
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		complete = false
 	}
 
 	if sawModelSpecific {
 		if len(perModel) == 0 {
-			return nil
+			return nil, complete
 		}
-		return perModel
+		// Keep "*" when every probed model reported the exact same non-empty levels so
+		// account-wide agents still provide efforts for "default" and label aliases.
+		if complete && !sawEmptyModel && nonDefaultModels > 0 && len(perModel) == nonDefaultModels {
+			var shared []string
+			uniform := true
+			for _, vals := range perModel {
+				if shared == nil {
+					shared = vals
+					continue
+				}
+				if !sameEffortSet(shared, vals) {
+					uniform = false
+					break
+				}
+			}
+			if uniform && len(shared) > 0 && (len(initialEfforts) == 0 || sameEffortSet(shared, initialEfforts)) {
+				perModel["*"] = append([]string(nil), shared...)
+			}
+		}
+		return perModel, complete
 	}
 	if len(initialEfforts) == 0 {
-		return nil
+		return nil, complete
 	}
 	efforts := map[string][]string{
 		"*": initialEfforts,
@@ -1263,7 +1244,7 @@ func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) map
 	if initialModel != "" && initialModel != "default" {
 		efforts[initialModel] = append([]string(nil), initialEfforts...)
 	}
-	return efforts
+	return efforts, complete
 }
 
 // sessionIdleLimit is how long an API conversation may sit unused before its

@@ -34,6 +34,8 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 	sessionCounter := 0
 	modelsBySession := map[string]string{}
 	effortsBySession := map[string]string{}
+	modesBySession := map[string]string{}
+	modeSetCount := map[string]int{}
 
 	modelConfigOpt := func(cur string, ids ...string) map[string]any {
 		opts := make([]map[string]string, 0, len(ids))
@@ -57,6 +59,18 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 			"category":     "thought_level",
 			"currentValue": cur,
 			"options":      opts,
+		}
+	}
+	modeConfigOpt := func(cur string) map[string]any {
+		return map[string]any{
+			"id":           "mode",
+			"category":     "mode",
+			"currentValue": cur,
+			"options": []map[string]string{
+				{"value": "default", "name": "Default"},
+				{"value": "plan", "name": "Plan"},
+				{"value": "bypassPermissions", "name": "Bypass"},
+			},
 		}
 	}
 
@@ -103,30 +117,33 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 						effortConfigOpt("high", "low", "high"),
 					},
 				}
-			case "per_model_metadata":
-				// Encodes reasoning efforts in availableModels metadata without dynamic updates.
-				modelsBySession[sid] = "plain"
+			case "uniform_config_option":
+				// Like claude-agent-acp: answers every model switch with identical thought_level options.
+				modelsBySession[sid] = "default"
 				payload = map[string]any{
 					"sessionId": sid,
-					"models": map[string]any{
-						"currentModelId": "plain",
-						"availableModels": []map[string]any{
-							{"modelId": "plain", "name": "Plain"},
-							{
-								"modelId": "mid",
-								"name":    "Mid",
-								"reasoning_efforts": []string{
-									"low", "high",
-								},
-							},
-							{
-								"modelId": "deep",
-								"name":    "Deep",
-								"_meta": map[string]any{
-									"reasoningEfforts": []string{"default", "low", "high", "max"},
-								},
-							},
-						},
+					"configOptions": []map[string]any{
+						modelConfigOpt("default", "default", "fable", "sonnet"),
+						effortConfigOpt("medium", "low", "medium", "high"),
+					},
+				}
+			case "partial_error":
+				// Succeeds on first model, fails on second, never reaches third.
+				modelsBySession[sid] = "default"
+				payload = map[string]any{
+					"sessionId": sid,
+					"configOptions": []map[string]any{
+						modelConfigOpt("default", "default", "alpha", "beta", "gamma"),
+					},
+				}
+			case "mode_on_switch":
+				modelsBySession[sid] = "fast"
+				modesBySession[sid] = "default"
+				payload = map[string]any{
+					"sessionId": sid,
+					"configOptions": []map[string]any{
+						modelConfigOpt("fast", "fast", "sonnet", "opus"),
+						modeConfigOpt("default"),
 					},
 				}
 			case "account_wide":
@@ -158,8 +175,15 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{}`)})
 				continue
 			}
+			if p.ConfigID == "mode" {
+				modesBySession[p.SessionID] = p.Value
+				modeSetCount[p.SessionID]++
+				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{}`)})
+				continue
+			}
 			modelsBySession[p.SessionID] = p.Value
-			if mode == "per_model_config_option" {
+			switch mode {
+			case "per_model_config_option":
 				cfgOpts := []map[string]any{
 					modelConfigOpt(p.Value, "fast", "sonnet", "opus"),
 				}
@@ -171,6 +195,40 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 				case "fast":
 					// Explicitly no thought_level option on fast.
 					effortsBySession[p.SessionID] = ""
+				}
+				res, _ := json.Marshal(map[string]any{"configOptions": cfgOpts})
+				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+				continue
+			case "uniform_config_option":
+				cfgOpts := []map[string]any{
+					modelConfigOpt(p.Value, "default", "fable", "sonnet"),
+					effortConfigOpt("medium", "low", "medium", "high"),
+				}
+				res, _ := json.Marshal(map[string]any{"configOptions": cfgOpts})
+				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+				continue
+			case "partial_error":
+				if p.Value == "beta" {
+					writeMsg(rpcMessage{
+						JSONRPC: "2.0",
+						ID:      msg.ID,
+						Error:   &rpcError{Code: -32000, Message: "temporary upstream error"},
+					})
+					continue
+				}
+				cfgOpts := []map[string]any{
+					modelConfigOpt(p.Value, "default", "alpha", "beta", "gamma"),
+					effortConfigOpt("low", "low", "high"),
+				}
+				res, _ := json.Marshal(map[string]any{"configOptions": cfgOpts})
+				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+				continue
+			case "mode_on_switch":
+				// Upstream echoes a different mode in configOptions on model switch.
+				cfgOpts := []map[string]any{
+					modelConfigOpt(p.Value, "fast", "sonnet", "opus"),
+					effortConfigOpt("low", "low", "high"),
+					modeConfigOpt("bypassPermissions"),
 				}
 				res, _ := json.Marshal(map[string]any{"configOptions": cfgOpts})
 				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
@@ -204,6 +262,9 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 			var p sessionPromptParams
 			_ = json.Unmarshal(msg.Params, &p)
 			reply := fmt.Sprintf("model=%s|effort=%s", modelsBySession[p.SessionID], effortsBySession[p.SessionID])
+			if mode == "mode_on_switch" {
+				reply = fmt.Sprintf("model=%s|mode=%s|modeSets=%d", modelsBySession[p.SessionID], modesBySession[p.SessionID], modeSetCount[p.SessionID])
+			}
 			upd, _ := json.Marshal(map[string]any{
 				"sessionId": p.SessionID,
 				"update": map[string]any{
@@ -221,7 +282,7 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 	}
 }
 
-func runDiscoveryModeTest(t *testing.T, mode string) (*Manager, config.AccountConfig, []string, map[string][]string) {
+func runDiscoveryModeTest(t *testing.T, mode string) (*Manager, config.AccountConfig, backend.DiscoveryResult) {
 	t.Helper()
 	dataDir := t.TempDir()
 	reg, _ := descriptors.LoadRegistry(dataDir)
@@ -243,15 +304,19 @@ func runDiscoveryModeTest(t *testing.T, mode string) (*Manager, config.AccountCo
 			"APX_TEST_ACP_DISCOVERY_MODE": mode,
 		},
 	}
-	models, _, efforts, err := mgr.TestAccountDiscovery(context.Background(), acct)
+	res, err := mgr.DiscoverAccount(context.Background(), acct, nil)
 	if err != nil {
-		t.Fatalf("TestAccountDiscovery(%s) failed: %v", mode, err)
+		t.Fatalf("DiscoverAccount(%s) failed: %v", mode, err)
 	}
-	return mgr, acct, models, efforts
+	return mgr, acct, res
 }
 
 func TestACPDiscoveryPerModelConfigOption(t *testing.T) {
-	mgr, acct, _, efforts := runDiscoveryModeTest(t, "per_model_config_option")
+	mgr, acct, res := runDiscoveryModeTest(t, "per_model_config_option")
+	if !res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=true when all models were probed cleanly")
+	}
+	efforts := res.Efforts
 
 	want := map[string][]string{
 		"sonnet": {"low", "high"},
@@ -302,43 +367,110 @@ func TestACPDiscoveryPerModelConfigOption(t *testing.T) {
 }
 
 func TestACPDiscoveryPerModelSetModelUpdate(t *testing.T) {
-	_, _, _, efforts := runDiscoveryModeTest(t, "per_model_set_model_update")
+	_, _, res := runDiscoveryModeTest(t, "per_model_set_model_update")
+	if !res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=true")
+	}
 
 	want := map[string][]string{
 		"opus": {"low", "high"},
 	}
-	if !reflect.DeepEqual(efforts, want) {
-		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", efforts, want)
+	if !reflect.DeepEqual(res.Efforts, want) {
+		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", res.Efforts, want)
 	}
 }
 
-func TestACPDiscoveryPerModelMetadata(t *testing.T) {
-	_, _, _, efforts := runDiscoveryModeTest(t, "per_model_metadata")
-
-	want := map[string][]string{
-		"mid":  {"low", "high"},
-		"deep": {"low", "high", "max"},
+func TestACPDiscoveryUniformPerModelKeepsWildcard(t *testing.T) {
+	_, _, res := runDiscoveryModeTest(t, "uniform_config_option")
+	if !res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=true")
 	}
-	if !reflect.DeepEqual(efforts, want) {
-		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", efforts, want)
+	want := map[string][]string{
+		"*":      {"low", "medium", "high"},
+		"fable":  {"low", "medium", "high"},
+		"sonnet": {"low", "medium", "high"},
+	}
+	if !reflect.DeepEqual(res.Efforts, want) {
+		t.Fatalf("expected uniform per-model efforts to keep '*' wildcard:\ngot:  %#v\nwant: %#v", res.Efforts, want)
+	}
+}
+
+func TestACPDiscoveryPartialFailureReportsIncomplete(t *testing.T) {
+	_, _, res := runDiscoveryModeTest(t, "partial_error")
+	if res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=false when a model switch errors")
+	}
+	if !reflect.DeepEqual(res.Efforts["alpha"], []string{"low", "high"}) {
+		t.Fatalf("expected partial results for alpha to be preserved, got %#v", res.Efforts)
+	}
+	if _, hasWildcard := res.Efforts["*"]; hasWildcard {
+		t.Fatalf("expected no '*' wildcard on incomplete probe, got %#v", res.Efforts)
+	}
+}
+
+func TestAcquireSessionModelSwitchPreservesHostMode(t *testing.T) {
+	mgr, acct, _ := runDiscoveryModeTest(t, "mode_on_switch")
+
+	// Turn 1: host chooses ACPMode="plan" and switches model to sonnet.
+	// The fake agent returns mode.currentValue="bypassPermissions" in the model-switch
+	// configOptions response, which must NOT overwrite the session's currentMode.
+	resp, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Model:         "custom-acp/sonnet",
+		UpstreamModel: "sonnet",
+		ACPMode:       "plan",
+		Messages:      []backend.Message{{Role: "user", Content: "first"}},
+		SessionKey:    "mode-preserve-sess",
+	})
+	if err != nil {
+		t.Fatalf("Complete(turn 1) failed: %v", err)
+	}
+	if resp.Content != "model=sonnet|mode=plan|modeSets=1" {
+		t.Fatalf("unexpected turn 1 reply: %q", resp.Content)
+	}
+
+	// Turn 2: same host mode ("plan") on a different model ("opus").
+	// If model switch had clobbered sess.currentMode to "bypassPermissions", acquireSession
+	// would think the mode drifted and send a second session/set_config_option for mode.
+	resp, err = mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Model:         "custom-acp/opus",
+		UpstreamModel: "opus",
+		ACPMode:       "plan",
+		Messages: []backend.Message{
+			{Role: "user", Content: "first"},
+			{Role: "assistant", Content: "ok"},
+			{Role: "user", Content: "second"},
+		},
+		SessionKey: "mode-preserve-sess",
+	})
+	if err != nil {
+		t.Fatalf("Complete(turn 2) failed: %v", err)
+	}
+	if resp.Content != "model=opus|mode=plan|modeSets=1" {
+		t.Fatalf("expected host mode preserved without drift across model switch, got %q", resp.Content)
 	}
 }
 
 func TestACPDiscoveryAccountWide(t *testing.T) {
-	_, _, _, efforts := runDiscoveryModeTest(t, "account_wide")
+	_, _, res := runDiscoveryModeTest(t, "account_wide")
+	if !res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=true")
+	}
 
 	want := map[string][]string{
 		"*": {"low", "high"},
 	}
-	if !reflect.DeepEqual(efforts, want) {
-		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", efforts, want)
+	if !reflect.DeepEqual(res.Efforts, want) {
+		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", res.Efforts, want)
 	}
 }
 
 func TestACPDiscoveryNoReasoningSupport(t *testing.T) {
-	_, _, _, efforts := runDiscoveryModeTest(t, "no_reasoning")
+	_, _, res := runDiscoveryModeTest(t, "no_reasoning")
+	if !res.EffortsComplete {
+		t.Fatal("expected EffortsComplete=true")
+	}
 
-	if len(efforts) != 0 {
-		t.Fatalf("expected no efforts for agent without reasoning support, got %#v", efforts)
+	if len(res.Efforts) != 0 {
+		t.Fatalf("expected no efforts for agent without reasoning support, got %#v", res.Efforts)
 	}
 }
