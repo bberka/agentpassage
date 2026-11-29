@@ -499,11 +499,6 @@ func TestMenuNavigation(t *testing.T) {
 	if app.menu.parent == nil {
 		t.Fatalf("More… did not open a submenu")
 	}
-	// An item that cycles keeps the menu open and shows the new value.
-	pickMenuItem(t, app, "Permissions")
-	if app.modal != modalMenu || app.menu.items[app.menu.cursor].value != config.PermDeny {
-		t.Errorf("Permissions did not stay open with its new value:\n%s", stripANSI(app.View()))
-	}
 	app.Update(escKey)
 	if app.modal != modalMenu || app.menu.parent != nil {
 		t.Errorf("esc in a submenu: modal=%v", app.modal)
@@ -511,6 +506,19 @@ func TestMenuNavigation(t *testing.T) {
 	app.Update(escKey)
 	if app.modal != modalNone || app.menu != nil {
 		t.Errorf("esc did not close the menu: modal=%v", app.modal)
+	}
+
+	// An action closes the menu, whether it changes a value in place, from the
+	// top list or from a submenu.
+	for _, path := range [][]string{{"Disable"}, {"More…", "Permissions"}} {
+		app = newMenuApp(t, "2", 0)
+		app.Update(enterKey)
+		for _, label := range path {
+			pickMenuItem(t, app, label)
+		}
+		if app.modal != modalNone || app.menu != nil {
+			t.Errorf("%v left the menu open: modal=%v", path, app.modal)
+		}
 	}
 }
 

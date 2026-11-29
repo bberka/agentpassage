@@ -137,13 +137,13 @@ func (a *App) ruleMenu(idx int) menuBuilder {
 			fallbacks = strings.Join(r.FallbackModels, ",")
 		}
 		row = []menuItem{
-			{label: "Strategy", key: "s", value: r.Strategy, stay: true, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
+			{label: "Strategy", key: "s", value: r.Strategy, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
 			{label: "Accounts", key: "e", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
 			{label: "Project", key: "p", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
 			{label: "Fallback models", key: "b", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
 			{label: "Retry on 429", value: onOff(r.AllowCrossAccountRetryOn429), run: func() tea.Cmd { a.toggleRule429Retry(idx); return nil }},
 			{label: "Quota limit", key: "t", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
-			{label: "Thinking", key: "o", value: effort, stay: true, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
+			{label: "Thinking", key: "o", value: effort, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
 			{label: "System prompt", key: "P", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
 			{label: "Cache", key: "c", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
 			{label: "Delete", key: "x", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},

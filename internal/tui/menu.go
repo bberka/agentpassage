@@ -15,12 +15,10 @@ type menuItem struct {
 	key   string            // old shortcut, shown dimmed at the right edge; "" for none
 	run   func() tea.Cmd    // nil when sub is set
 	sub   func() []menuItem // opens a second list instead of running
-	stay  bool              // the value cycles, so the menu stays open to show it
 }
 
 // menuBuilder lists the actions for the selected row, then the ones for the
-// whole screen. It runs again after an item that stays open, so it must read
-// current state rather than capture a copy.
+// whole screen.
 type menuBuilder func() (row, screen []menuItem)
 
 type menuState struct {
@@ -83,16 +81,11 @@ func (a *App) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.menu = sub
 			break
 		}
+		// Every action closes the menu. One that needs more input opens its
+		// own window.
 		a.menu = nil
 		a.modal = modalNone
-		cmd := it.run()
-		// An item that opened its own window (an edit box, a warning) keeps it.
-		if it.stay && a.modal == modalNone {
-			m.reload()
-			a.menu = m
-			a.modal = modalMenu
-		}
-		return a, cmd
+		return a, it.run()
 	}
 	return a, nil
 }
