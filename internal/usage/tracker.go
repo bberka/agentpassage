@@ -233,6 +233,26 @@ func (t *Tracker) Record(rec Record) {
 	t.version++
 }
 
+// KeySpend returns what an API key has spent since dayStart and since
+// monthStart, priced the way summaries price it.
+func (t *Tracker) KeySpend(key string, dayStart, monthStart time.Time) (day, month float64) {
+	t.Refresh()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for i := range t.records {
+		r := &t.records[i]
+		if r.APIKey != key || r.Time.Before(monthStart) {
+			continue
+		}
+		usd, _ := r.cost()
+		month += usd
+		if !r.Time.Before(dayStart) {
+			day += usd
+		}
+	}
+	return day, month
+}
+
 // cost prices a record from its token counts with the current price table.
 func (r Record) cost() (float64, bool) {
 	if r.TotalTokens == 0 {
