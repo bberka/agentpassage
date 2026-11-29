@@ -985,6 +985,11 @@ func cmdUsage(args []string) error {
 			}
 			fmt.Printf("  %-18s %-8s %-28s %-26s %s\n",
 				q.AccountName, plan, prim, fmtWin(q.Secondary), localCol)
+			for _, g := range q.Groups {
+				if g.ID == "monthly" {
+					fmt.Printf("  %-18s %-8s %s\n", "", "", fmtWin(g.Primary))
+				}
+			}
 		}
 	}
 
