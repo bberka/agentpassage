@@ -168,6 +168,10 @@ func Merge(sent []any, servers map[string]server, caps Capabilities) []any {
 		command := s.Command
 		if path, err := exec.LookPath(command); err == nil {
 			command = path
+		} else if command == BuiltInName {
+			if exe, err := os.Executable(); err == nil {
+				command = exe
+			}
 		}
 		args := s.Args
 		if args == nil {

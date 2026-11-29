@@ -19,11 +19,17 @@ type ModelEntry struct {
 	AccountID   string   `json:"account_id,omitempty"` // non-empty for manual or prefixed entries
 	AccountName string   `json:"account_name,omitempty"`
 	Upstream    string   `json:"upstream"`
-	Kind        string   `json:"kind"` // "acp" or "api_key"
+	Kind        string   `json:"kind"`                 // "acp" or "api_key"
+	ModelType   string   `json:"model_type,omitempty"` // "image" for image-generation models; omitted for chat
 	Hidden      bool     `json:"hidden,omitempty"`
 	Prefixed    bool     `json:"prefixed,omitempty"`
 	AccountIDs  []string `json:"account_ids,omitempty"`
 	Efforts     []string `json:"efforts,omitempty"` // supported thinking/effort levels (e.g. low, medium, high, xhigh)
+}
+
+// IsImage reports whether this catalog entry is an image-generation model.
+func (m ModelEntry) IsImage() bool {
+	return m.ModelType == config.ModelTypeImage
 }
 
 type Plan struct {
@@ -36,6 +42,11 @@ type Plan struct {
 	Rule            config.RoutingRule
 	CandidateIDs    []string
 	IsManual        bool
+}
+
+// IsImage reports whether this routing plan targets an image-generation model.
+func (p *Plan) IsImage() bool {
+	return p != nil && config.IsImageModel(p.Backend, p.UpstreamModel)
 }
 
 type Router struct {
@@ -228,6 +239,9 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 
 	out := make([]ModelEntry, 0, len(all))
 	for _, e := range all {
+		if config.IsImageModel(e.Backend, e.Upstream) {
+			e.ModelType = config.ModelTypeImage
+		}
 		if ov, ok := overrides[e.ID]; ok {
 			if ov.DisplayName != "" {
 				e.DisplayName = ov.DisplayName
@@ -253,6 +267,30 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID
 	})
+	return out
+}
+
+// ListChatModels returns only text/chat models from the catalog, excluding image models.
+func (r *Router) ListChatModels(includeHidden bool) []ModelEntry {
+	all := r.ListModels(includeHidden)
+	out := make([]ModelEntry, 0, len(all))
+	for _, m := range all {
+		if !m.IsImage() {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ListImageModels returns only image-generation models from the catalog.
+func (r *Router) ListImageModels(includeHidden bool) []ModelEntry {
+	all := r.ListModels(includeHidden)
+	var out []ModelEntry
+	for _, m := range all {
+		if m.IsImage() {
+			out = append(out, m)
+		}
+	}
 	return out
 }
 
@@ -485,8 +523,14 @@ func (r *Router) matchRuleLocked(model, backendID, project string, accounts []*c
 
 	var best *config.RoutingRule
 	bestScore := -1
+	isImage := config.IsImageModel(backendID, model)
 	for i := range r.cfg.Routing {
 		rule := &r.cfg.Routing[i]
+		// Catch-all chat rules ("*") do not apply to image models; only rules
+		// targeting the image backend or model explicitly match them.
+		if isImage && strings.TrimSpace(rule.Pattern) == "*" {
+			continue
+		}
 		projMatched, projExact := matchProjectPattern(rule.Project, project)
 		if !projMatched {
 			continue

@@ -369,6 +369,7 @@ func (m *Manager) withHostMCP(sent []any, agent, cwd string, caps hostmcp.Capabi
 	if err != nil && m.logs != nil {
 		m.logs.Warn("acp", err.Error())
 	}
+	servers = hostmcp.WithBuiltIn(servers)
 	return hostmcp.Merge(sent, hostmcp.Keep(servers, m.choices().Allows), caps)
 }
 

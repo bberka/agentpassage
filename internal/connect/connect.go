@@ -647,6 +647,9 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 	labels := make(map[string]string, len(models))
 	excludedSelf := 0
 	for _, m := range models {
+		if m.IsImage() {
+			continue
+		}
 		// Loop prevention: never register a client's own backend models back into that same client.
 		if t.ID != "t3code" && t.ID != "zed" && t.ID != "jetbrains" &&
 			t.ID != "vscode" && t.ID != "vscode-insiders" && t.ID != "vscodium" &&

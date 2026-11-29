@@ -24,6 +24,7 @@ import (
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/mcpserver"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/secrets"
@@ -50,6 +51,8 @@ func run(args []string) error {
 			return cmdService(args[1:])
 		case "acp":
 			return cmdACPBridge()
+		case "mcp":
+			return cmdMCP()
 		case "accounts", "account":
 			return cmdAccounts(args[1:])
 		case "add":
@@ -143,6 +146,7 @@ Usage:
   apx serve [flags]               Start headless HTTP gateway
   apx service <cmd>               Manage OS background service (install|uninstall|start|stop|restart|status|logs)
   apx acp                         Run apx as an ACP stdio bridge (for T3 Code, Zed, JetBrains...)
+  apx mcp                         Run apx as an MCP stdio server (exposes generate_image)
   apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|remove)
   apx models <cmd>                Manage models (list|fetch|enable|disable)
   apx routing <cmd>               Manage routing, project rules & model fallbacks (list|add|edit|remove|explain)
@@ -405,6 +409,22 @@ func cmdACPBridge() error {
 	return bridge.Serve(ctx, os.Stdin, os.Stdout)
 }
 
+func cmdMCP() error {
+	dataDir, cfg, sec, reg, logs, err := loadRuntime(0, "", false)
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+
+	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer srv.ACP().Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return mcpserver.New(srv).Serve(ctx, os.Stdin, os.Stdout)
+}
+
 func cmdAdd(args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	kind := fs.String("kind", "", "account kind: api_key, acp, or cli (direct CLI proxy)")
@@ -651,12 +671,28 @@ func cmdList(args []string) error {
 		fmt.Printf("  %-20s %-8s %-8s expose=%-8s models=%d\n", a.Backend+"/"+a.Name, a.Kind, state, a.ExposeMode, len(a.Models))
 	}
 
-	fmt.Printf("\nModels (%d):\n", len(models))
+	chatCount, imageCount := 0, 0
+	for _, m := range models {
+		if m.IsImage() {
+			imageCount++
+		} else {
+			chatCount++
+		}
+	}
+	if imageCount > 0 {
+		fmt.Printf("\nModels (%d, %d image):\n", chatCount, imageCount)
+	} else {
+		fmt.Printf("\nModels (%d):\n", chatCount)
+	}
 	if len(models) == 0 {
 		fmt.Println("  (none)")
 	}
 	for _, m := range models {
-		fmt.Printf("  %-36s %-30s (%s)\n", m.ID, router.Label(m), m.Kind)
+		if m.IsImage() {
+			fmt.Printf("  %-36s %-30s (%s, image)\n", m.ID, router.Label(m), m.Kind)
+		} else {
+			fmt.Printf("  %-36s %-30s (%s)\n", m.ID, router.Label(m), m.Kind)
+		}
 	}
 	return nil
 }
@@ -688,13 +724,40 @@ func cmdModels(args []string) error {
 			if len(catalog) == 0 {
 				catalog = a.Models
 			}
-			fmt.Printf("%s/%s (%d enabled / %d total):\n", a.Backend, a.Name, len(a.Models), len(catalog))
+			chatEnabled, imageEnabled := 0, 0
+			for _, m := range a.Models {
+				if config.IsImageModel(a.Backend, m) {
+					imageEnabled++
+				} else {
+					chatEnabled++
+				}
+			}
+			chatTotal, imageTotal := 0, 0
+			for _, m := range catalog {
+				if config.IsImageModel(a.Backend, m) {
+					imageTotal++
+				} else {
+					chatTotal++
+				}
+			}
+			switch {
+			case imageTotal == 0:
+				fmt.Printf("%s/%s (%d enabled / %d total):\n", a.Backend, a.Name, chatEnabled, chatTotal)
+			case chatTotal == 0:
+				fmt.Printf("%s/%s (%d image enabled / %d image total):\n", a.Backend, a.Name, imageEnabled, imageTotal)
+			default:
+				fmt.Printf("%s/%s (%d enabled / %d total, %d image):\n", a.Backend, a.Name, chatEnabled, chatTotal, imageEnabled)
+			}
 			for _, m := range catalog {
 				st := "enabled "
 				if disabled[m] {
 					st = "disabled"
 				}
-				fmt.Printf("  [%s] %s\n", st, m)
+				if config.IsImageModel(a.Backend, m) {
+					fmt.Printf("  [%s] %s (image)\n", st, m)
+				} else {
+					fmt.Printf("  [%s] %s\n", st, m)
+				}
 			}
 		}
 		return nil

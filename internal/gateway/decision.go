@@ -34,8 +34,8 @@ func (s *Server) ResolveDecisionModel(requestedModel string, req backend.ChatReq
 				return c
 			}
 		}
-		// Fallback to first enabled model in catalog.
-		if models := s.router.ListModels(false); len(models) > 0 {
+		// Fallback to first enabled chat model in catalog (never an image model).
+		if models := s.router.ListChatModels(false); len(models) > 0 {
 			return models[0].ID
 		}
 		return ""

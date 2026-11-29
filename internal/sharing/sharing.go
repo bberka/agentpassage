@@ -193,6 +193,25 @@ func List(c Choices, home, cwd string, agents []string) ([]Item, error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Item) int { return cmp.Compare(a.Name, b.Name) })
+	if len(agents) > 0 {
+		b := hostmcp.BuiltInNamed()
+		key := b.Name + "\x00" + b.Fingerprint
+		if _, exists := index[key]; !exists {
+			state := Off
+			if c.MCP[b.Name][b.Fingerprint] {
+				state = On
+			}
+			index[key] = len(out)
+			out = append(out, Item{
+				Kind:        KindMCP,
+				Name:        b.Name,
+				State:       state,
+				Agents:      slices.Clone(agents),
+				Detail:      b.Summary,
+				Fingerprint: b.Fingerprint,
+			})
+		}
+	}
 	for _, s := range skills.Discover(home, cwd) {
 		item := Item{Kind: KindSkill, Name: s.Name, State: On, Project: inProject(s.Path, cwd)}
 		if !item.Project && slices.Contains(c.SkillsOff, s.Name) {

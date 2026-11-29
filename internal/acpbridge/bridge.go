@@ -851,9 +851,8 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 	hasSelected := false
 	var selectedEfforts []string
 	for _, m := range models {
-		// ComfyUI accounts expose image generation checkpoints through the same
-		// catalog as chat models, but ACP's model selector is for text generation.
-		if strings.EqualFold(m.Backend, "comfyui") {
+		// Image-generation models share the catalog, but ACP's model selector is for text generation.
+		if m.IsImage() {
 			continue
 		}
 		if defaultModel == "" {
@@ -876,7 +875,7 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 				break
 			}
 		}
-	} else if !hasSelected && !isImageGenerationModel(models, cur) {
+	} else if !hasSelected && !isImageGenerationModel(s.gw.Router().ListModels(true), cur) {
 		for _, m := range s.gw.Router().ListModels(true) {
 			if m.ID == cur {
 				selectedEfforts = m.Efforts
@@ -947,11 +946,11 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 
 func isImageGenerationModel(models []router.ModelEntry, id string) bool {
 	for _, m := range models {
-		if m.ID == id && strings.EqualFold(m.Backend, "comfyui") {
+		if m.ID == id && m.IsImage() {
 			return true
 		}
 	}
-	return false
+	return config.IsImageModel("", id)
 }
 
 // refreshOptions rebuilds a session's config options and stores the effort they
