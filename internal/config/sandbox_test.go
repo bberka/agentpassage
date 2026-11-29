@@ -58,3 +58,49 @@ func TestSandboxSettingsSurviveLoadAndSave(t *testing.T) {
 		t.Errorf("an account without a sandbox got sandbox lines:\n%s", raw)
 	}
 }
+
+// The sandbox fields go through the merge that saving uses: an edit made here
+// and an edit another process saved must both survive, in either direction.
+func TestSandboxSettingsSurviveMergeAndUpdate(t *testing.T) {
+	base := &Config{Accounts: []AccountConfig{{ID: "claude-work", Name: "work", Kind: KindACP, Backend: "claude", Enabled: true}}}
+
+	next := Clone(base)
+	next.Accounts[0].Sandbox = "landlock"
+	next.Accounts[0].SandboxFolders = []string{"~/src"}
+	next.Accounts[0].SandboxReadFolders = []string{"~/go"}
+	disk := Clone(base)
+	disk.Accounts[0].MaxConcurrency = 4
+	got := Merge(base, next, disk).FindAccount("claude-work")
+	if got.Sandbox != "landlock" || len(got.SandboxFolders) != 1 || len(got.SandboxReadFolders) != 1 || got.MaxConcurrency != 4 {
+		t.Errorf("sandbox set here, other field on disk: %+v", got)
+	}
+
+	// The other way round: another process switched the sandbox on, and a
+	// save from this one must not switch it off again.
+	next = Clone(base)
+	next.Accounts[0].MaxConcurrency = 4
+	disk = Clone(base)
+	disk.Accounts[0].Sandbox = "bwrap"
+	disk.Accounts[0].SandboxFolders = []string{"/work"}
+	got = Merge(base, next, disk).FindAccount("claude-work")
+	if got.Sandbox != "bwrap" || len(got.SandboxFolders) != 1 || got.MaxConcurrency != 4 {
+		t.Errorf("sandbox set on disk, other field here: %+v", got)
+	}
+
+	dir := writeConfig(t, "sandbox = \"landlock\"\nsandbox_folders = [\"/work/a\"]\n")
+	if _, err := Update(dir, func(cfg *Config) error {
+		cfg.Accounts[0].MaxConcurrency = 2
+		cfg.Accounts[0].SandboxReadFolders = []string{"~/go"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Accounts[0]
+	if a.Sandbox != "landlock" || len(a.SandboxFolders) != 1 || len(a.SandboxReadFolders) != 1 || a.MaxConcurrency != 2 {
+		t.Errorf("after Update: %+v", a)
+	}
+}

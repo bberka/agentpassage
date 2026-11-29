@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -35,9 +36,10 @@ const (
 )
 
 // landlockDevices are the device files programs expect to read and write.
+// /dev/tty is left out: the agent runs in its own session without a terminal.
 var landlockDevices = []string{
 	"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
-	"/dev/tty", "/dev/ptmx", "/dev/pts",
+	"/dev/ptmx", "/dev/pts",
 }
 
 func landlockABI() (int, error) {
@@ -98,12 +100,13 @@ func MaybeRunHelper() {
 	os.Exit(126)
 }
 
-// runHelper applies the rules in args ("ro=path", "rw=path", then "--" and the
+// runHelper applies the rules in args ("parent=pid", "ro=path", "rw=path", then "--" and the
 // command) and replaces the process with the command. It only returns on
 // failure, and never runs the command unrestricted.
 func runHelper(args []string) error {
 	var pol Policy
 	var argv []string
+	parent := 0
 	for i, a := range args {
 		if a == "--" {
 			argv = args[i+1:]
@@ -115,6 +118,12 @@ func runHelper(args []string) error {
 			pol.ReadOnly = append(pol.ReadOnly, path)
 		case ok && kind == "rw":
 			pol.ReadWrite = append(pol.ReadWrite, path)
+		case ok && kind == "parent":
+			pid, err := strconv.Atoi(path)
+			if err != nil || pid <= 0 {
+				return fmt.Errorf("bad rule %q", a)
+			}
+			parent = pid
 		default:
 			return fmt.Errorf("bad rule %q", a)
 		}
@@ -130,10 +139,32 @@ func runHelper(args []string) error {
 	}
 	// Landlock applies to the calling thread and what it executes.
 	runtime.LockOSThread()
+	if err := leaveTerminal(parent); err != nil {
+		return err
+	}
 	if err := restrictSelf(pol); err != nil {
 		return err
 	}
 	return fmt.Errorf("run %s: %w", argv[0], unix.Exec(bin, argv, os.Environ()))
+}
+
+// leaveTerminal puts the agent in a session of its own, so it has no
+// controlling terminal and cannot type into the one apx runs in (TIOCSTI).
+// The terminal's hangup and interrupt no longer reach it, so the kernel is
+// asked to kill it when apx goes away; that request survives the exec. parent
+// is the pid of the apx that started the helper, or 0 when unknown.
+func leaveTerminal(parent int) error {
+	if _, err := unix.Setsid(); err != nil {
+		return fmt.Errorf("start a new session: %v", err)
+	}
+	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
+		return fmt.Errorf("tie the agent to apx: %v", err)
+	}
+	// apx may have gone before the request was in place.
+	if parent != 0 && unix.Getppid() != parent {
+		return errors.New("apx stopped while the agent was starting")
+	}
+	return nil
 }
 
 func restrictSelf(pol Policy) error {

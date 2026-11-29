@@ -12,6 +12,7 @@ import (
 
 func TestMain(m *testing.M) {
 	MaybeRunHelper() // the Landlock tests re-run this binary as the helper
+	maybeRunAsParent()
 	os.Exit(m.Run())
 }
 
@@ -181,5 +182,141 @@ func TestRuntimePathsFindsTheAdapterItsPackageAndInterpreter(t *testing.T) {
 	}
 	if got := RuntimePaths("no-such-agent"); len(got) != 0 {
 		t.Errorf("RuntimePaths for a missing command = %v", got)
+	}
+}
+
+func TestEnvKeepsOnlyTheAllowedVariables(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin", "HOME=/home/u", "LANG=C", "LC_ALL=C.UTF-8", "TERM=xterm", "HTTPS_PROXY=http://proxy",
+		"SSH_AUTH_SOCK=/run/user/1000/ssh", "GPG_AGENT_INFO=x", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+		"XDG_RUNTIME_DIR=/run/user/1000", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XAUTHORITY=/home/u/.Xauthority",
+		"GITHUB_TOKEN=t", "AWS_SECRET_ACCESS_KEY=k", "OPENAI_API_KEY=k", "ANTHROPIC_API_KEY=k", "broken",
+	}
+	want := []string{"PATH=/usr/bin", "HOME=/home/u", "LANG=C", "LC_ALL=C.UTF-8", "TERM=xterm", "HTTPS_PROXY=http://proxy"}
+	if got := Env(in); !reflect.DeepEqual(got, want) {
+		t.Errorf("Env = %v\nwant %v", got, want)
+	}
+}
+
+// Folders that would make the sandbox a label only: the home folder, anything
+// above it, and anything that holds or sits inside the apx storage folder.
+func TestCheckFoldersRefusesFoldersThatDefeatTheSandbox(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home", "user")
+	data := filepath.Join(root, "apx-data")
+	project := filepath.Join(home, "src", "project")
+	defaultConfig := filepath.Join(home, ".config", "agentpassage")
+	for _, d := range []string{project, defaultConfig, filepath.Join(data, "profiles", "claude", "other")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+
+	refused := map[string]string{
+		"~":                                "home folder",
+		home:                               "home folder",
+		home + "/":                         "home folder",
+		filepath.Dir(home):                 "home folder",
+		"/":                                "home folder",
+		filepath.Join(project, "..", ".."): "home folder",
+		data:                               "apx folder",
+		root:                               "apx folder", // holds the data folder
+		filepath.Join(data, "profiles"):    "apx folder", // every account's profile
+		filepath.Join(data, "profiles", "claude", "other"): "apx folder",
+		"~/.config":              "apx folder", // holds the default config folder
+		"~/.config/agentpassage": "apx folder",
+	}
+	for folder, reason := range refused {
+		for _, setting := range []string{"sandbox_folders", "sandbox_read_folders"} {
+			write, read := []string{project, folder}, []string(nil)
+			if setting == "sandbox_read_folders" {
+				write, read = []string{project}, []string{folder}
+			}
+			err := CheckFolders(data, write, read)
+			if err == nil || !strings.Contains(err.Error(), reason) || !strings.Contains(err.Error(), setting) {
+				t.Errorf("%s = %q: err = %v, want a refusal naming the %s", setting, folder, err, reason)
+			}
+		}
+	}
+	if err := CheckFolders(data, []string{project, "~/src"}, []string{"~/go", "/opt/tools"}); err != nil {
+		t.Errorf("ordinary folders were refused: %v", err)
+	}
+
+	// The refusal reaches the caller that starts the agent.
+	old := Available
+	Available = func(string) error { return nil }
+	defer func() { Available = old }()
+	profile := filepath.Join(data, "profiles", "claude", "work")
+	if argv, _, err := AgentCommand(ModeLandlock, data, profile, []string{"~"}, nil, []string{"agent"}); err == nil || argv != nil {
+		t.Errorf("AgentCommand with the home folder allowed = %v, %v; want a refusal", argv, err)
+	}
+}
+
+// The agent's own profile is the only part of the apx storage folder it can
+// reach: not the config, the stored keys, or another account's profile.
+//
+//	data/config.toml, secrets.json     not readable
+//	data/profiles/claude/work/         this account: readable and writable
+//	data/profiles/claude/other/        not readable
+func TestSandboxedAgentReachesOnlyItsOwnProfile(t *testing.T) {
+	for _, mode := range []string{ModeLandlock, ModeBwrap} {
+		t.Run(mode, func(t *testing.T) {
+			if err := Available(mode); err != nil {
+				t.Skipf("%s cannot run here: %v", mode, err)
+			}
+			t.Setenv("HOME", t.TempDir())
+			data, work := t.TempDir(), t.TempDir()
+			own := filepath.Join(data, "profiles", "claude", "work")
+			other := filepath.Join(data, "profiles", "claude", "other")
+			files := map[string]string{
+				filepath.Join(data, "config.toml"):  "CONFIG-KEYS",
+				filepath.Join(data, "secrets.json"): "STORED-SECRETS",
+				filepath.Join(other, "token"):       "OTHER-ACCOUNT-TOKEN",
+				filepath.Join(own, "token"):         "OWN-TOKEN",
+			}
+			for f, body := range files {
+				if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := `
+cat "$1/config.toml" "$1/secrets.json" "$1/profiles/claude/other/token"
+echo x > "$1/profiles/claude/other/new" && echo WROTE_OTHER
+echo x >> "$1/config.toml"
+cat "$1/profiles/claude/work/token" && echo
+echo x > "$1/profiles/claude/work/new" && echo WROTE_OWN
+true`
+			argv, env, err := AgentCommand(mode, data, own, []string{work}, nil, []string{"sh", "-c", script, "sh", data})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = append(os.Environ(), env...)
+			raw, err := cmd.CombinedOutput()
+			out := string(raw)
+			if err != nil {
+				t.Fatalf("sandboxed command failed: %v\n%s", err, out)
+			}
+			for _, leak := range []string{"CONFIG-KEYS", "STORED-SECRETS", "OTHER-ACCOUNT-TOKEN", "WROTE_OTHER"} {
+				if strings.Contains(out, leak) {
+					t.Errorf("sandbox let through %s:\n%s", leak, out)
+				}
+			}
+			for _, want := range []string{"OWN-TOKEN", "WROTE_OWN"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("sandbox blocked %s:\n%s", want, out)
+				}
+			}
+			if got, _ := os.ReadFile(filepath.Join(data, "config.toml")); string(got) != "CONFIG-KEYS" {
+				t.Errorf("config.toml was changed from inside: %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(other, "new")); err == nil {
+				t.Error("a file was created in another account's profile")
+			}
+		})
 	}
 }

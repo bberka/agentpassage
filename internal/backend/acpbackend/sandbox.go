@@ -30,7 +30,7 @@ func sandboxKey(acct config.AccountConfig) string {
 // the agent can write its profile and the account's folders, read the system
 // folders, its own runtime and the account's read-only folders, and nothing
 // else. An error means the agent must not be started.
-func sandboxCommand(acct config.AccountConfig, profileDir string, argv []string) ([]string, []string, error) {
+func sandboxCommand(acct config.AccountConfig, dataDir, profileDir string, argv []string) ([]string, []string, error) {
 	if acct.Sandbox == "" {
 		return argv, nil, nil
 	}
@@ -40,7 +40,7 @@ func sandboxCommand(acct config.AccountConfig, profileDir string, argv []string)
 	if acct.UseHostProfile || profileDir == "" {
 		return nil, nil, backend.SandboxRefusal("account %q cannot be sandboxed while it uses your own agent profile; turn off use_host_profile or remove its sandbox setting", acct.Name)
 	}
-	wrapped, env, err := sandbox.AgentCommand(string(acct.Sandbox), profileDir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
+	wrapped, env, err := sandbox.AgentCommand(string(acct.Sandbox), dataDir, profileDir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
 	if err != nil {
 		return nil, nil, backend.SandboxRefusal("account %q: %v", acct.Name, err)
 	}

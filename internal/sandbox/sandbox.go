@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -68,16 +69,78 @@ func Command(mode string, pol Policy, argv []string) (wrapped []string, env []st
 // AgentCommand is Command with the policy every agent gets: its profile and
 // the account's folders writable, and its own runtime and the account's
 // read-only folders readable. The profile comes first, so it is where the
-// agent starts and keeps its temporary files.
-func AgentCommand(mode, profileDir string, folders, readFolders, argv []string) ([]string, []string, error) {
+// agent starts and keeps its temporary files. dataDir is the apx storage
+// folder; see CheckFolders for the folders that are refused.
+func AgentCommand(mode, dataDir, profileDir string, folders, readFolders, argv []string) ([]string, []string, error) {
 	if len(argv) == 0 {
 		return nil, nil, fmt.Errorf("sandbox: no command to run")
+	}
+	if err := CheckFolders(dataDir, folders, readFolders); err != nil {
+		return nil, nil, err
 	}
 	pol := Policy{
 		ReadOnly:  append(RuntimePaths(argv[0]), ExpandPaths(readFolders)...),
 		ReadWrite: append([]string{Resolve(profileDir)}, ExpandPaths(folders)...),
 	}
 	return Command(mode, pol, argv)
+}
+
+// CheckFolders refuses allowed folders that would undo the sandbox: the home
+// folder or anything above it, and any folder that holds, or is inside, the
+// apx storage folder, where every account's keys and profiles live.
+func CheckFolders(dataDir string, folders, readFolders []string) error {
+	home, _ := os.UserHomeDir()
+	var protected []string
+	if dataDir != "" {
+		protected = append(protected, Resolve(dataDir))
+	}
+	if home != "" {
+		protected = append(protected, Resolve(filepath.Join(home, ".config", "agentpassage")))
+	}
+	for _, list := range []struct {
+		setting string
+		folders []string
+	}{{"sandbox_folders", folders}, {"sandbox_read_folders", readFolders}} {
+		for _, f := range ExpandPaths(list.folders) {
+			if home != "" && Inside(home, []string{f}) {
+				return fmt.Errorf("%s lists %s, which is your home folder or above it; that opens everything the sandbox is meant to protect, so list the project folders instead", list.setting, f)
+			}
+			for _, dir := range protected {
+				if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
+					return fmt.Errorf("%s lists %s, which holds or is inside the apx folder %s where every account's keys are kept; list another folder", list.setting, f, dir)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// envAllowed are the inherited variables a sandboxed agent keeps. Everything
+// else is dropped: the parent's environment carries agent sockets
+// (SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS), display access and exported
+// tokens, which would hand the agent what the file rules keep from it. The
+// proxy and certificate names stay so the agent still reaches its provider
+// from behind a proxy.
+var envAllowed = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
+	"LANG": true, "LANGUAGE": true, "TERM": true, "COLORTERM": true, "TZ": true, "TMPDIR": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
+}
+
+// Env returns the entries of env a sandboxed agent may inherit. What apx sets
+// for the agent itself (its profile location and the like) is added by the
+// caller afterwards.
+func Env(env []string) []string {
+	out := make([]string, 0, len(envAllowed))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && (envAllowed[k] || strings.HasPrefix(k, "LC_")) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // ExpandPaths resolves folders from the config: a leading ~ is the home
@@ -106,7 +169,7 @@ func landlockCommand(pol Policy, argv []string) ([]string, []string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("sandbox: find the apx binary: %w", err)
 	}
-	out := []string{self, HelperArg}
+	out := []string{self, HelperArg, "parent=" + strconv.Itoa(os.Getpid())}
 	for _, p := range pol.ReadOnly {
 		out = append(out, "ro="+p)
 	}
@@ -130,7 +193,9 @@ func landlockCommand(pol Policy, argv []string) ([]string, []string, error) {
 // empty home with only the policy's paths in it, a private /tmp and process
 // list, and the host's network.
 func bwrapCommand(pol Policy, argv []string) []string {
-	out := []string{"bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc"}
+	// --new-session: without its own session the agent shares apx's terminal
+	// and could type into it (TIOCSTI).
+	out := []string{"bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc"}
 	for _, p := range systemReadOnly {
 		// /bin and friends are links into /usr on most distributions; keep them
 		// as links so the paths inside match the host.

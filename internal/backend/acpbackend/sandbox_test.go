@@ -84,7 +84,7 @@ func TestSandboxOffLeavesTheCommandAlone(t *testing.T) {
 	argv := []string{"agent", "--flag"}
 	acct := sandboxedAccount(t.TempDir())
 	acct.Sandbox = ""
-	got, env, err := sandboxCommand(acct, t.TempDir(), argv)
+	got, env, err := sandboxCommand(acct, t.TempDir(), t.TempDir(), argv)
 	if err != nil || env != nil || !reflect.DeepEqual(got, []string{"agent", "--flag"}) {
 		t.Errorf("sandboxCommand = %v, %v, %v; want the command unchanged and no environment", got, env, err)
 	}
@@ -145,6 +145,36 @@ func TestSandboxRefusesASessionOutsideTheAllowedFolders(t *testing.T) {
 	}
 }
 
+// sandbox_folders = ["~"] would leave the setting on and protect nothing.
+func TestSandboxRefusesFoldersThatDefeatIt(t *testing.T) {
+	sandboxTest(t, func(string) error { return nil })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mgr := newTestManager(t)
+	work := filepath.Join(home, "src")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]config.AccountConfig{}
+	for name, folder := range map[string]string{"home": "~", "root": "/", "data": mgr.dataDir, "above data": filepath.Dir(mgr.dataDir)} {
+		write := sandboxedAccount(work)
+		write.SandboxFolders = append(write.SandboxFolders, folder)
+		cases[name+" writable"] = write
+		read := sandboxedAccount(work)
+		read.SandboxReadFolders = []string{folder}
+		cases[name+" readable"] = read
+	}
+	for name, acct := range cases {
+		err := streamIn(mgr, acct, work)
+		if err == nil || !strings.Contains(err.Error(), "sandbox_") || !(strings.Contains(err.Error(), "home folder") || strings.Contains(err.Error(), "apx folder")) {
+			t.Errorf("%s: err = %v, want a refusal naming the setting and the reason", name, err)
+		}
+	}
+	if workerCount(mgr) != 0 {
+		t.Error("an agent was started with folders that defeat its sandbox")
+	}
+}
+
 func TestSandboxRefusesAgentsAndProfilesItCannotProtect(t *testing.T) {
 	old := sandbox.Available
 	sandbox.Available = func(string) error { return nil }
@@ -167,6 +197,16 @@ func TestSandboxRefusesAgentsAndProfilesItCannotProtect(t *testing.T) {
 	}
 }
 
+// childEnv is the environment the process was started with.
+func childEnv(t *testing.T, pid int) string {
+	t.Helper()
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "\x00" + string(raw)
+}
+
 func noNewPrivs(t *testing.T, pid int) bool {
 	t.Helper()
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
@@ -184,6 +224,11 @@ func TestSandboxedAgentRunsATurnAndReplacesAnUnprotectedProcess(t *testing.T) {
 		t.Skipf("landlock cannot run here: %v", err)
 	}
 	sandboxTest(t, nil)
+	// Stand-ins for what a user's shell exports and the file rules cannot guard.
+	inherited := []string{"SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS", "GITHUB_TOKEN", "APX_TEST_EXPORTED_API_KEY"}
+	for _, name := range inherited {
+		t.Setenv(name, "from-the-parent")
+	}
 	mgr := newTestManager(t)
 	work := t.TempDir()
 	boxed := sandboxedAccount(work)
@@ -199,6 +244,7 @@ func TestSandboxedAgentRunsATurnAndReplacesAnUnprotectedProcess(t *testing.T) {
 		t.Fatalf("turn without a sandbox: %v", err)
 	}
 	plainPid := pid()
+	plainEnv := childEnv(t, plainPid)
 	if noNewPrivs(t, plainPid) {
 		t.Fatal("the plain agent process is restricted; the check below would prove nothing")
 	}
@@ -211,6 +257,20 @@ func TestSandboxedAgentRunsATurnAndReplacesAnUnprotectedProcess(t *testing.T) {
 	}
 	if !noNewPrivs(t, boxedPid) {
 		t.Error("the agent process did not go through the Landlock helper")
+	}
+	boxedEnv := childEnv(t, boxedPid)
+	for _, name := range inherited {
+		if !strings.Contains(plainEnv, "\x00"+name+"=from-the-parent") {
+			t.Errorf("%s did not reach the agent started without a sandbox", name)
+		}
+		if strings.Contains(boxedEnv, "\x00"+name+"=") {
+			t.Errorf("%s reached the sandboxed agent", name)
+		}
+	}
+	for _, name := range []string{"PATH", "APX_TEST_ACP_HELPER", "APX_IN_CHILD", "TMPDIR"} {
+		if !strings.Contains(boxedEnv, "\x00"+name+"=") {
+			t.Errorf("the sandboxed agent lost %s", name)
+		}
 	}
 	if err := streamIn(mgr, boxed, work); err != nil || pid() != boxedPid {
 		t.Errorf("second sandboxed turn: err = %v, process reused = %v", err, pid() == boxedPid)

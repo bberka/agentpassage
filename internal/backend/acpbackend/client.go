@@ -123,7 +123,11 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 		return nil, profileDir, fmt.Errorf("backend %q has no login command configured", acct.Backend)
 	}
 	cmd := exec.Command(loginArgs[0], loginArgs[1:]...)
-	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
+	// Signing in runs outside the sandbox and needs the browser, so it keeps
+	// the full environment.
+	loginAcct := acct
+	loginAcct.Sandbox = ""
+	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, loginAcct)
 	return cmd, profileDir, nil
 }
 
@@ -463,7 +467,7 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 		return nil, fmt.Errorf("ACP backend %q has no command configured", acct.Backend)
 	}
 
-	argv, sandboxEnv, err := sandboxCommand(acct, profileDir, argv)
+	argv, sandboxEnv, err := sandboxCommand(acct, m.dataDir, profileDir, argv)
 	if err != nil {
 		return nil, err
 	}

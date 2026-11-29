@@ -210,6 +210,9 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 	argv := []string{bin}
 	sessionDir := os.TempDir()
 	env := os.Environ()
+	if acct.Sandbox != "" {
+		env = sandbox.Env(env)
+	}
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -220,7 +223,7 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
 		if acct.Sandbox != "" {
 			// The check runs the agent, so it gets the account's sandbox too.
-			wrapped, extra, err := sandbox.AgentCommand(string(acct.Sandbox), pdir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
+			wrapped, extra, err := sandbox.AgentCommand(string(acct.Sandbox), dataDir, pdir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
 			if err != nil {
 				return AccountQuota{}, err
 			}
@@ -871,6 +874,9 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	cmd.WaitDelay = time.Second      // don't wait on pipes held open by agy's children
 	cmd.Stdin = bytes.NewReader(nil) // never hang waiting for interactive auth code
 	env := os.Environ()
+	if acct.Sandbox != "" {
+		env = sandbox.Env(env)
+	}
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
