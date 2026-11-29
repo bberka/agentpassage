@@ -43,7 +43,6 @@
 - Agent sandbox: support more agents than Claude ACP (Codex needs its sibling npm package readable; agy, Grok and CLI accounts are unmapped).
 - Agent sandbox: with `landlock`, block connections to socket files outside the allowed folders (Landlock version 9, `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`). Today the X server and session bus sockets stay reachable in that mode.
 - Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
-- Agent sandbox: a toggle and folder list on the Accounts screen. Today it is `config.toml` only.
 - Agent sandbox: check a signed-in Claude account running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).
 
 ## Reliability
@@ -57,7 +56,6 @@
 ## Local servers
 
 - Stop a local server that apx started after it has been idle (`stop_command` and an idle time per account). Today apx only starts them.
-- Set an account's start command from the TUI's account menu. Today it is `apx accounts start-command` or `config.toml`; the account editor has no field for a list of arguments.
 - Share one start between apx processes. The service and each `apx acp` process run a start command on their own, so two of them can run it at the same moment.
 
 ## Agent profiles

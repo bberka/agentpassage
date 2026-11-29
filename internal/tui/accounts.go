@@ -11,6 +11,7 @@ import (
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/pool"
 	"github.com/bberka/agentpassage/internal/router"
+	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/usage"
 )
 
@@ -90,6 +91,8 @@ func (a *App) updateAccounts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.toggleHostProfile(selected.ID)
 	case "p":
 		a.cycleAccountPermission(selected.ID)
+	case "S":
+		a.cycleAccountSandbox(selected.ID)
 	case "l":
 		return a, a.signInAccount(selected)
 	case "t":
@@ -164,9 +167,182 @@ func (a *App) accountMoreItems(id string) []menuItem {
 		items = append(items,
 			menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
 			menuItem{label: "Host profile", key: "H", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
+			menuItem{label: "Sandbox", key: "S", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
+			menuItem{label: "Sandbox folders", value: folderList(acct.SandboxFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, false) }},
+			menuItem{label: "Sandbox read folders", value: folderList(acct.SandboxReadFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, true) }},
+		)
+	}
+	if acct.Kind == config.KindAPIKey && acct.LocalServer() {
+		items = append(items,
+			menuItem{label: "Start command", value: argvList(acct.StartCommand), run: func() tea.Cmd { return a.editAccountStartCommand(acct) }},
 		)
 	}
 	return append(items, menuItem{label: "Rename", key: "r", run: func() tea.Cmd { return a.editAccountName(acct) }})
+}
+
+// sandboxLabel is an account's sandbox mode as the menu shows it.
+func sandboxLabel(acct config.AccountConfig) string {
+	if acct.Sandbox == "" {
+		return sandbox.ModeOff
+	}
+	return string(acct.Sandbox)
+}
+
+// folderList joins an account's sandbox folders for the menu, or "none".
+func folderList(folders []string) string {
+	if len(folders) == 0 {
+		return "none"
+	}
+	return joinArgs(folders)
+}
+
+// joinArgs joins folders or arguments the way they are typed back into an
+// edit box, empty for none.
+func joinArgs(args []string) string {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		parts[i] = quoteArg(arg)
+	}
+	return strings.Join(parts, " ")
+}
+
+// argvList joins a command's arguments for the menu, or "none".
+func argvList(argv []string) string {
+	if len(argv) == 0 {
+		return "none"
+	}
+	return joinArgs(argv)
+}
+
+// quoteArg wraps an argument in quotes when it holds spaces, so typing it
+// back into an edit box gives the same words again.
+func quoteArg(arg string) string {
+	if !strings.ContainsAny(arg, " \t") {
+		return arg
+	}
+	if !strings.Contains(arg, "'") {
+		return "'" + arg + "'"
+	}
+	return `"` + arg + `"`
+}
+
+// splitArgv splits an edit box's text into arguments: words separated by
+// spaces, with a single- or double-quoted part counted as one word so a
+// folder or file name with spaces survives. Backslashes are plain
+// characters, not escapes.
+func splitArgv(line string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inWord := false
+	for i := 0; i < len(line); {
+		c := line[i]
+		switch {
+		case c == ' ' || c == '\t':
+			if inWord {
+				args = append(args, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+			i++
+		case c == '"' || c == '\'':
+			end := strings.IndexByte(line[i+1:], c)
+			if end < 0 {
+				return nil, fmt.Errorf("a %c quote is left open", c)
+			}
+			cur.WriteString(line[i+1 : i+1+end])
+			inWord = true
+			i += end + 2
+		default:
+			cur.WriteByte(c)
+			inWord = true
+			i++
+		}
+	}
+	if inWord || cur.Len() > 0 {
+		args = append(args, cur.String())
+	}
+	return args, nil
+}
+
+// cycleAccountSandbox steps the agent sandbox: off -> landlock -> bwrap. The
+// ACP worker restarts, so the next turn runs under the new mode.
+func (a *App) cycleAccountSandbox(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil || !isSubscription(*acct) {
+		return
+	}
+	switch acct.Sandbox {
+	case config.SandboxMode(sandbox.ModeLandlock):
+		acct.Sandbox = config.SandboxMode(sandbox.ModeBwrap)
+	case config.SandboxMode(sandbox.ModeBwrap):
+		acct.Sandbox = ""
+	default: // "" or "off"
+		acct.Sandbox = config.SandboxMode(sandbox.ModeLandlock)
+	}
+	if acct.Kind == config.KindACP {
+		a.srv.ACP().StopAccount(acct.ID)
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("%s sandbox: %s", acct.Name, sandboxLabel(*acct)), false)
+}
+
+// editAccountSandboxFolders edits the folders sessions may work in, or the
+// read-only ones. The agent restarts, so the next turn runs with them.
+func (a *App) editAccountSandboxFolders(selected config.AccountConfig, readOnly bool) tea.Cmd {
+	title, field := "Sandbox Folders", &selected.SandboxFolders
+	hint := "Folders sessions may work in, separated by spaces; quote a folder that has spaces (blank = none)"
+	if readOnly {
+		title, field = "Sandbox Read Folders", &selected.SandboxReadFolders
+		hint = "Extra folders sessions may only read, separated by spaces (blank = none)"
+	}
+	return a.openEditModal(title, hint, joinArgs(*field), func(val string) error {
+		folders, err := splitArgv(val)
+		if err != nil {
+			return err
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		if readOnly {
+			acct.SandboxReadFolders = folders
+		} else {
+			acct.SandboxFolders = folders
+		}
+		if acct.Kind == config.KindACP {
+			a.srv.ACP().StopAccount(acct.ID)
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus(fmt.Sprintf("%s %s: %s", acct.Name, strings.ToLower(title), folderList(folders)), false)
+		return nil
+	})
+}
+
+// editAccountStartCommand edits the command apx runs, without a shell, when
+// the account's local server is not listening.
+func (a *App) editAccountStartCommand(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Start Command", "Run without a shell when the local server is not listening, e.g. llama-server --port 8080 (blank = clear)", joinArgs(selected.StartCommand), func(val string) error {
+		argv, err := splitArgv(val)
+		if err != nil {
+			return err
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		acct.StartCommand = argv
+		if len(argv) > 0 {
+			if err := acct.CheckStartCommand(); err != nil {
+				return err
+			}
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("Start command for "+acct.Backend+"/"+acct.Name+": "+argvList(argv), false)
+		return nil
+	})
 }
 
 func (a *App) toggleAccount(id string) {
