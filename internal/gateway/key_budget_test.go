@@ -14,8 +14,8 @@ import (
 )
 
 // budgetGateway serves one priced model to client keys with different spend
-// caps. Each served request costs well over $0.50. The returned clock pointer
-// moves the gateway's time.
+// caps. Each served request costs well over $0.50. Changing *clock moves the
+// gateway's time.
 func budgetGateway(t *testing.T, dir string, clock *time.Time) string {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
