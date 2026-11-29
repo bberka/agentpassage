@@ -18,7 +18,7 @@ const limitsUsage = `usage: apx limits [list] [--json]
        apx limits set [account] [--every 1d] [--weekly 20] [--monthly 5] [--balance 1.50]
        apx limits allow <account>
 Without an account, set changes the default for every account. "off" removes a
-limit; an empty value ("") returns an account to the default.`
+limit; an empty value ("") returns an account to the default`
 
 // cmdLimits shows and changes how much of the long provider limits each
 // account may use per period.

@@ -643,7 +643,7 @@ func cmdRerank(args []string) error {
 		}
 	}
 	if model == "" || query == "" || len(docs) == 0 {
-		return fmt.Errorf("usage: apx rerank --model <model> --query <query> [--top-n N] [--project <name>] <doc1> <doc2>...")
+		return fmt.Errorf("usage: apx rerank --model <model> --query <query> [--top-n N] [--project <name>] <doc1> [<doc2> ...]")
 	}
 	payload := map[string]any{
 		"model":     model,

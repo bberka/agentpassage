@@ -34,8 +34,7 @@ func TestExistingServersStayOnAndNewOrChangedOnesWait(t *testing.T) {
 	write(t, claude, `{"mcpServers":{"browse":{"command":"node","args":["a"],"env":{"K":"1"}}},
 		"projects":{"/work":{"mcpServers":{"db":{"url":"https://db.example/mcp?token=s3cret"}}}}}`)
 	accounts := []config.AccountConfig{{Kind: config.KindACP, Backend: "claude"}}
-	c, err := Open(data, home, accounts)
-	if err != nil {
+	if _, err := Open(data, home, accounts); err != nil {
 		t.Fatal(err)
 	}
 	list := func() []Item {
@@ -65,7 +64,7 @@ func TestExistingServersStayOnAndNewOrChangedOnesWait(t *testing.T) {
 	if got := states(items); got["browse node"] != New || got["extra sh"] != New || Pending(items) != 2 {
 		t.Fatalf("after changes: %v", got)
 	}
-	c, _ = Load(data)
+	c, _ := Load(data)
 	if n := Unannounced(data, c, items); n != 2 {
 		t.Fatalf("first announcement = %d", n)
 	}
