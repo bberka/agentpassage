@@ -35,6 +35,7 @@ func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a *App) dashboardMenu() (row, screen []menuItem) {
 	return nil, []menuItem{
 		{label: "Install tools", key: "i", run: func() tea.Cmd { a.openWelcome(); return nil }},
+		{label: "Free model sources", key: "f", run: func() tea.Cmd { a.openFreeSources(); return nil }},
 		{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},
 		{label: "Background service", key: "S", run: a.openServiceModal},
 		{label: "Check health of all", key: "T", run: a.healthCheckAll},

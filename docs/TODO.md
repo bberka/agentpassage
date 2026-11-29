@@ -2,6 +2,16 @@
 
 ## Free-tier presets
 
+- Add Kilo's gateway (`api.kilo.ai`) as a free source once its terms are read. Its public model list (`/api/gateway/models`) marks 12 models free, and every one is flagged `mayTrainOnYourPrompts`. Checked 2026-11-29.
+- Check whether Antigravity CLI (`agy`) has a free tier for an unpaid Google account. Gemini CLI's own page says it was replaced by Antigravity CLI on 2026-06-18, so Gemini CLI is not listed.
+- Confirm Qwen Code's free OAuth tier. Third-party pages say it was discontinued on 2026-04-15, but the official README read on 2026-11-29 did not say so. Not listed.
+- Re-check OpenCode Zen's free models that returned no answer on 2026-11-29: `nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `seaglass-alpha-free` and `tidepool-alpha-free` were blocked by an account cooldown, not tested. `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` returned "Free usage limit reached" (429).
+- OpenCode Go's `iceman-contributor-free` returns 400 until the workspace turns on "Allow paid endpoints that train on request data". Show that in the free list instead of listing it as ready.
+- Do not add GitHub Models: GitHub's docs say it was retired on 2026-07-30.
+- Do not add Mistral's free plan: its help page says free mode has no API access.
+- Do not add Cerebras as a free tier: its $5 trial needs a verified payment method and expires after 30 days.
+- Do not add OpenCode Zen's endpoint as an API preset: its docs say free chat models "require OpenCode" and are not for other clients. The free list uses the `opencode` agent instead.
+- Read OpenRouter's free-model caps: its limits page does not give a daily number, so the catch reads "free-model request caps".
 - Check each free provider's terms for use through a proxy or gateway. The terms pages read on 2026-11-29 did not say (Google, OpenRouter, Groq, Cloudflare).
 - Add a Z.AI preset once its OpenAI-compatible base URL and free model list are on its own pages. Its free prices are "Limited-time Free" and it has no published daily limit, and the legal terms page returned 404.
 - Add a Cohere preset only if its trial keys may be used through apx. The trial page says they are for evaluation, and the base URL was not confirmed.

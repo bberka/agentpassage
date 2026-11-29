@@ -1,0 +1,96 @@
+package descriptors
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/bberka/agentpassage/internal/config"
+)
+
+// emptyPath points PATH at an empty temp dir so no real agent binary is found.
+func emptyPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	return dir
+}
+
+func findFree(t *testing.T, rows []FreeSourceStatus, id string) FreeSourceStatus {
+	t.Helper()
+	for _, r := range rows {
+		if r.Source.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("free source %q missing from list", id)
+	return FreeSourceStatus{}
+}
+
+// Every catalog entry must name a preset or agent this build knows, so none is silently dropped.
+func TestFreeSourcesRefsResolve(t *testing.T) {
+	emptyPath(t)
+	reg, _ := LoadRegistry(t.TempDir())
+	rows := FreeSources(reg, nil)
+	if len(rows) != len(freeSources) {
+		t.Fatalf("listed %d of %d sources; a Ref does not resolve", len(rows), len(freeSources))
+	}
+	for _, s := range freeSources {
+		if s.URL == "" || s.Catch == "" {
+			t.Errorf("%s needs a URL and a catch", s.ID)
+		}
+	}
+}
+
+func TestFreeSourceAPIStateFollowsAccounts(t *testing.T) {
+	emptyPath(t)
+	reg, _ := LoadRegistry(t.TempDir())
+
+	none := FreeSources(reg, nil)
+	if got := findFree(t, none, "opencode-go").State; got != FreeStateNeedsKey {
+		t.Fatalf("opencode-go without an account: state %q, want %q", got, FreeStateNeedsKey)
+	}
+	if r := findFree(t, none, "opencode-go"); r.Preset == nil || r.Preset.ID != "opencode-go" {
+		t.Fatalf("API row should carry the preset the add flow opens")
+	}
+
+	withGo := FreeSources(reg, []config.AccountConfig{{Kind: config.KindAPIKey, Backend: "opencode-go"}})
+	if got := findFree(t, withGo, "opencode-go").State; got != FreeStateReady {
+		t.Fatalf("opencode-go with an account: state %q, want %q", got, FreeStateReady)
+	}
+	// An ACP account of the same name must not count as a key account.
+	wrongKind := FreeSources(reg, []config.AccountConfig{{Kind: config.KindACP, Backend: "opencode-go"}})
+	if got := findFree(t, wrongKind, "opencode-go").State; got != FreeStateNeedsKey {
+		t.Fatalf("ACP account counted for an API source: state %q", got)
+	}
+}
+
+func TestFreeSourceAgentStateInstallThenSignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake binary is a shell script")
+	}
+	dir := emptyPath(t)
+	reg, _ := LoadRegistry(t.TempDir())
+
+	// Not installed: apx can install OpenCode from the registry, so the row says so.
+	row := findFree(t, FreeSources(reg, nil), "opencode-zen")
+	if row.State != FreeStateNeedsInstall || row.Install == nil {
+		t.Fatalf("opencode without a binary: state %q install %v, want needs install with a descriptor", row.State, row.Install)
+	}
+
+	// Installed, no ACP account: sign in next.
+	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findFree(t, FreeSources(reg, nil), "opencode-zen").State; got != FreeStateNeedsSignIn {
+		t.Fatalf("installed, no account: state %q, want %q", got, FreeStateNeedsSignIn)
+	}
+
+	// Installed with an ACP account: ready.
+	acct := []config.AccountConfig{{Kind: config.KindACP, Backend: "opencode"}}
+	row = findFree(t, FreeSources(reg, acct), "opencode-zen")
+	if row.State != FreeStateReady || row.Install != nil {
+		t.Fatalf("installed with account: state %q install %v, want ready", row.State, row.Install)
+	}
+}

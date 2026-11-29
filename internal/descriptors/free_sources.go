@@ -1,0 +1,146 @@
+package descriptors
+
+import "github.com/bberka/agentpassage/internal/config"
+
+// FreeSourcesCheckedOn is the date the free sources below were checked against
+// each provider's own pages and live endpoints.
+const FreeSourcesCheckedOn = "2026-11-29"
+
+// Source kinds: an API preset that takes a key, or an ACP agent that signs in.
+const (
+	FreeKindAPI   = "api"
+	FreeKindAgent = "agent"
+)
+
+// Source states, as the list shows them.
+const (
+	FreeStateReady        = "ready"
+	FreeStateNeedsKey     = "needs key"
+	FreeStateNeedsSignIn  = "needs sign-in"
+	FreeStateNeedsInstall = "needs install"
+	FreeStateByHand       = "install by hand"
+)
+
+// FreeSource is a place to get model use without paying. Ref is the preset ID
+// (api) or the ACP descriptor ID (agent). Catch is the cost in a few words.
+type FreeSource struct {
+	ID    string
+	Name  string
+	Kind  string
+	Ref   string
+	Catch string
+	URL   string
+}
+
+// freeSources lists only sources whose endpoint or command, and free-tier terms,
+// were read on the provider's own pages or confirmed live. Anything else is in
+// docs/TODO.md.
+var freeSources = []FreeSource{
+	{
+		ID:    "opencode-zen",
+		Name:  "OpenCode free models (Zen)",
+		Kind:  FreeKindAgent,
+		Ref:   "opencode",
+		Catch: "limited-time free; usage cap returns 429",
+		URL:   "https://opencode.ai/docs/zen",
+	},
+	{
+		ID:    "opencode-go",
+		Name:  "OpenCode Go free models",
+		Kind:  FreeKindAPI,
+		Ref:   "opencode-go",
+		Catch: "usage cap; one model trains on requests unless opted in",
+		URL:   "https://opencode.ai/docs/console/go/",
+	},
+	{
+		ID:    "openrouter-free",
+		Name:  "OpenRouter free models",
+		Kind:  FreeKindAPI,
+		Ref:   "openrouter-free",
+		Catch: "free-model request caps",
+		URL:   "https://openrouter.ai/docs/api_reference/limits",
+	},
+	{
+		ID:    "google",
+		Name:  "Google AI Studio (free tier)",
+		Kind:  FreeKindAPI,
+		Ref:   "google",
+		Catch: "trains on prompts",
+		URL:   "https://ai.google.dev/gemini-api/docs/pricing",
+	},
+	{
+		ID:    "groq",
+		Name:  "Groq (free tier)",
+		Kind:  FreeKindAPI,
+		Ref:   "groq",
+		Catch: "per-model daily caps",
+		URL:   "https://console.groq.com/docs/rate-limits",
+	},
+	{
+		ID:    "cloudflare",
+		Name:  "Cloudflare Workers AI (free tier)",
+		Kind:  FreeKindAPI,
+		Ref:   "cloudflare",
+		Catch: "10k Neurons/day, then paid",
+		URL:   "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+	},
+}
+
+// FreeSourceStatus is one row of the free sources list.
+type FreeSourceStatus struct {
+	Source FreeSource
+	State  string
+	// Install is set when State is FreeStateNeedsInstall: the ACP agent apx can install.
+	Install *ACPDescriptor
+	// Preset is set for API sources: the preset the add-account flow opens.
+	Preset *ProviderPreset
+}
+
+// FreeSources lists every source with its state for the given accounts. A source
+// whose preset or agent this build does not know is left out.
+func FreeSources(reg *Registry, accounts []config.AccountConfig) []FreeSourceStatus {
+	var out []FreeSourceStatus
+	for _, src := range freeSources {
+		switch src.Kind {
+		case FreeKindAPI:
+			p, ok := reg.GetPreset(src.Ref)
+			if !ok {
+				continue
+			}
+			st := FreeSourceStatus{Source: src, State: FreeStateNeedsKey, Preset: &p}
+			if hasAccount(accounts, config.KindAPIKey, p.BackendID()) {
+				st.State = FreeStateReady
+			}
+			out = append(out, st)
+		case FreeKindAgent:
+			d, ok := reg.GetACP(src.Ref)
+			if !ok {
+				continue
+			}
+			st := FreeSourceStatus{Source: src}
+			if _, found := reg.FindLocalBinary(d); !found {
+				if d.CanInstall() {
+					st.State = FreeStateNeedsInstall
+					st.Install = &d
+				} else {
+					st.State = FreeStateByHand
+				}
+			} else if hasAccount(accounts, config.KindACP, d.ID) {
+				st.State = FreeStateReady
+			} else {
+				st.State = FreeStateNeedsSignIn
+			}
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func hasAccount(accounts []config.AccountConfig, kind, backend string) bool {
+	for _, a := range accounts {
+		if a.Backend == backend && a.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
