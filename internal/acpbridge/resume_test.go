@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
@@ -19,6 +20,9 @@ import (
 // TestHelperResumeBridgeAgent is a fake ACP agent. Its reply to a prompt names
 // the session, how it was reopened, its mode, and the prompt text. A prompt
 // ending in WAIT_CANCEL runs until cancelled; one ending in FAIL_TURN fails.
+// With APX_TEST_BRIDGE_CANCEL_HOLD_FILE set, it confirms a cancel only once
+// that file exists. APX_TEST_BRIDGE_LOG gets a line per session/new and
+// session/prompt it receives.
 func TestHelperResumeBridgeAgent(t *testing.T) {
 	if os.Getenv("APX_TEST_BRIDGE_RESUME_AGENT") != "1" {
 		return
@@ -27,6 +31,17 @@ func TestHelperResumeBridgeAgent(t *testing.T) {
 	failFile := os.Getenv("APX_TEST_BRIDGE_FAIL_FILE") // resume and load fail while it exists
 	replayOnLoad := os.Getenv("APX_TEST_BRIDGE_REPLAY") == "1"
 	agentTag := os.Getenv("APX_TEST_BRIDGE_TAG")
+	cancelHoldFile := os.Getenv("APX_TEST_BRIDGE_CANCEL_HOLD_FILE")
+	logFile := os.Getenv("APX_TEST_BRIDGE_LOG")
+	logLine := func(line string) {
+		if logFile == "" {
+			return
+		}
+		if f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString(line + "\n")
+			_ = f.Close()
+		}
+	}
 
 	var writeMu sync.Mutex
 	out := func(v map[string]any) {
@@ -79,6 +94,7 @@ func TestHelperResumeBridgeAgent(t *testing.T) {
 			mu.Lock()
 			sessions++
 			sid := fmt.Sprintf("%s-up-%d-%d", agentTag, os.Getpid(), sessions)
+			logLine("session/new " + sid)
 			modeBySession[sid] = "auto"
 			mu.Unlock()
 			update(sid, map[string]any{
@@ -162,6 +178,7 @@ func TestHelperResumeBridgeAgent(t *testing.T) {
 			if len(p.Prompt) > 0 {
 				text = p.Prompt[0].Text
 			}
+			logLine(fmt.Sprintf("session/prompt %s %q", p.SessionID, text))
 			if strings.HasSuffix(text, "FAIL_TURN") {
 				out(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": "turn failed"}})
 				continue
@@ -179,6 +196,12 @@ func TestHelperResumeBridgeAgent(t *testing.T) {
 						"content":       map[string]any{"type": "text", "text": "PARTIAL"},
 					})
 					<-ch
+					for cancelHoldFile != "" {
+						if _, err := os.Stat(cancelHoldFile); err == nil {
+							break
+						}
+						time.Sleep(2 * time.Millisecond)
+					}
 					out(map[string]any{"id": msgID, "result": map[string]any{"stopReason": "cancelled"}})
 				}()
 				continue
@@ -417,6 +440,183 @@ func TestBridgeCancelKeepsAgentSession(t *testing.T) {
 	}
 }
 
+// replies reads until every request in ids has its reply. It returns them in
+// the order they arrived and the agent text sent to the host meanwhile.
+func (h *bridgeHost) replies(ids ...float64) (order []float64, byID map[float64]map[string]any, text string) {
+	h.t.Helper()
+	byID = map[float64]map[string]any{}
+	for len(byID) < len(ids) {
+		msg := h.readLine()
+		if id, ok := msg["id"].(float64); ok && msg["method"] == nil {
+			for _, want := range ids {
+				if id == want {
+					order = append(order, id)
+					byID[id] = msg
+				}
+			}
+			continue
+		}
+		params, _ := msg["params"].(map[string]any)
+		u, _ := params["update"].(map[string]any)
+		if u["sessionUpdate"] == "agent_message_chunk" {
+			c, _ := u["content"].(map[string]any)
+			s, _ := c["text"].(string)
+			text += s
+		}
+	}
+	return order, byID, text
+}
+
+// interruptedTwice runs a turn A the agent is slow to cancel, sends turn B over
+// it, and lets interrupt cancel B while the agent is still ending A. It returns
+// A and B, which have not replied yet, and a func that lets the agent end A.
+// ids are the turns the caller will read replies for.
+func interruptedTwice(t *testing.T, h *bridgeHost, holdFile string, interrupt func() []float64) (ids []float64, release func()) {
+	t.Helper()
+	a := h.startLongTurn()
+	b := h.startPrompt("turn B")
+	ids = append([]float64{a, b}, interrupt()...)
+
+	// The bridge answers requests in order, so once this unknown method has
+	// its error everything sent above has been handled.
+	order, _, _ := h.replies(h.request("apx/test_sync", map[string]any{}))
+	if len(order) != 1 {
+		t.Fatalf("got replies %v while the agent was still ending the first turn", order)
+	}
+	return ids, func() {
+		t.Helper()
+		if err := os.WriteFile(holdFile, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func stopReason(reply map[string]any) any {
+	res, _ := reply["result"].(map[string]any)
+	return res["stopReason"]
+}
+
+func slowCancelAccount(t *testing.T) (accounts []config.AccountConfig, holdFile, logFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	holdFile, logFile = filepath.Join(dir, "release"), filepath.Join(dir, "log")
+	return []config.AccountConfig{resumeBridgeAccount("a1", "none", map[string]string{
+		"APX_TEST_BRIDGE_CANCEL_HOLD_FILE": holdFile,
+		"APX_TEST_BRIDGE_LOG":              logFile,
+	})}, holdFile, logFile
+}
+
+// agentCalls returns the fake agent's log lines that start with prefix.
+func agentCalls(t *testing.T, logFile, prefix string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+// Turn A is cancelled by B, and B by C while the agent is still ending A.
+func TestBridgeTurnCancelledWhileWaitingStartsNoStream(t *testing.T) {
+	accounts, holdFile, logFile := slowCancelAccount(t)
+	withBridge(t, t.TempDir(), accounts, func(h *bridgeHost) {
+		h.open(t.TempDir())
+		agentSID := agentSession(t, h.prompt("turn one"))
+
+		var c float64
+		ids, release := interruptedTwice(t, h, holdFile, func() []float64 {
+			c = h.startPrompt("turn C")
+			return []float64{c}
+		})
+		release()
+		order, replies, text := h.replies(ids...)
+		a, b := ids[0], ids[1]
+		if stopReason(replies[a]) != "cancelled" || stopReason(replies[b]) != "cancelled" || stopReason(replies[c]) != "end_turn" {
+			t.Fatalf("replies = %v, want A and B cancelled and C ended", replies)
+		}
+		if order[0] != a || order[2] != c {
+			t.Fatalf("replies arrived as %v, want A (%v), B (%v), C (%v): each turn waits for the one before", order, a, b, c)
+		}
+
+		// C runs after A has ended. A's session never saw B's message, so C
+		// gets a new session with the whole history.
+		wantPasted(t, text, agentSID, "turn B")
+		if !strings.HasSuffix(text, "[User]\nturn C") {
+			t.Fatalf("turn C did not end with its own message: %q", text)
+		}
+		// That session is kept: nothing B did cleared it or ran beside it.
+		wantOnlyNewMessage(t, h.prompt("turn D"), agentSession(t, text), "turn D")
+
+		// B reached the agent neither as a prompt nor as a session.
+		if n := len(agentCalls(t, logFile, "session/new ")); n != 2 {
+			t.Fatalf("agent got %d session/new, want 2: the first turn's and C's", n)
+		}
+		if n := len(agentCalls(t, logFile, "session/prompt ")); n != 4 {
+			t.Fatalf("agent got %d prompts, want 4: turn one, A, C and D", n)
+		}
+	})
+}
+
+// Turn A is cancelled by B, and B by the host while the agent is still ending A.
+func TestBridgeTurnCancelledWhileWaitingKeepsAgentSession(t *testing.T) {
+	accounts, holdFile, logFile := slowCancelAccount(t)
+	dir := t.TempDir()
+	withBridge(t, dir, accounts, func(h *bridgeHost) {
+		h.open(t.TempDir())
+		agentSID := agentSession(t, h.prompt("turn one"))
+
+		ids, release := interruptedTwice(t, h, holdFile, func() []float64 {
+			h.cancel()
+			return nil
+		})
+		release()
+		order, replies, _ := h.replies(ids...)
+		a, b := ids[0], ids[1]
+		if stopReason(replies[a]) != "cancelled" || stopReason(replies[b]) != "cancelled" {
+			t.Fatalf("replies = %v, want A and B cancelled", replies)
+		}
+		if order[0] != a {
+			t.Fatalf("B replied before the turn it waited for")
+		}
+
+		// B ended last and left the session A kept in the conversation's file.
+		raw, err := os.ReadFile(filepath.Join(dir, "sessions", h.sid+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			AgentSession struct {
+				SessionID string `json:"session_id"`
+			} `json:"agent_session"`
+			History []struct {
+				Content string `json:"content"`
+			} `json:"history"`
+		}
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.AgentSession.SessionID != agentSID {
+			t.Fatalf("stored agent session = %q, want %s, the one turn A kept", saved.AgentSession.SessionID, agentSID)
+		}
+		if n := len(saved.History); n == 0 || saved.History[n-1].Content != "turn B" {
+			t.Fatalf("turn B's message is not saved: %s", raw)
+		}
+
+		// B's message is in the history but not in that session, so the next
+		// turn does not continue in it.
+		wantPasted(t, h.prompt("turn D"), agentSID, "turn B")
+		if n := len(agentCalls(t, logFile, "session/prompt ")); n != 3 {
+			t.Fatalf("agent got %d prompts, want 3: turn one, A and D", n)
+		}
+	})
+}
+
 func TestBridgeRestartResumesAgentSession(t *testing.T) {
 	dir, cwd := t.TempDir(), t.TempDir()
 	accounts := []config.AccountConfig{resumeBridgeAccount("a1", "resume", nil)}
@@ -491,7 +691,9 @@ func TestBridgeRestartAfterCancelResumes(t *testing.T) {
 	})
 }
 
-func TestBridgeRestartLoadDoesNotForwardReplay(t *testing.T) {
+// The agent here replays before it answers session/load, as the protocol says.
+// A replay sent after that answer is not told apart from the new turn's output.
+func TestBridgeRestartLoadDropsReplayBeforeReply(t *testing.T) {
 	accounts := []config.AccountConfig{resumeBridgeAccount("a1", "load", map[string]string{"APX_TEST_BRIDGE_REPLAY": "1"})}
 	firstTurnThenRestart(t, accounts, func(h *bridgeHost, agentSID string) {
 		_, updates, reply := h.result(h.startPrompt("turn two"))

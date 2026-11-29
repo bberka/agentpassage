@@ -658,6 +658,20 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						}
 					}
 				}
+				if promptCtx.Err() != nil {
+					// Cancelled before it started. The agent never saw this turn,
+					// so it starts no stream and leaves the stored agent session
+					// to the turn it interrupted. It ends only after that turn,
+					// because the next turn waits for this one alone. The user
+					// message stays in the history, so the next turn's history
+					// check refuses a session that missed it.
+					if previousTurn != nil {
+						<-previousTurn
+					}
+					s.saveSession(bs)
+					replyOK(msgID, map[string]any{"stopReason": "cancelled"})
+					return
+				}
 				s.sessMu.Lock()
 				resume := bs.agentSession
 				s.sessMu.Unlock()
