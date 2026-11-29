@@ -413,6 +413,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				a.modelPicker.fetchErr = ""
 				a.modelPicker.mergeDiscovered(msg.models)
+				if suffix := a.modelPicker.preselectSuffix; suffix != "" {
+					a.modelPicker.preselectOnly(msg.models, suffix)
+				}
 				a.setStatus(fmt.Sprintf("Loaded %d models (%d enabled)", len(a.modelPicker.models), a.modelPicker.enabledCount()), false)
 			}
 			return a, nil

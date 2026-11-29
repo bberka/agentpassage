@@ -42,13 +42,40 @@ type modelPickerState struct {
 	groupThinking bool
 	agent         config.AccountConfig   // account being edited; its discovered duplicates start off
 	siblings      []config.AccountConfig // all accounts, for the duplicate check
-	cursor        int
-	loading       bool
-	fetchErr      string
-	searching     bool
-	searchInput   textinput.Model
-	addingModel   bool
-	addInput      textinput.Model
+	// preselectSuffix (add flow): when set, only fetched models with this suffix start enabled.
+	preselectSuffix string
+	cursor          int
+	loading         bool
+	fetchErr        string
+	searching       bool
+	searchInput     textinput.Model
+	addingModel     bool
+	addInput        textinput.Model
+}
+
+// preselectOnly enables the fetched models that end with suffix and turns the others off.
+// OpenRouter's free variants are the ":free" IDs, so the free preset starts with only those enabled.
+func (p *modelPickerState) preselectOnly(fetched []string, suffix string) {
+	keep := make(map[string]bool)
+	for _, m := range preselectWithSuffix(fetched, suffix) {
+		keep[m] = true
+	}
+	for _, m := range fetched {
+		if m = strings.TrimSpace(m); m != "" {
+			p.enabled[m] = keep[m]
+		}
+	}
+}
+
+// preselectWithSuffix returns the models that end with suffix. An empty suffix matches every model.
+func preselectWithSuffix(models []string, suffix string) []string {
+	var out []string
+	for _, m := range models {
+		if strings.HasSuffix(m, suffix) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func newModelPicker(accountID, title string, catalog, enabledList []string) *modelPickerState {
