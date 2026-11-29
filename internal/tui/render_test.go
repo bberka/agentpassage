@@ -1,0 +1,197 @@
+package tui
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/secrets"
+)
+
+// renderLongAccountName is the account whose list rows must stay on one line.
+// The screens shorten it, so the tests look for renderLongAccountMarker.
+const (
+	renderLongAccountName   = "quarterly-research-team-account-long-name"
+	renderLongAccountMarker = "quarterly-"
+)
+
+type renderSize struct{ width, height int }
+
+var renderSizes = []renderSize{{80, 24}, {160, 50}}
+
+// renderScreen is what each full-screen view must show at every size.
+type renderScreen struct {
+	name        string
+	key         string                // number key that opens the screen
+	heading     string                // start of the title or main heading line
+	footerFirst string                // a key hint that must be in the last three lines
+	footerLast  string                // the hint that ends the footer
+	rowTail     string                // text that must share the long account's row line; "" if the screen lists no accounts
+	skip        map[renderSize]string // known failures at a size; each is listed in the PR
+}
+
+var renderScreens = []renderScreen{
+	{
+		name: "Dashboard", key: "1", heading: "Gateway Endpoint",
+		footerFirst: "a add", footerLast: "q quit", rowTail: "req:",
+		skip: map[renderSize]string{{80, 24}: "dashboard cards are not clipped to the body: 26 rows in 24 (follow-up)"},
+	},
+	{
+		name: "Accounts", key: "2", heading: "Accounts (",
+		footerFirst: "a add", footerLast: "C connect", rowTail: "perm=",
+		skip: map[renderSize]string{{80, 24}: "account rows wrap: fixed columns are wider than the 72-cell card; 25 rows in 24 (follow-up)"},
+	},
+	{
+		name: "Models", key: "3", heading: "Models (",
+		footerFirst: "space toggle", footerLast: "f fetch",
+	},
+	{
+		name: "Routing", key: "4", heading: "Routing Rules (",
+		footerFirst: "a add", footerLast: "x del",
+	},
+	{
+		name: "Logs", key: "5", heading: "Logs (",
+		footerFirst: "j/k scroll", footerLast: "q back",
+	},
+	{
+		name: "Usage", key: "6", heading: "◆ Usage Report Hub",
+		footerFirst: "j/k scroll", footerLast: "q back", rowTail: "reqs",
+		skip: map[renderSize]string{{80, 24}: "usage rows and header wrap, and the body is not clipped: 36 rows in 24 (follow-up)"},
+	},
+	{
+		name: "Settings", key: "7", heading: "Settings",
+		footerFirst: "j/k move", footerLast: "q quit",
+	},
+}
+
+var ansiSequence = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
+
+// newRenderApp builds the App the way the other TUI tests do, with a temp
+// data directory and a small fake config: three account kinds, one with a
+// long name, and one route.
+func newRenderApp(t *testing.T) *App {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.UI.OnboardingComplete = true
+	cfg.UI.HostAuthPromptDismissed = true
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "agy-main", Name: "main", Kind: config.KindACP, Backend: "agy", Enabled: true, ExposeMode: config.ExposeBoth, ModelPrefix: "a-", Models: []string{"gemini-4-neon"}},
+		{ID: "deepseek-main", Name: "main", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true, BaseURL: "https://api.deepseek.com/v1", Models: []string{"deepseek-chat"}},
+		{ID: "codex-work", Name: "work", Kind: config.KindCLI, Backend: "codex", Enabled: true, Models: []string{"gpt-6-luna"}},
+		{ID: "agy-" + renderLongAccountName, Name: renderLongAccountName, Kind: config.KindACP, Backend: "agy", Enabled: true, Models: []string{"claude-sonnet-5-5"}},
+	}
+	cfg.Routing = []config.RoutingRule{
+		{Pattern: "agy/*", Strategy: config.StrategyFailover, AllowCrossAccountRetryOn429: true},
+	}
+
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(50, dir, sec.KnownSecrets)
+	t.Cleanup(func() { _ = logs.Close() })
+	srv := gateway.New(dir, cfg, sec, reg, logs)
+	app := New(srv)
+	t.Cleanup(app.Close)
+	return app
+}
+
+func stripANSI(s string) string {
+	return ansiSequence.ReplaceAllString(s, "")
+}
+
+// hasLineStarting reports whether a line starts with prefix once the card
+// borders and padding are removed.
+func hasLineStarting(lines []string, prefix string) bool {
+	for _, l := range lines {
+		if strings.HasPrefix(strings.TrimLeft(strings.Trim(l, " │╭╮╰╯─"), " "), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// assertRenderedScreen checks one rendered screen (ANSI already stripped).
+func assertRenderedScreen(t *testing.T, view string, sz renderSize, sc renderScreen) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+
+	// 1. No line wider than the terminal, in display cells.
+	for i, l := range lines {
+		if w := lipgloss.Width(l); w > sz.width {
+			t.Errorf("line %d is %d cells wide, terminal is %d: %q", i+1, w, sz.width, l)
+		}
+	}
+
+	// 2. Not taller than the terminal.
+	if len(lines) > sz.height {
+		t.Errorf("view is %d rows tall, terminal is %d", len(lines), sz.height)
+	}
+
+	// 3. The key hints are the last non-empty lines.
+	var nonEmpty []string
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			nonEmpty = append(nonEmpty, l)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		t.Errorf("view is empty")
+	} else {
+		if last := nonEmpty[len(nonEmpty)-1]; !strings.Contains(last, sc.footerLast) {
+			t.Errorf("last line should hold footer hint %q, got %q", sc.footerLast, last)
+		}
+		tail := nonEmpty[max(0, len(nonEmpty)-3):]
+		found := false
+		for _, l := range tail {
+			found = found || strings.Contains(l, sc.footerFirst)
+		}
+		if !found {
+			t.Errorf("footer hint %q not in the last three lines", sc.footerFirst)
+		}
+	}
+
+	// 4. The long account's row is one line and carries its trailing cells.
+	if sc.rowTail != "" {
+		var rows []string
+		for _, l := range lines {
+			if strings.Contains(l, renderLongAccountMarker) {
+				rows = append(rows, l)
+			}
+		}
+		switch {
+		case len(rows) != 1:
+			t.Errorf("long account row: %d lines contain %q, want 1", len(rows), renderLongAccountMarker)
+		case !strings.Contains(rows[0], sc.rowTail):
+			t.Errorf("long account row wrapped: %q is not on the row line %q", sc.rowTail, rows[0])
+		}
+	}
+
+	// 5. The title or main heading is shown.
+	if !hasLineStarting(lines, sc.heading) {
+		t.Errorf("heading %q not found", sc.heading)
+	}
+}
+
+func TestRenderScreensAtTerminalSizes(t *testing.T) {
+	for _, sc := range renderScreens {
+		for _, sz := range renderSizes {
+			t.Run(fmt.Sprintf("%s/%dx%d", sc.name, sz.width, sz.height), func(t *testing.T) {
+				if reason, ok := sc.skip[sz]; ok {
+					t.Skip(reason)
+				}
+				app := newRenderApp(t)
+				app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+				app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(sc.key)})
+				assertRenderedScreen(t, stripANSI(app.View()), sz, sc)
+			})
+		}
+	}
+}

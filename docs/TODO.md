@@ -21,7 +21,7 @@
 ## Tests
 
 - Fixtures for the fields T3 Code reads (see [t3-code-integration.md](t3-code-integration.md)).
-- TUI render tests at 80x24 and a wide size.
+- Fit the 80x24 screens: Dashboard, Accounts and Usage are taller than 24 rows, and Accounts and Usage wrap their rows. The render tests skip these cases.
 
 ## Cleanup
 
