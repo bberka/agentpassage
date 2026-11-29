@@ -158,6 +158,7 @@ var menuCases = []menuCase{
 	// Accounts, whole screen
 	{name: "accounts/add", screen: "2", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
 	{name: "accounts/install", screen: "2", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "accounts/free", screen: "2", path: []string{"Free model sources"}, key: "f", opened: modalFreeSources},
 	{name: "accounts/host logins", screen: "2", path: []string{"Find host logins"}, key: "c",
 		// Logins can also come from the environment, so either outcome counts.
 		ok: func(a *App) bool {
@@ -228,6 +229,7 @@ var menuCases = []menuCase{
 
 	// Dashboard
 	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "dashboard/free", screen: "1", path: []string{"Free model sources"}, key: "f", opened: modalFreeSources},
 	{name: "dashboard/connect", screen: "1", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
 	{name: "dashboard/service", screen: "1", path: []string{"Background service"}, key: "S", opened: modalService},
 	{name: "dashboard/health", screen: "1", path: []string{"Check health of all"}, key: "T",

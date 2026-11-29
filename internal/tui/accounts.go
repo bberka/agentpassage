@@ -108,6 +108,7 @@ func (a *App) accountMenu(id string) menuBuilder {
 		screen = []menuItem{
 			{label: "Add account", key: "a", run: func() tea.Cmd { a.openAddAccount(); return nil }},
 			{label: "Install tools", key: "i", run: func() tea.Cmd { a.openWelcome(); return nil }},
+			{label: "Free model sources", key: "f", run: func() tea.Cmd { a.openFreeSources(); return nil }},
 			{label: "Find host logins", key: "c", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
 			{label: "Check health of all", key: "T", run: a.healthCheckAll},
 			{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},

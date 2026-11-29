@@ -60,6 +60,8 @@ func run(args []string) error {
 			return cmdAccounts(args[1:])
 		case "add":
 			return cmdAdd(args[1:])
+		case "free":
+			return cmdFree(args[1:])
 		case "list", "ls":
 			return cmdList(args[1:])
 		case "models":
@@ -159,6 +161,7 @@ Usage:
   apx keys <cmd>                  Manage scoped client/admin/project API keys (list|create|enable|disable|revoke)
   apx usage [--period 1h|24h|7d|30d|all] [--refresh] [--json]
                                   Print usage, estimated costs, and live subscription limits
+  apx free                        List free model sources, their catch and whether they are ready
   apx health [--json] [acct]      Run live health probes across configured accounts
   apx embed --model <m> <text>    Call POST /v1/embeddings through the gateway
   apx rerank --model <m> --query <q> <docs...>

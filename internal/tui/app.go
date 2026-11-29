@@ -69,6 +69,7 @@ const (
 	modalPermission
 	modalTools
 	modalLimits
+	modalFreeSources
 )
 
 type tickMsg time.Time
@@ -122,6 +123,10 @@ type App struct {
 	toolOn      []bool
 	toolTitle   string
 	toolCursor  int
+
+	freeRows    []descriptors.FreeSourceStatus
+	freeCursor  int
+	freeConfirm bool
 
 	statusMsg string
 	statusErr bool
@@ -568,6 +573,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.openWelcome()
 				return a, nil
 			}
+		case "f":
+			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
+				a.openFreeSources()
+				return a, nil
+			}
 		case "C":
 			a.openConnectModal()
 			return a, nil
@@ -672,6 +682,9 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalTools:
 		return a.updateToolsModal(msg)
+
+	case modalFreeSources:
+		return a.updateFreeSourcesModal(msg)
 
 	case modalLimits:
 		return a.updateLimitsModal(msg)
@@ -865,6 +878,12 @@ func (a *App) renderFooter() string {
 				a.styles.KeyHint("ctrl+a", "allow more"),
 				a.styles.KeyHint("esc", "cancel"),
 			}
+		case modalFreeSources:
+			hints = []string{
+				a.styles.KeyHint("j/k", "move"),
+				a.styles.KeyHint("enter", "add or install"),
+				a.styles.KeyHint("esc", "close"),
+			}
 		case modalTools:
 			hints = []string{
 				a.styles.KeyHint("j/k", "move"),
@@ -1044,6 +1063,9 @@ func (a *App) viewModal() string {
 
 	case modalTools:
 		return a.viewToolsModal()
+
+	case modalFreeSources:
+		return a.viewFreeSourcesModal()
 
 	case modalLimits:
 		return a.viewLimitsModal()
