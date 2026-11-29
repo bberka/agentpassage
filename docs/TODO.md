@@ -4,6 +4,11 @@
 
 - Check whether `apx acp` should forward permission requests to the host when the host sets no mode.
 
+- Agent sandbox: support more agents than Claude ACP (Codex needs its sibling npm package readable; agy, Grok and CLI accounts are unmapped).
+- Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
+- Agent sandbox: a toggle and folder list on the Accounts screen. Today it is `config.toml` only.
+- Agent sandbox: check a signed-in Claude account running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).
+
 ## Reliability
 
 - Lock `config.toml` across processes while saving, so concurrent saves can't drop each other's changes.

@@ -162,3 +162,5 @@ disable_host_mcp = true
 ```
 
 Accounts with `use_host_profile = true` read your config directly, so apx adds nothing to them.
+
+Accounts with a [sandbox](routing-and-security.md#agent-sandbox-linux-optional) get no shared skills and none of your MCP servers.
