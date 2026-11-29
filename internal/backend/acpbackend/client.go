@@ -22,6 +22,7 @@ import (
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
 )
@@ -150,13 +151,19 @@ func (m *Manager) TestAccountDiscovery(ctx context.Context, acct config.AccountC
 // probes per-model effort options when shouldProbe is nil or returns true for
 // the discovered model list.
 func (m *Manager) DiscoverAccount(ctx context.Context, acct config.AccountConfig, shouldProbe func(models []string) bool) (backend.DiscoveryResult, error) {
+	cwd := acct.DefaultCwd
+	if folders := sandbox.ExpandPaths(acct.SandboxFolders); cwd == "" && acct.Sandbox != "" && len(folders) > 0 {
+		cwd = folders[0]
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if err := sandboxFolder(acct, cwd); err != nil {
+		return backend.DiscoveryResult{}, err
+	}
 	w, err := m.getOrStartWorker(ctx, acct, false)
 	if err != nil {
 		return backend.DiscoveryResult{}, err
-	}
-	cwd := acct.DefaultCwd
-	if cwd == "" {
-		cwd, _ = os.Getwd()
 	}
 	testCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -324,11 +331,6 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 	if acct.Backend == "pi" && !acct.UseHostProfile {
 		m.dropWorkerUnless(acct.ID, req.HostTools)
 	}
-	w, err := m.getOrStartWorker(ctx, acct, req.HostTools)
-	if err != nil {
-		return nil, nil, false, err
-	}
-
 	cwd := strings.TrimSpace(req.Cwd)
 	if cwd == "" {
 		cwd = strings.TrimSpace(acct.DefaultCwd)
@@ -336,12 +338,22 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	if err := sandboxFolder(acct, cwd); err != nil {
+		return nil, nil, false, err
+	}
+
+	w, err := m.getOrStartWorker(ctx, acct, req.HostTools)
+	if err != nil {
+		return nil, nil, false, err
+	}
 
 	if backend.AnsweredElsewhere(req.SessionKey, acct.ID) {
 		w.forgetSession(req.SessionKey)
 	}
 	mcpServers := req.MCPServers
-	if !acct.UseHostProfile {
+	// A sandboxed agent cannot read the user's skills or run their MCP servers,
+	// which live in the home folder it is kept out of, so it gets neither.
+	if !acct.UseHostProfile && acct.Sandbox == "" {
 		// Each request, so skills and MCP servers added later are picked up.
 		if dir, err := config.ProfileDir(m.dataDir, acct.Backend, acct.Name); err == nil {
 			m.shareSkills(acct, dir)
@@ -404,7 +416,7 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 	defer startLock.(*sync.Mutex).Unlock()
 
 	m.mu.Lock()
-	if existing, ok := m.workers[acct.ID]; ok && existing.alive() {
+	if existing, ok := m.workers[acct.ID]; ok && existing.alive() && existing.sandboxKey == sandboxKey(acct) {
 		existing.setAccount(acct)
 		m.mu.Unlock()
 		return existing, nil
@@ -451,11 +463,18 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 		return nil, fmt.Errorf("ACP backend %q has no command configured", acct.Backend)
 	}
 
+	argv, sandboxEnv, err := sandboxCommand(acct, profileDir, argv)
+	if err != nil {
+		return nil, err
+	}
+	extraEnv = append(extraEnv, sandboxEnv...)
+
 	w, err := startWorker(ctx, acct, argv, extraEnv, m)
 	if err != nil {
 		return nil, err
 	}
 	w.hostTools = hostTools
+	w.sandboxKey = sandboxKey(acct)
 
 	m.mu.Lock()
 	if old, ok := m.workers[acct.ID]; ok && old != w {
@@ -513,6 +532,7 @@ type worker struct {
 	permHandlerByID map[string]PermissionHandler // upstream ACP sessionId -> per-request interactive permission handler
 
 	hostTools  bool                 // set once at start
+	sandboxKey string               // set once at start, see sandboxKey
 	promptCaps promptCapabilities   // set once at initialize
 	mcpCaps    hostmcp.Capabilities // set once at initialize
 	canClose   bool                 // set once at initialize

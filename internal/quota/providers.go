@@ -21,6 +21,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/sandbox"
 )
 
 // --- DeepSeek Official Balance API: GET /user/balance ---
@@ -206,7 +207,8 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(qctx, bin)
+	argv := []string{bin}
+	sessionDir := os.TempDir()
 	env := os.Environ()
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
@@ -216,10 +218,26 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 		env = setEnvVar(env, "CLAUDE_CONFIG_DIR", pdir)
 		env = setEnvVar(env, "HOME", pdir)
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
+		if acct.Sandbox != "" {
+			// The check runs the agent, so it gets the account's sandbox too.
+			wrapped, extra, err := sandbox.AgentCommand(string(acct.Sandbox), pdir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
+			if err != nil {
+				return AccountQuota{}, err
+			}
+			argv, sessionDir = wrapped, pdir
+			for _, kv := range extra {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					env = setEnvVar(env, k, v)
+				}
+			}
+		}
+	} else if acct.Sandbox != "" {
+		return AccountQuota{}, errors.New("a sandboxed account cannot use your own agent profile")
 	}
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
 	}
+	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
@@ -343,7 +361,7 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 				"jsonrpc": "2.0",
 				"id":      2,
 				"method":  "session/new",
-				"params":  map[string]any{"cwd": os.TempDir(), "mcpServers": []any{}},
+				"params":  map[string]any{"cwd": sessionDir, "mcpServers": []any{}},
 			}); err != nil {
 				return AccountQuota{}, err
 			}
