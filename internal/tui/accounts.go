@@ -152,7 +152,7 @@ func (a *App) accountMoreItems(id string) []menuItem {
 		expose = config.ExposePool
 	}
 	items := []menuItem{
-		{label: "Model names", key: "m", value: expose, stay: true, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
+		{label: "Model names", key: "m", value: expose, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
 		{label: "Prefix", key: "P", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
 	}
 	if isSubscription(acct) {
@@ -161,7 +161,7 @@ func (a *App) accountMoreItems(id string) []menuItem {
 			profile = "host login"
 		}
 		items = append(items,
-			menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, stay: true, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
+			menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
 			menuItem{label: "Host profile", key: "H", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
 		)
 	}

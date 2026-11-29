@@ -157,7 +157,7 @@ func (a *App) modelMenu(id string) menuBuilder {
 			{label: "Enable all", key: "E", run: func() tea.Cmd { a.enableAllModels(); return nil }},
 			{label: "Disable all", key: "X", run: func() tea.Cmd { a.confirmDisableAllModels(); return nil }},
 			{label: showOff, key: "H", run: func() tea.Cmd { a.toggleShowHidden(); return nil }},
-			{label: "Names", key: "v", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), stay: true, run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
+			{label: "Names", key: "v", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
 			{label: "Thinking levels", key: "t", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
 			{label: "Fetch models", key: "f", run: a.fetchAllModels},
 		}
