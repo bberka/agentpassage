@@ -27,9 +27,12 @@ import (
 //   - APX_TEST_RESUME_FAIL_FILE: session/resume and session/load fail while this file exists
 //   - APX_TEST_REPLAY_ON_LOAD=1: replay old updates during session/load
 //   - APX_TEST_RESUME_BARE=1: answer session/resume with {} and no model state
+//   - APX_TEST_RESUME_CLOSE=1: advertise session/close; a closed session cannot be resumed
+//   - APX_TEST_RESUME_HOLD_METHOD, APX_TEST_RESUME_HOLD_FILE: answer that method only once the file exists
+//   - APX_TEST_RESUME_LOG: file that gets a line per session call received ("recv") and held reply sent ("sent")
 //
 // Prompts: FAIL_TURN fails, WAIT_CANCEL ends as "cancelled" once cancelled,
-// WAIT_END ends as "end_turn" once cancelled.
+// WAIT_END ends as "end_turn" once cancelled, WAIT_NEVER never ends.
 func TestHelperResumeACPProcess(t *testing.T) {
 	if os.Getenv("APX_TEST_RESUME_HELPER") != "1" {
 		return
@@ -38,6 +41,9 @@ func TestHelperResumeACPProcess(t *testing.T) {
 	failFile := os.Getenv("APX_TEST_RESUME_FAIL_FILE")
 	bare := os.Getenv("APX_TEST_RESUME_BARE") == "1"
 	replayOnLoad := os.Getenv("APX_TEST_REPLAY_ON_LOAD") == "1"
+	canClose := os.Getenv("APX_TEST_RESUME_CLOSE") == "1"
+	holdMethod, holdFile := os.Getenv("APX_TEST_RESUME_HOLD_METHOD"), os.Getenv("APX_TEST_RESUME_HOLD_FILE")
+	logFile := os.Getenv("APX_TEST_RESUME_LOG")
 
 	var writeMu sync.Mutex
 	writer := bufio.NewWriter(os.Stdout)
@@ -56,7 +62,38 @@ func TestHelperResumeACPProcess(t *testing.T) {
 		writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: params})
 	}
 
+	var logMu sync.Mutex
+	logLine := func(line string) {
+		if logFile == "" {
+			return
+		}
+		logMu.Lock()
+		defer logMu.Unlock()
+		if f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString(line + "\n")
+			_ = f.Close()
+		}
+	}
+	// answer sends a reply, after the hold file exists when method is held.
+	answer := func(method, sid string, reply rpcMessage) {
+		if method != holdMethod {
+			writeMsg(reply)
+			return
+		}
+		go func() {
+			for {
+				if _, err := os.Stat(holdFile); err == nil {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			writeMsg(reply)
+			logLine("sent " + method + " " + sid)
+		}()
+	}
+
 	var mu sync.Mutex
+	closed := map[string]bool{}
 	sessionCounter := 0
 	modelsBySession := map[string]string{}
 	modesBySession := map[string]string{}
@@ -73,11 +110,18 @@ func TestHelperResumeACPProcess(t *testing.T) {
 		switch msg.Method {
 		case "initialize":
 			agentCaps := map[string]any{}
+			sessionCaps := map[string]any{}
 			switch capMode {
 			case "resume":
-				agentCaps["sessionCapabilities"] = map[string]any{"resume": map[string]any{}}
+				sessionCaps["resume"] = map[string]any{}
 			case "load":
 				agentCaps["loadSession"] = true
+			}
+			if canClose {
+				sessionCaps["close"] = map[string]any{}
+			}
+			if len(sessionCaps) > 0 {
+				agentCaps["sessionCapabilities"] = sessionCaps
 			}
 			res, _ := json.Marshal(map[string]any{
 				"protocolVersion":   1,
@@ -90,6 +134,7 @@ func TestHelperResumeACPProcess(t *testing.T) {
 			mu.Lock()
 			sessionCounter++
 			sid := fmt.Sprintf("up-%d-%d", os.Getpid(), sessionCounter)
+			logLine("recv session/new")
 			modelsBySession[sid] = "default"
 			modesBySession[sid] = "auto"
 			mu.Unlock()
@@ -106,12 +151,27 @@ func TestHelperResumeACPProcess(t *testing.T) {
 					"currentModeId": "auto",
 				},
 			})
-			writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+			answer(msg.Method, sid, rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+
+		case "session/close":
+			var p struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			mu.Lock()
+			closed[p.SessionID] = true
+			mu.Unlock()
+			logLine("recv session/close " + p.SessionID)
+			writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: json.RawMessage(`{}`)})
 
 		case "session/resume", "session/load":
 			var p sessionLoadParams
 			_ = json.Unmarshal(msg.Params, &p)
-			if _, err := os.Stat(failFile); failFile != "" && err == nil {
+			logLine("recv " + msg.Method + " " + p.SessionID)
+			mu.Lock()
+			gone := closed[p.SessionID]
+			mu.Unlock()
+			if _, err := os.Stat(failFile); gone || (failFile != "" && err == nil) {
 				writeMsg(rpcMessage{
 					JSONRPC: "2.0",
 					ID:      msg.ID,
@@ -165,7 +225,7 @@ func TestHelperResumeACPProcess(t *testing.T) {
 					"currentModeId": "auto",
 				},
 			})
-			writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+			answer(msg.Method, p.SessionID, rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
 
 		case "session/set_model":
 			var p setModelParams
@@ -212,6 +272,14 @@ func TestHelperResumeACPProcess(t *testing.T) {
 					JSONRPC: "2.0",
 					ID:      msg.ID,
 					Error:   &rpcError{Code: -32000, Message: "simulated turn error"},
+				})
+				continue
+			}
+
+			if strings.HasSuffix(text, "WAIT_NEVER") {
+				sendUpdate(p.SessionID, map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]any{"type": "text", "text": "WORKING"},
 				})
 				continue
 			}
@@ -396,6 +464,162 @@ func TestCancelNotConfirmedDropsSession(t *testing.T) {
 	wantPastedHistory(t, reply, first.SessionID)
 }
 
+// shortCancelWait makes a cancelled turn give up on the agent sooner. Call it
+// before making the manager, so the old value returns after the agents ended.
+func shortCancelWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := cancelWait
+	cancelWait = d
+	t.Cleanup(func() { cancelWait = old })
+}
+
+func TestCancelTimeoutDropsSession(t *testing.T) {
+	shortCancelWait(t, 100*time.Millisecond)
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", nil)
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir()}
+
+	req.Messages = users("first")
+	_, first := resumeTurn(t, mgr, acct, req)
+
+	// The agent never ends the turn, so the wait runs out.
+	req.Messages = users("first", "WAIT_NEVER")
+	if ref := cancelTurn(t, mgr, acct, req); ref != nil {
+		t.Fatalf("a turn the agent never ended left session %+v", ref)
+	}
+	mgr.mu.Lock()
+	w := mgr.workers[acct.ID]
+	mgr.mu.Unlock()
+	w.pendingMu.Lock()
+	waiting := len(w.pending)
+	w.pendingMu.Unlock()
+	if waiting != 0 {
+		t.Fatalf("%d requests still wait for a reply, want the prompt's abandoned", waiting)
+	}
+
+	req.Messages = append(users("first", "WAIT_NEVER"), backend.Message{Role: "user", Content: "third"})
+	reply, _ := resumeTurn(t, mgr, acct, req)
+	wantPastedHistory(t, reply, first.SessionID)
+}
+
+// waitAgentLog waits for a line of the fake agent's log that starts with
+// prefix and returns the rest of it.
+func waitAgentLog(t *testing.T, logFile, prefix string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, _ := os.ReadFile(logFile)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if rest, ok := strings.CutPrefix(line, prefix); ok {
+				return strings.TrimSpace(rest)
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	raw, _ := os.ReadFile(logFile)
+	t.Fatalf("the agent never logged %q; log:\n%s", prefix, raw)
+	return ""
+}
+
+// heldAgent returns the environment for a fake agent that advertises
+// session/close and answers method only after release is called.
+func heldAgent(t *testing.T, method string) (env map[string]string, logFile string, release func()) {
+	t.Helper()
+	dir := t.TempDir()
+	logFile, holdFile := filepath.Join(dir, "log"), filepath.Join(dir, "release")
+	env = map[string]string{
+		"APX_TEST_RESUME_CLOSE":       "1",
+		"APX_TEST_RESUME_LOG":         logFile,
+		"APX_TEST_RESUME_HOLD_METHOD": method,
+		"APX_TEST_RESUME_HOLD_FILE":   holdFile,
+	}
+	return env, logFile, func() {
+		t.Helper()
+		if err := os.WriteFile(holdFile, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// cancelWhileOpening starts a turn and cancels it once the agent has logged
+// the call named by waitFor, which it does not answer yet.
+func cancelWhileOpening(t *testing.T, mgr *Manager, acct config.AccountConfig, req backend.ChatRequest, logFile, waitFor string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req.OnSession = func(as backend.AgentSession) { t.Errorf("a turn cancelled before it started kept session %+v", as) }
+	done := make(chan error, 1)
+	go func() {
+		done <- mgr.Stream(ctx, acct, req, func(backend.StreamChunk) error { return nil })
+	}()
+	waitAgentLog(t, logFile, waitFor)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled turn err = %v, want context.Canceled", err)
+	}
+}
+
+func lateReplies(mgr *Manager, acct config.AccountConfig) (*worker, int) {
+	mgr.mu.Lock()
+	w := mgr.workers[acct.ID]
+	mgr.mu.Unlock()
+	w.pendingMu.Lock()
+	defer w.pendingMu.Unlock()
+	return w, len(w.late)
+}
+
+func TestLateNewSessionReplyClosesSession(t *testing.T) {
+	env, logFile, release := heldAgent(t, "session/new")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", env)
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+
+	cancelWhileOpening(t, mgr, acct, req, logFile, "recv session/new")
+	release()
+	sid := waitAgentLog(t, logFile, "sent session/new ")
+	waitAgentLog(t, logFile, "recv session/close "+sid)
+	if _, n := lateReplies(mgr, acct); n != 0 {
+		t.Fatalf("%d late replies still tracked after the reply arrived", n)
+	}
+}
+
+func TestLateNewSessionReplyDroppedWhenAgentExits(t *testing.T) {
+	env, logFile, _ := heldAgent(t, "session/new")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", env)
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+
+	cancelWhileOpening(t, mgr, acct, req, logFile, "recv session/new")
+	w, n := lateReplies(mgr, acct)
+	if n != 1 {
+		t.Fatalf("%d late replies tracked after the cancel, want 1", n)
+	}
+	mgr.Close()
+	w.pendingMu.Lock()
+	n = len(w.late)
+	w.pendingMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d late replies still tracked after the agent exited", n)
+	}
+}
+
+func TestCancelDuringResumeKeepsStoredSession(t *testing.T) {
+	env, logFile, release := heldAgent(t, "session/resume")
+	mgr, acct, req := restartWithStoredSession(t, "resume", env)
+	stored := req.ResumeSession.SessionID
+
+	cancelWhileOpening(t, mgr, acct, req, logFile, "recv session/resume "+stored)
+	release()
+	waitAgentLog(t, logFile, "sent session/resume "+stored)
+
+	// The agent closes a session for good, so this resume shows it was left open.
+	reply, _ := resumeTurn(t, mgr, acct, req)
+	wantSameSession(t, reply, stored, "second")
+	if !strings.Contains(reply, "via=session/resume ") {
+		t.Fatalf("turn after the cancelled resume = %q, want session/resume", reply)
+	}
+	if raw, _ := os.ReadFile(logFile); strings.Contains(string(raw), "recv session/close") {
+		t.Fatalf("a session was closed after the cancelled resume:\n%s", raw)
+	}
+}
+
 func TestFailedTurnDropsSession(t *testing.T) {
 	mgr, acct := newResumeManager(t, t.TempDir(), "none", nil)
 	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir()}
@@ -455,7 +679,8 @@ func TestRestartResumesStoredSession(t *testing.T) {
 	}
 }
 
-func TestRestartLoadsStoredSessionWithoutReplay(t *testing.T) {
+// The agent here replays before it answers session/load, as the protocol says.
+func TestRestartLoadDropsReplayBeforeReply(t *testing.T) {
 	mgr, acct, req := restartWithStoredSession(t, "load", map[string]string{"APX_TEST_REPLAY_ON_LOAD": "1"})
 
 	var reply strings.Builder

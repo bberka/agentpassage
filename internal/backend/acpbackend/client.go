@@ -560,6 +560,7 @@ type worker struct {
 
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcMessage
+	late      map[string]func(rpcMessage) // replies nobody waits for that still need handling
 
 	streamMu sync.RWMutex
 	streams  map[string]func(json.RawMessage)
@@ -620,6 +621,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		cmd:             cmd,
 		stdin:           stdin,
 		pending:         make(map[string]chan rpcMessage),
+		late:            make(map[string]func(rpcMessage)),
 		streams:         make(map[string]func(json.RawMessage)),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
@@ -693,6 +695,7 @@ func (w *worker) markClosed() {
 		delete(w.pending, id)
 		close(ch)
 	}
+	clear(w.late)
 	w.pendingMu.Unlock()
 }
 
@@ -770,6 +773,29 @@ func (w *worker) abandon(id string) {
 	w.pendingMu.Unlock()
 }
 
+// abandonTo stops waiting for a request's reply and hands a reply that still
+// arrives to late. No goroutine waits for it: the entry is dropped when the
+// worker exits.
+func (w *worker) abandonTo(id string, reply chan rpcMessage, late func(rpcMessage)) {
+	w.pendingMu.Lock()
+	_, waiting := w.pending[id]
+	if waiting {
+		delete(w.pending, id)
+		if !w.closed.Load() {
+			w.late[id] = late
+		}
+	}
+	w.pendingMu.Unlock()
+	if waiting {
+		return
+	}
+	// The reader took the request off the list as the caller gave up, so the
+	// reply is on its way into the channel, or the worker closed it.
+	if resp, ok := <-reply; ok {
+		late(resp)
+	}
+}
+
 func replyResult(resp rpcMessage, ok bool) (json.RawMessage, error) {
 	if !ok {
 		return nil, errors.New("ACP worker closed")
@@ -797,7 +823,8 @@ func (w *worker) call(ctx context.Context, method string, params any) (json.RawM
 }
 
 // cancelWait is how long a cancelled turn waits for the agent to end it.
-const cancelWait = 5 * time.Second
+// Tests shorten it.
+var cancelWait = 5 * time.Second
 
 // prompt runs a turn. When ctx is cancelled it sends session/cancel and waits
 // for the agent to end the turn; cancelled says the agent ended it with stop
@@ -870,9 +897,13 @@ func (w *worker) readStdout(r io.Reader) {
 			w.pendingMu.Lock()
 			ch, ok := w.pending[key]
 			delete(w.pending, key)
+			late := w.late[key]
+			delete(w.late, key)
 			w.pendingMu.Unlock()
 			if ok {
 				ch <- msg
+			} else if late != nil {
+				go late(msg) // off the reader, which must keep reading
 			}
 			continue
 		}
@@ -1019,12 +1050,26 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 	if mcpServers == nil {
 		mcpServers = []any{}
 	}
-	resRaw, err := w.call(ctx, "session/new", sessionNewParams{
+	id, reply, err := w.send("session/new", sessionNewParams{
 		Cwd:        cwd,
 		MCPServers: mcpServers,
 	})
 	if err != nil {
 		return nil, backend.ClassifyAgentError(err)
+	}
+	var resRaw json.RawMessage
+	select {
+	case <-ctx.Done():
+		// The agent may still create the session. Nothing will use it, so it
+		// is closed when its ID arrives.
+		w.abandonTo(id, reply, w.closeLateSession)
+		return nil, backend.ClassifyAgentError(ctx.Err())
+	case <-w.doneCh:
+		return nil, backend.ClassifyAgentError(errors.New("ACP worker exited unexpectedly"))
+	case resp, ok := <-reply:
+		if resRaw, err = replyResult(resp, ok); err != nil {
+			return nil, backend.ClassifyAgentError(err)
+		}
 	}
 	var res sessionNewResult
 	if err := json.Unmarshal(resRaw, &res); err != nil {
@@ -1036,10 +1081,26 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 	return w.buildSession(res.SessionID, cwd, res), nil
 }
 
+// closeLateSession closes the session a session/new reply names when that
+// reply arrives after its caller gave up.
+func (w *worker) closeLateSession(resp rpcMessage) {
+	var res sessionNewResult
+	if resp.Error != nil || json.Unmarshal(resp.Result, &res) != nil || res.SessionID == "" {
+		return
+	}
+	w.closeSession(&acpSession{id: res.SessionID})
+}
+
 // resumeSession reopens a session the agent stored. session/resume is
 // preferred because session/load makes the agent replay the conversation.
-// Those replayed updates reach no caller: a turn's stream is registered only
-// after this returns, and the agent answers after the last of them.
+// The updates replayed before the reply reach no caller: a turn's stream is
+// registered only after this returns. The protocol puts the whole replay
+// before the reply; an agent that replays after it is not caught, because a
+// replayed update looks the same as a live one.
+//
+// When ctx ends first the reply is dropped and the session is left open. It is
+// the conversation's stored session, which a later prompt reopens, and closing
+// it could make the agent discard it.
 func (w *worker) resumeSession(ctx context.Context, sessionID, cwd string, mcpServers []any) (*acpSession, error) {
 	method := "session/load"
 	if w.canResume {
