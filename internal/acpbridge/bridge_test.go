@@ -629,3 +629,101 @@ func TestACPBridgeListsSelfPrefixedModelShortID(t *testing.T) {
 		t.Fatalf("expected non-matching prefix untouched, got %v", byID)
 	}
 }
+
+// TestACPBridgeAcceptsSavedDoubledModelID covers hosts that saved the old
+// doubled ID. Each model path must accept it, report the listed ID, and route
+// to the same account with the agent's own model ID upstream.
+func TestACPBridgeAcceptsSavedDoubledModelID(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID: "opencode-main", Name: "main", Kind: config.KindAPIKey, Backend: "opencode", Enabled: true,
+			BaseURL: "http://127.0.0.1:1/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposePool,
+			Models: []string{"opencode/beam-free", "ollama/dolphin-llama3:8b"},
+		},
+	}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+
+	const oldID = "opencode/opencode/beam-free"
+	const listed = "opencode/beam-free"
+
+	plan, err := gw.Router().Resolve(oldID)
+	if err != nil {
+		t.Fatalf("Resolve(%s): %v", oldID, err)
+	}
+	if plan.UpstreamModel != listed || len(plan.CandidateIDs) != 1 || plan.CandidateIDs[0] != "opencode-main" {
+		t.Fatalf("old ID routes to upstream %q via %v, want %q via [opencode-main]", plan.UpstreamModel, plan.CandidateIDs, listed)
+	}
+
+	// currentValue reports the model option's value from a config_option list.
+	currentValue := func(opts any) string {
+		t.Helper()
+		list, ok := opts.([]any)
+		if !ok || len(list) == 0 {
+			t.Fatalf("no configOptions in %v", opts)
+		}
+		return list[0].(map[string]any)["currentValue"].(string)
+	}
+	assertNoDoubledRow := func(opts any) {
+		t.Helper()
+		for _, raw := range opts.([]any)[0].(map[string]any)["options"].([]any) {
+			if raw.(map[string]any)["value"] == oldID {
+				t.Fatalf("doubled ID listed as an option")
+			}
+		}
+	}
+
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+		send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}`)
+		newRes := readLine()["result"].(map[string]any)
+		sid := newRes["sessionId"].(string)
+
+		// session/set_model: the host sends the old ID. The update carries the
+		// listed ID, then the reply comes back.
+		send(`{"jsonrpc":"2.0","id":3,"method":"session/set_model","params":{"sessionId":"` + sid + `","modelId":"` + oldID + `"}}`)
+		update := readLine()
+		opts := update["params"].(map[string]any)["update"].(map[string]any)["configOptions"]
+		if got := currentValue(opts); got != listed {
+			t.Fatalf("session/set_model reported current %q, want %q", got, listed)
+		}
+		assertNoDoubledRow(opts)
+		if reply := readLine(); reply["error"] != nil {
+			t.Fatalf("session/set_model rejected the old ID: %v", reply["error"])
+		}
+
+		// session/set_config_option with configId "model".
+		send(`{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"` + sid + `","configId":"model","value":"` + oldID + `"}}`)
+		setOpt := readLine()
+		if setOpt["error"] != nil {
+			t.Fatalf("session/set_config_option rejected the old ID: %v", setOpt["error"])
+		}
+		optRes := setOpt["result"].(map[string]any)["configOptions"]
+		if got := currentValue(optRes); got != listed {
+			t.Fatalf("session/set_config_option reported current %q, want %q", got, listed)
+		}
+		assertNoDoubledRow(optRes)
+
+		// session/load: a host reopening the session with the old ID stored.
+		send(`{"jsonrpc":"2.0","id":5,"method":"session/load","params":{"sessionId":"` + sid + `","cwd":"/tmp"}}`)
+		var loadRes map[string]any
+		for {
+			msg := readLine()
+			if msg["id"] != nil {
+				loadRes = msg
+				break
+			}
+		}
+		if loadRes["error"] != nil {
+			t.Fatalf("session/load failed: %v", loadRes["error"])
+		}
+		models := loadRes["result"].(map[string]any)["models"].(map[string]any)
+		if got := models["currentModelId"]; got != listed {
+			t.Fatalf("session/load reported current %v, want %q", got, listed)
+		}
+	})
+}

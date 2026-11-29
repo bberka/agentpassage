@@ -279,6 +279,26 @@ func providerModelID(backend, model string) (id, legacy string) {
 	return legacy, ""
 }
 
+// PooledModelID returns the ID a pooled agent model is listed under. Settings
+// and requests written for the old doubled form still apply; see ListedModelID.
+func PooledModelID(backend, model string) string {
+	id, _ := providerModelID(backend, model)
+	return id
+}
+
+// ListedModelID maps the old doubled form of a shortened pooled model
+// ("opencode/opencode/beam-free") to the ID it is listed under. Other IDs come
+// back unchanged. Hosts that saved the old form use this to show the current
+// model without a second row for it.
+func (r *Router) ListedModelID(requested string) string {
+	for _, m := range r.ListModels(true) {
+		if m.legacyID != "" && m.legacyID == requested {
+			return m.ID
+		}
+	}
+	return requested
+}
+
 func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collapsedEfforts bool) string {
 	if len(acct.ModelLabels) == 0 {
 		return ""
