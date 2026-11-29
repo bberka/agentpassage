@@ -336,6 +336,25 @@ func (a *App) viewAccounts(bodyHeight int) string {
 	fullW := max(a.width-2, 40)
 	innerW := fullW - 4
 
+	// Fixed columns plus two cursor cells and the two-cell gaps must stay
+	// inside the card or rows wrap. Narrow terminals drop the PROBE column
+	// (the selected account's health is still in the footer below).
+	acctW, kindW, stateW, exposeW, modelW := 16, 7, 8, 10, 6
+	probeW := 0
+	if innerW >= 90 {
+		probeW = 10
+		acctW, kindW, stateW, exposeW, modelW = 18, 8, 10, 13, 7
+	}
+	gaps := 5
+	if probeW > 0 {
+		gaps = 6
+	}
+	detailsW := max(innerW-2-(acctW+kindW+stateW+probeW+exposeW+modelW)-2*gaps, 0)
+	if detailsW < 8 {
+		// Too narrow for a DETAILS cell: the row ends at MODELS.
+		detailsW = 0
+	}
+
 	var lines []string
 	lines = append(lines, a.styles.Title.Render(fmt.Sprintf("Accounts (%d)", len(accts))))
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
@@ -346,17 +365,24 @@ func (a *App) viewAccounts(bodyHeight int) string {
 		return a.styles.Card.Width(fullW).Height(bodyHeight - 2).Render(strings.Join(lines, "\n"))
 	}
 
-	lines = append(lines, "  "+a.styles.JoinRow(2,
-		a.styles.TableHeader.Render(fmt.Sprintf("%-18s", "ACCOUNT")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-8s", "KIND")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-10s", "STATE")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-10s", "PROBE")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-13s", "EXPOSE")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-7s", "MODELS")),
-		a.styles.TableHeader.Render("DETAILS"),
-	))
+	headerCells := []string{
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", acctW, "ACCOUNT")),
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", kindW, "KIND")),
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", stateW, "STATE")),
+	}
+	if probeW > 0 {
+		headerCells = append(headerCells, a.styles.TableHeader.Render(fmt.Sprintf("%-*s", probeW, "PROBE")))
+	}
+	headerCells = append(headerCells,
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", exposeW, "EXPOSE")),
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", modelW, "MODELS")),
+	)
+	if detailsW > 0 {
+		headerCells = append(headerCells, a.styles.TableHeader.Render("DETAILS"))
+	}
+	lines = append(lines, "  "+a.styles.JoinRow(2, headerCells...))
 
-	maxRows := max(bodyHeight-11, 4)
+	maxRows := max(bodyHeight-11, 1)
 	start := 0
 	if a.acctCursor >= maxRows {
 		start = a.acctCursor - maxRows + 1
@@ -384,29 +410,40 @@ func (a *App) viewAccounts(bodyHeight int) string {
 		enabledModels, totalModels := accountGroupedModelCounts(acct, !a.srv.Config().Catalog.ShowEffortVariants)
 		modelCol := fmt.Sprintf("%d/%d", enabledModels, totalModels)
 		if i == a.acctCursor {
-			plainState := plainStateText(snap)
-			plainProbe := plainProbeText(hr)
-			row := fmt.Sprintf("%-18s  %-8s  %-10s  %-10s  %-13s  %-7s  %s",
-				truncate(acct.Backend+"/"+acct.Name, 18),
-				truncate(acct.Kind, 8),
-				truncate(plainState, 10),
-				truncate(plainProbe, 10),
-				truncate(expose, 13),
-				truncate(modelCol, 7),
-				truncate(extra, max(innerW-80, 10)),
+			cells := []string{
+				fmt.Sprintf("%-*s", acctW, truncate(acct.Backend+"/"+acct.Name, acctW)),
+				fmt.Sprintf("%-*s", kindW, truncate(acct.Kind, kindW)),
+				fmt.Sprintf("%-*s", stateW, truncate(plainStateText(snap), stateW)),
+			}
+			if probeW > 0 {
+				cells = append(cells, fmt.Sprintf("%-*s", probeW, truncate(plainProbeText(hr), probeW)))
+			}
+			cells = append(cells,
+				fmt.Sprintf("%-*s", exposeW, truncate(expose, exposeW)),
+				fmt.Sprintf("%-*s", modelW, truncate(modelCol, modelW)),
 			)
+			if detailsW > 0 {
+				cells = append(cells, truncate(extra, detailsW))
+			}
+			row := strings.Join(cells, "  ")
 			lines = append(lines, a.styles.Selected.Width(innerW).Render("> "+row))
 		} else {
-			row := a.styles.JoinRow(2,
-				a.styles.PadCell(truncate(acct.Backend+"/"+acct.Name, 18), 18),
-				a.styles.PadCell(a.styles.Muted.Render(truncate(acct.Kind, 8)), 8),
-				a.styles.PadCell(a.renderState(snap), 10),
-				a.styles.PadCell(a.renderProbeShort(hr), 10),
-				a.styles.PadCell(truncate(expose, 13), 13),
-				a.styles.PadCell(truncate(modelCol, 7), 7),
-				truncate(extra, max(innerW-80, 10)),
+			cells := []string{
+				a.styles.PadCell(truncate(acct.Backend+"/"+acct.Name, acctW), acctW),
+				a.styles.PadCell(a.styles.Muted.Render(truncate(acct.Kind, kindW)), kindW),
+				a.styles.PadCell(a.renderState(snap), stateW),
+			}
+			if probeW > 0 {
+				cells = append(cells, a.styles.PadCell(a.renderProbeShort(hr), probeW))
+			}
+			cells = append(cells,
+				a.styles.PadCell(truncate(expose, exposeW), exposeW),
+				a.styles.PadCell(truncate(modelCol, modelW), modelW),
 			)
-			lines = append(lines, "  "+row)
+			if detailsW > 0 {
+				cells = append(cells, truncate(extra, detailsW))
+			}
+			lines = append(lines, "  "+a.styles.JoinRow(2, cells...))
 		}
 	}
 

@@ -316,7 +316,10 @@ func (a *App) surfaceText(s string) string {
 	return lipgloss.NewStyle().Background(a.styles.SurfaceBg).Render(s)
 }
 
-func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time) string {
+// renderQuotaWindowInline draws a bar and the percent left, plus the reset as
+// time left. width is the table cell: narrow cells drop the bar to 6 and the
+// label (the column header names the window) so the reset still fits.
+func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int) string {
 	if w == nil {
 		return a.styles.Muted.Render("—")
 	}
@@ -327,19 +330,23 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time) string {
 	if left > 100 {
 		left = 100
 	}
-	bar := renderShareBar(left, 100, 8)
+	barW := clamp(width-15, 6, 8)
+	metaW := max(width-barW-1, 4)
+	bar := renderShareBar(left, 100, barW)
 	st := a.styles.StateReady
 	if w.UsedPercent >= 90 {
 		st = a.styles.StateErr
 	} else if w.UsedPercent >= 70 {
 		st = a.styles.StateWarn
 	}
-	reset := quota.FormatResetIn(w.ResetsAt, now)
-	meta := fmt.Sprintf("%s %d%% left", w.Label, left)
-	if reset != "" {
+	meta := fmt.Sprintf("%d%%", left)
+	if metaW >= 16 {
+		meta = fmt.Sprintf("%s %d%% left", w.Label, left)
+	}
+	if reset := quota.FormatResetIn(w.ResetsAt, now); reset != "" {
 		meta += " (" + reset + ")"
 	}
-	return st.Render(bar) + a.styles.ColGap(1) + a.surfaceText(meta)
+	return st.Render(bar) + a.styles.ColGap(1) + a.surfaceText(truncate(meta, metaW))
 }
 
 func (a *App) viewUsage(bodyHeight int) string {
@@ -385,47 +392,75 @@ func (a *App) viewUsage(bodyHeight int) string {
 	}
 
 	hubURL := a.srv.UsageHubURL(false)
-	topLines := []string{
-		a.styles.Title.Render("◆ Usage Report Hub") + a.styles.ColGap(2) +
-			a.styles.Muted.Render("["+period+" · p:period]") + a.styles.ColGap(3) +
-			a.styles.Highlight.Render(hubURL),
-		a.styles.Divider.Render(strings.Repeat("─", innerW)),
-		a.surfaceText("  Requests: ") + a.styles.Highlight.Render(usage.FormatCount(u.TotalRequests)) +
-			a.surfaceText(fmt.Sprintf(" (24h:%s · 7d:%s)   Success: ", usage.FormatCount(u.Requests24h), usage.FormatCount(u.Requests7d))) +
-			rateStyle.Render(fmt.Sprintf("%.1f%%", rate)) +
-			a.surfaceText(fmt.Sprintf(" (%s err)   Tokens: ", usage.FormatCount(u.ErrorRequests))) +
-			a.styles.Highlight.Render(usage.FormatCount(u.TotalTokens)) +
-			a.surfaceText("   Cost: ") + a.styles.Highlight.Render(costStr) +
-			a.surfaceText("   Avg: "+usage.FormatLatency(u.AvgLatencyMs)),
-		a.surfaceText("  ") + a.styles.Muted.Render(chartTitle) + a.surfaceText(":  ") + a.styles.Highlight.Render(renderSparkline(buckets)),
+	head := a.styles.Title.Render("◆ Usage Report Hub") + a.styles.ColGap(2) +
+		a.styles.Muted.Render("["+period+" · p:period]") + a.styles.ColGap(3)
+	hubLine := head + a.styles.Highlight.Render(truncate(hubURL, max(innerW-lipgloss.Width(head), 10)))
+	divider := a.styles.Divider.Render(strings.Repeat("─", innerW))
+	spark := a.surfaceText("  ") + a.styles.Muted.Render(chartTitle) + a.surfaceText(":  ") + a.styles.Highlight.Render(renderSparkline(buckets))
+
+	// The request summary fits one line on a wide terminal; on an 80-col one
+	// it splits so neither half wraps inside the card.
+	reqLine := a.surfaceText("  Requests: ") + a.styles.Highlight.Render(usage.FormatCount(u.TotalRequests)) +
+		a.surfaceText(fmt.Sprintf(" (24h:%s · 7d:%s)   Success: ", usage.FormatCount(u.Requests24h), usage.FormatCount(u.Requests7d))) +
+		rateStyle.Render(fmt.Sprintf("%.1f%%", rate)) +
+		a.surfaceText(fmt.Sprintf(" (%s err)", usage.FormatCount(u.ErrorRequests)))
+	tokensSpan := a.styles.Highlight.Render(usage.FormatCount(u.TotalTokens))
+	costSpan := a.surfaceText("   Cost: ") + a.styles.Highlight.Render(costStr)
+	avgSpan := a.surfaceText("   Avg: " + usage.FormatLatency(u.AvgLatencyMs))
+
+	var topLines []string
+	if a.width >= 104 {
+		topLines = []string{hubLine, divider, reqLine + a.surfaceText("   Tokens: ") + tokensSpan + costSpan + avgSpan, spark}
+	} else {
+		topLines = []string{hubLine, reqLine, a.surfaceText("  Tokens: ") + tokensSpan + costSpan + avgSpan, spark}
 	}
 	topCard := a.styles.Card.Width(fullW).Render(strings.Join(topLines, "\n"))
 
-	// Subscription Limits card (Hourly / Weekly remaining quota)
-	minBottomH := 7
+	// Subscription Limits card (Hourly / Weekly remaining quota). The two
+	// bottom tables keep title and header (4 rows with the border); the quota
+	// table gets the rows in between. Narrow terminals show one bottom table.
+	topH := lipgloss.Height(topCard)
+	availForQuota := max(bodyHeight-topH-7-4, 4)
 	if a.width < 104 {
-		minBottomH = 10
+		availForQuota = max(bodyHeight-topH-8, 1)
 	}
-	availForQuota := max(bodyHeight-lipgloss.Height(topCard)-minBottomH-4, 4)
 
 	var qLines []string
 	qMeta := "press R to refresh live limits"
+	qTitle := "Subscription Limits (Hourly / Weekly)"
+	if a.width < 104 {
+		qMeta = "press R to refresh"
+		qTitle = "Subscription Limits"
+	}
 	if !qRep.UpdatedAt.IsZero() {
 		qMeta = "updated " + qRep.UpdatedAt.Format("15:04:05")
 	}
 	rows := a.currentQuotaRows(qRep.Accounts)
 	totalQ := len(rows)
-	nameW := 16
-	for _, r := range rows {
-		if len(r.Groups) > 0 || a.usageTotalView {
-			nameW = clamp(lipgloss.Width(r.name), nameW, 30)
+	nameW, planW, primW, secW, apxW := 16, 8, 34, 26, 8
+	if a.width < 104 {
+		// ACCOUNT keeps one name line, the window cells keep bar and reset;
+		// PLAN is a wide-screen column.
+		nameW, planW, primW, secW = 15, 0, 21, 21
+		apxW = max(innerW-(nameW+primW+secW)-2*3, 8)
+	} else {
+		for _, r := range rows {
+			if len(r.Groups) > 0 || a.usageTotalView {
+				nameW = clamp(lipgloss.Width(r.name), nameW, 30)
+			}
 		}
+		// Window cells share what is left after the fixed columns; "0 / 0
+		// reqs" needs 10 for the APX column and a window cell keeps its bar
+		// and reset time down to 21.
+		primW = clamp((innerW-nameW-planW-10-8)/2, 21, 34)
+		secW = primW
+		apxW = max(innerW-nameW-planW-primW-secW-8, 8)
 	}
 	maxQ := availForQuota
 	startQ := 0
 	if totalQ > maxQ {
 		// Reserve 1 line for scroll indicator
-		maxQ = max(availForQuota-1, 3)
+		maxQ = max(availForQuota-1, 1)
 		maxStart := max(totalQ-maxQ, 0)
 		startQ = clamp(a.usageQuotaOffset, 0, maxStart)
 		a.usageQuotaOffset = startQ
@@ -440,20 +475,25 @@ func (a *App) viewUsage(bodyHeight int) string {
 		viewLabel = "total"
 		col1Title = "PROVIDER"
 	}
-	qHeader := a.styles.Subtitle.Render(fmt.Sprintf("Subscription Limits (Hourly / Weekly) (%d)", len(qRep.Accounts))) +
+	qHeader := a.styles.Subtitle.Render(fmt.Sprintf("%s (%d)", qTitle, len(qRep.Accounts))) +
 		a.styles.ColGap(2) + a.styles.Highlight.Render("["+viewLabel+"]") +
 		a.styles.ColGap(2) + a.styles.Muted.Render(qMeta)
 	if totalQ > maxQ {
 		qHeader += a.styles.ColGap(2) + a.styles.Highlight.Render(fmt.Sprintf("[%d–%d of %d]", startQ+1, endQ, totalQ))
 	}
 	qLines = append(qLines, qHeader)
-	qLines = append(qLines, a.styles.JoinRow(2,
+	headerCells := []string{
 		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", nameW, col1Title)),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-8s", "PLAN")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-34s", "PRIMARY / HOURLY")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-26s", "WEEKLY / SECONDARY")),
+	}
+	if planW > 0 {
+		headerCells = append(headerCells, a.styles.TableHeader.Render(fmt.Sprintf("%-8s", "PLAN")))
+	}
+	headerCells = append(headerCells,
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", primW, "PRIMARY / HOURLY")),
+		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", secW, "WEEKLY / SECONDARY")),
 		a.styles.TableHeader.Render("APX 5h/7d"),
-	))
+	)
+	qLines = append(qLines, a.styles.JoinRow(2, headerCells...))
 	if totalQ == 0 {
 		qLines = append(qLines, a.styles.Muted.Render("No accounts configured yet."))
 	} else {
@@ -475,15 +515,15 @@ func (a *App) viewUsage(bodyHeight int) string {
 					plan = "local"
 				}
 			}
-			prim := a.renderQuotaWindowInline(q.Primary, now)
+			prim := a.renderQuotaWindowInline(q.Primary, now, primW)
 			if q.Primary == nil && q.Credits != "" {
 				st := a.styles.StateReady
 				if q.Source == "unavailable" {
 					st = a.styles.StateWarn
 				}
-				prim = st.Render(truncate(q.Credits, 34))
+				prim = st.Render(truncate(q.Credits, primW))
 			}
-			sec := a.renderQuotaWindowInline(q.Secondary, now)
+			sec := a.renderQuotaWindowInline(q.Secondary, now, secW)
 			localCol := fmt.Sprintf("%s / %s reqs", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d))
 			if q.Tokens5h > 0 || q.Tokens7d > 0 {
 				localCol = fmt.Sprintf("%s/%s req · %s/%s", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d), usage.FormatCount(q.Tokens5h), usage.FormatCount(q.Tokens7d))
@@ -491,13 +531,18 @@ func (a *App) viewUsage(bodyHeight int) string {
 			if !q.showLocal {
 				localCol = ""
 			}
-			qLines = append(qLines, a.styles.JoinRow(2,
+			cells := []string{
 				a.styles.PadCell(a.surfaceText(truncate(q.name, nameW)), nameW),
-				a.styles.PadCell(a.styles.Muted.Render(truncate(plan, 8)), 8),
-				a.styles.PadCell(prim, 34),
-				a.styles.PadCell(sec, 26),
-				a.styles.Muted.Render(truncate(localCol, max(innerW-78-nameW, 8))),
-			))
+			}
+			if planW > 0 {
+				cells = append(cells, a.styles.PadCell(a.styles.Muted.Render(truncate(plan, 8)), 8))
+			}
+			cells = append(cells,
+				a.styles.PadCell(prim, primW),
+				a.styles.PadCell(sec, secW),
+				a.styles.Muted.Render(truncate(localCol, apxW)),
+			)
+			qLines = append(qLines, a.styles.JoinRow(2, cells...))
 		}
 		if totalQ > maxQ {
 			var navParts []string
@@ -517,10 +562,27 @@ func (a *App) viewUsage(bodyHeight int) string {
 
 	renderAccountCard := func(w, h int) string {
 		inW := w - 4
-		maxRows := max(h-4, 2)
+		contentH := max(h-2, 2)
+		maxRows := max(contentH-2, 0)
+		// The SHARE header must keep its bar on the header line; a card too
+		// narrow for it drops the bar, then shrinks ACCOUNT.
+		acctW, barW := 18, clamp(inW-49, 0, 14)
+		if barW == 0 {
+			acctW = max(inW-34, 8)
+		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Account (%d)", len(u.ByAccount))))
-		lines = append(lines, a.styles.TableHeader.Render(fmt.Sprintf("%-18s %-6s %-5s %-8s %-7s %s", "ACCOUNT", "REQS", "ERR", "TOKENS", "AVG", "SHARE")))
+		hdr := []string{
+			fmt.Sprintf("%-*s", acctW, "ACCOUNT"),
+			fmt.Sprintf("%-6s", "REQS"),
+			fmt.Sprintf("%-5s", "ERR"),
+			fmt.Sprintf("%-8s", "TOKENS"),
+			fmt.Sprintf("%-7s", "AVG"),
+		}
+		if barW > 0 {
+			hdr = append(hdr, "SHARE")
+		}
+		lines = append(lines, a.styles.TableHeader.Render(strings.Join(hdr, " ")))
 		if len(u.ByAccount) == 0 {
 			lines = append(lines, a.styles.Muted.Render("No traffic recorded yet."))
 		} else {
@@ -528,26 +590,42 @@ func (a *App) viewUsage(bodyHeight int) string {
 				if i >= maxRows {
 					break
 				}
-				barW := clamp(inW-49, 6, 14)
-				lines = append(lines, fmt.Sprintf("%-18s %-6s %-5s %-8s %-7s %s",
-					truncate(ac.Account, 18),
-					usage.FormatCount(ac.Requests),
-					usage.FormatCount(ac.Errors),
-					usage.FormatCount(ac.TotalTokens),
-					usage.FormatLatency(ac.AvgLatencyMs),
-					a.styles.Highlight.Render(renderShareBar(ac.Requests, totalReq, barW)),
-				))
+				cells := []string{
+					fmt.Sprintf("%-*s", acctW, truncate(ac.Account, acctW)),
+					fmt.Sprintf("%-6s", usage.FormatCount(ac.Requests)),
+					fmt.Sprintf("%-5s", usage.FormatCount(ac.Errors)),
+					fmt.Sprintf("%-8s", usage.FormatCount(ac.TotalTokens)),
+					fmt.Sprintf("%-7s", usage.FormatLatency(ac.AvgLatencyMs)),
+				}
+				if barW > 0 {
+					cells = append(cells, a.styles.Highlight.Render(renderShareBar(ac.Requests, totalReq, barW)))
+				}
+				lines = append(lines, strings.Join(cells, " "))
 			}
 		}
-		return a.styles.Card.Width(w).Height(h - 2).Render(strings.Join(lines, "\n"))
+		return a.styles.Card.Width(w).Height(contentH).Render(fitLines(lines, contentH))
 	}
 
 	renderModelCard := func(w, h int) string {
 		inW := w - 4
-		maxRows := max(h-4, 2)
+		contentH := max(h-2, 2)
+		maxRows := max(contentH-2, 0)
+		modelW, barW := 24, clamp(inW-49, 0, 14)
+		if barW == 0 {
+			modelW = max(inW-25, 8)
+		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Model (%d)", len(u.ByModel))))
-		lines = append(lines, a.styles.TableHeader.Render(fmt.Sprintf("%-24s %-6s %-8s %-7s %s", "MODEL", "REQS", "TOKENS", "AVG", "SHARE")))
+		hdr := []string{
+			fmt.Sprintf("%-*s", modelW, "MODEL"),
+			fmt.Sprintf("%-6s", "REQS"),
+			fmt.Sprintf("%-8s", "TOKENS"),
+			fmt.Sprintf("%-7s", "AVG"),
+		}
+		if barW > 0 {
+			hdr = append(hdr, "SHARE")
+		}
+		lines = append(lines, a.styles.TableHeader.Render(strings.Join(hdr, " ")))
 		if len(u.ByModel) == 0 {
 			lines = append(lines, a.styles.Muted.Render("No model traffic recorded yet."))
 		} else {
@@ -555,17 +633,19 @@ func (a *App) viewUsage(bodyHeight int) string {
 				if i >= maxRows {
 					break
 				}
-				barW := clamp(inW-49, 6, 14)
-				lines = append(lines, fmt.Sprintf("%-24s %-6s %-8s %-7s %s",
-					truncate(m.Model, 24),
-					usage.FormatCount(m.Requests),
-					usage.FormatCount(m.TotalTokens),
-					usage.FormatLatency(m.AvgLatencyMs),
-					a.styles.Highlight.Render(renderShareBar(m.Requests, totalReq, barW)),
-				))
+				cells := []string{
+					fmt.Sprintf("%-*s", modelW, truncate(m.Model, modelW)),
+					fmt.Sprintf("%-6s", usage.FormatCount(m.Requests)),
+					fmt.Sprintf("%-8s", usage.FormatCount(m.TotalTokens)),
+					fmt.Sprintf("%-7s", usage.FormatLatency(m.AvgLatencyMs)),
+				}
+				if barW > 0 {
+					cells = append(cells, a.styles.Highlight.Render(renderShareBar(m.Requests, totalReq, barW)))
+				}
+				lines = append(lines, strings.Join(cells, " "))
 			}
 		}
-		return a.styles.Card.Width(w).Height(h - 2).Render(strings.Join(lines, "\n"))
+		return a.styles.Card.Width(w).Height(contentH).Render(fitLines(lines, contentH))
 	}
 
 	if a.width >= 104 {
@@ -576,7 +656,12 @@ func (a *App) viewUsage(bodyHeight int) string {
 		return lipgloss.JoinVertical(lipgloss.Left, topCard, quotaCard, bottom)
 	}
 
-	h1 := max(remH/2, 4)
-	h2 := max(remH-h1, 4)
-	return lipgloss.JoinVertical(lipgloss.Left, topCard, quotaCard, renderAccountCard(fullW, h1), renderModelCard(fullW, h2))
+	// Narrow: By Account takes the rows left under the quota card; By Model
+	// needs the two side-by-side cards of a wide screen. A body too short for
+	// a bottom card skips it.
+	h := bodyHeight - topH - lipgloss.Height(quotaCard)
+	if h >= 4 {
+		return lipgloss.JoinVertical(lipgloss.Left, topCard, quotaCard, renderAccountCard(fullW, h))
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, topCard, quotaCard)
 }

@@ -139,60 +139,80 @@ func (a *App) viewDashboard(bodyHeight int) string {
 
 	renderAccountsCard := func(w, h int) string {
 		inner := max(w-4, 30)
-		maxRows := max(h-5, 2)
-		acctW := 16
-		kindW := 8
-		stateW := 10
-		probeW := 10
+		contentH := max(h-2, 1)
+		acctW, kindW, stateW, probeW := 16, 8, 10, 10
 		if inner >= 72 {
 			acctW = 19
 		}
-		usageW := max(inner-(acctW+kindW+stateW+probeW+8), 10)
+		gapW := 8 // four 2-cell column gaps
+		usageW := inner - (acctW + kindW + stateW + probeW) - gapW
+		if usageW < 10 {
+			// The card is narrower than the table: drop PROBE (three gaps)
+			// so the request and error counts stay on the row line.
+			probeW = 0
+			gapW = 6
+			if inner < 60 {
+				acctW = 14
+			}
+			usageW = max(inner-(acctW+kindW+stateW)-gapW, 10)
+		}
 
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("Accounts (%d)", len(snaps))))
-		hdr := a.styles.JoinRow(2,
+		hdrCells := []string{
 			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", acctW, "ACCOUNT")),
 			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", kindW, "KIND")),
 			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", stateW, "STATE")),
-			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", probeW, "PROBE")),
-			a.styles.TableHeader.Render("USAGE"),
-		)
-		lines = append(lines, hdr)
+		}
+		if probeW > 0 {
+			hdrCells = append(hdrCells, a.styles.TableHeader.Render(fmt.Sprintf("%-*s", probeW, "PROBE")))
+		}
+		hdrCells = append(hdrCells, a.styles.TableHeader.Render("USAGE"))
+		lines = append(lines, a.styles.JoinRow(2, hdrCells...))
 		lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", inner)))
 
+		// The title, header and divider take three lines; a card shorter than
+		// that shows no rows. An overflowing list gives one line to a
+		// "... +N more" note so every row stays inside the card.
+		maxRows := max(contentH-3, 0)
+		more := 0
+		if len(snaps) > maxRows {
+			maxRows = max(maxRows-1, 0) // keep the note its line
+			more = len(snaps) - maxRows
+		}
 		for i, s := range snaps {
 			if i >= maxRows {
-				lines = append(lines, a.styles.Muted.Render(fmt.Sprintf("... +%d more (press 2)", len(snaps)-maxRows)))
 				break
 			}
-			probe := a.renderProbeShort(healthByID[s.ID])
 			usage := fmt.Sprintf("req:%s err:%s (%d/%d)", usage.FormatCount(int(s.TotalRequests)), usage.FormatCount(int(s.TotalErrors)), s.InFlight, s.MaxConcurrency)
-			row := a.styles.JoinRow(2,
+			rowCells := []string{
 				a.styles.PadCell(truncate(s.Backend+"/"+s.Name, acctW), acctW),
 				a.styles.PadCell(a.styles.Muted.Render(truncate(s.Kind, kindW)), kindW),
 				a.styles.PadCell(a.renderState(s), stateW),
-				a.styles.PadCell(probe, probeW),
-				truncate(usage, usageW),
-			)
-			lines = append(lines, row)
+			}
+			if probeW > 0 {
+				rowCells = append(rowCells, a.styles.PadCell(a.renderProbeShort(healthByID[s.ID]), probeW))
+			}
+			rowCells = append(rowCells, truncate(usage, usageW))
+			lines = append(lines, a.styles.JoinRow(2, rowCells...))
 		}
-		for len(lines) < maxRows+3 {
-			lines = append(lines, "")
+		if more > 0 {
+			lines = append(lines, a.styles.Muted.Render(fmt.Sprintf("... +%d more (press 2)", more)))
 		}
-		return a.styles.Card.Width(w).Height(h - 2).Render(strings.Join(lines, "\n"))
+		return a.styles.Card.Width(w).Height(contentH).Render(fitLines(lines, contentH))
 	}
 
 	renderLogsCard := func(w, h int) string {
 		inner := max(w-4, 24)
-		maxRows := max(h-4, 3)
+		contentH := max(h-2, 2)
+		maxRows := max(contentH-2, 0)
 		entries := a.srv.LiveLogEntries()
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render("Live Activity"))
 		lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", inner)))
 		if len(entries) == 0 {
-			lines = append(lines, a.styles.Muted.Render("Waiting for requests on "+cfg.BaseURL()+" ..."))
-			lines = append(lines, a.styles.Muted.Render("Tip: connect T3 Code, Zed, VS Code, JetBrains, OpenCode, or Pi from the actions menu."))
+			lines = append(lines, a.styles.Muted.Render(truncate("Waiting for requests on "+cfg.BaseURL()+" ...", inner)))
+			lines = append(lines, a.styles.Muted.Render(truncate("Tip: connect T3 Code, Zed, VS Code, JetBrains, OpenCode, or Pi from the actions menu.", inner)))
 		} else {
 			start := max(len(entries)-maxRows, 0)
 			for _, e := range entries[start:] {
@@ -215,7 +235,7 @@ func (a *App) viewDashboard(bodyHeight int) string {
 				lines = append(lines, line)
 			}
 		}
-		return a.styles.Card.Width(w).Height(h - 2).Render(strings.Join(lines, "\n"))
+		return a.styles.Card.Width(w).Height(contentH).Render(fitLines(lines, contentH))
 	}
 
 	// Wide terminal (>=104 cols): 2-column split (each bordered card adds 2 cols + 1 col gap = 5 total).
@@ -234,9 +254,17 @@ func (a *App) viewDashboard(bodyHeight int) string {
 	// Compact terminal (80x24): clean vertical stack filling exact height.
 	fullW := max(a.width-2, 40)
 	epCard := renderEndpointCard(fullW)
-	rem := max(bodyHeight-lipgloss.Height(epCard), 8)
-	acctH := max(rem/2, 4)
-	logH := max(rem-acctH, 4)
+	epH := lipgloss.Height(epCard)
+	// The accounts card shows every account while it fits, else 8 rows and a
+	// "+N more" note; the log card takes the rows that are left.
+	acctRows := min(len(snaps), 8)
+	acctH := 5 + acctRows // title, header, divider + rows + border
+	if len(snaps) > acctRows {
+		acctH++ // "... +N more" note line
+	}
+	acctH = min(acctH, max(bodyHeight-epH-4, 5))
+	logH := max(bodyHeight-epH-acctH, 4)
+	acctH = max(bodyHeight-epH-logH, 3)
 	return lipgloss.JoinVertical(lipgloss.Left, epCard, renderAccountsCard(fullW, acctH), renderLogsCard(fullW, logH))
 }
 

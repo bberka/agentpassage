@@ -1172,6 +1172,15 @@ func truncate(s string, maxLen int) string {
 	return string(r[:maxLen-1]) + "…"
 }
 
+// fitLines pads a card's content with blank lines to exactly n lines and
+// clips anything beyond, so a bordered card renders exactly n+2 rows.
+func fitLines(lines []string, n int) string {
+	for len(lines) < n {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines[:min(len(lines), n)], "\n")
+}
+
 func (a *App) testAccountCmd(acct config.AccountConfig) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
