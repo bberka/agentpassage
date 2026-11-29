@@ -12,8 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -293,12 +291,48 @@ func (a AccountConfig) EffectivePrefix() string {
 	return a.Name + "-"
 }
 
+// DuplicatesDirectModel reports whether an agent account's model ID
+// "<backend>/<model>" repeats a model that an enabled direct account of that
+// backend already serves. OpenCode's "ollama/dolphin-llama3:8b" is one such
+// duplicate when a direct "ollama" account serves "dolphin-llama3:8b".
+// Only agent accounts (ACP and CLI) are checked; siblings is the full account list.
+func DuplicatesDirectModel(agent AccountConfig, modelID string, siblings []AccountConfig) bool {
+	if agent.Kind != KindACP && agent.Kind != KindCLI {
+		return false
+	}
+	backend, model, ok := strings.Cut(modelID, "/")
+	if !ok || backend == "" || model == "" {
+		return false
+	}
+	for _, d := range siblings {
+		if !d.Enabled || d.ID == agent.ID || d.Backend != backend || d.Kind == KindACP || d.Kind == KindCLI {
+			continue
+		}
+		for _, m := range d.Models {
+			if strings.TrimSpace(m) == model {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // MergeDiscoveredModels updates AvailableModels with newly fetched models and enables
-// any model that has not been explicitly disabled.
-func (a *AccountConfig) MergeDiscoveredModels(fetched []string) {
+// any model that has not been explicitly disabled. A model new to the catalog that
+// DuplicatesDirectModel flags starts switched off and is written to DisabledModels.
+// Models already in the catalog keep their state, so a later refresh never
+// overrides a choice the user has made.
+func (a *AccountConfig) MergeDiscoveredModels(fetched []string, siblings ...AccountConfig) {
 	disabled := make(map[string]bool, len(a.DisabledModels))
 	for _, m := range a.DisabledModels {
 		disabled[m] = true
+	}
+	known := make(map[string]bool, len(a.AvailableModels)+len(a.Models))
+	for _, m := range a.AvailableModels {
+		known[m] = true
+	}
+	for _, m := range a.Models {
+		known[m] = true
 	}
 	seen := make(map[string]bool)
 	var catalog []string
@@ -316,11 +350,19 @@ func (a *AccountConfig) MergeDiscoveredModels(fetched []string) {
 	addCatalog(a.AvailableModels)
 	addCatalog(a.Models)
 
-	var enabled []string
+	var enabled, startOff []string
 	for _, m := range catalog {
-		if !disabled[m] {
-			enabled = append(enabled, m)
+		if disabled[m] {
+			continue
 		}
+		if !known[m] && DuplicatesDirectModel(*a, m, siblings) {
+			startOff = append(startOff, m)
+			continue
+		}
+		enabled = append(enabled, m)
+	}
+	if len(startOff) > 0 {
+		a.DisabledModels = append(append([]string(nil), a.DisabledModels...), startOff...)
 	}
 	// If real models were fetched from the provider, drop placeholder "default" unless it was returned by the provider.
 	if len(fetched) > 0 {
@@ -663,56 +705,32 @@ func ConfigPath(dataDir string) string {
 	return filepath.Join(dataDir, "config.toml")
 }
 
+// Load reads config.toml. It does not take the cross-process lock: Save writes
+// a temp file and renames it into place, so a reader sees the previous file or
+// the new one. The first process to find no file creates it under the lock, and
+// a second process creating at the same time reads that file instead of
+// replacing it.
 func Load(dataDir string) (*Config, bool, error) {
-	if err := EnsureDirs(dataDir); err != nil {
-		return nil, false, err
-	}
-	path := ConfigPath(dataDir)
-	data, err := os.ReadFile(path)
+	cfg, err := readConfigFile(dataDir)
 	if errors.Is(err, os.ErrNotExist) {
-		cfg := Default()
-		if err := Save(dataDir, cfg); err != nil {
-			return nil, true, err
-		}
-		return cfg, true, nil
+		return createIfAbsent(dataDir)
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read config: %w", err)
+		return nil, false, err
 	}
-	cfg := Default()
-	if _, err := toml.Decode(string(data), cfg); err != nil {
-		return nil, false, fmt.Errorf("parse config.toml: %w", err)
-	}
-	cfg.Normalize()
 	return cfg, false, nil
 }
 
+// Save replaces config.toml with cfg. It does not reload first. A caller that
+// changed a previously loaded config must use Update, or it drops changes
+// another process stored after that load.
 func Save(dataDir string, cfg *Config) error {
-	if err := EnsureDirs(dataDir); err != nil {
+	unlock, err := lockConfig(dataDir)
+	if err != nil {
 		return err
 	}
-	cfg.Normalize()
-	var buf strings.Builder
-	enc := toml.NewEncoder(&buf)
-	if err := enc.Encode(cfg); err != nil {
-		return fmt.Errorf("encode config: %w", err)
-	}
-	path := ConfigPath(dataDir)
-	// Several apx processes save the same config, so each needs its own temp
-	// file: a shared one can be renamed into place half overwritten.
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create config temp file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(buf.String())
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write config temp file: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("commit config file: %w", err)
-	}
-	return nil
+	defer unlock()
+	return saveUnlocked(dataDir, cfg)
 }
 
 func (c *Config) Normalize() {

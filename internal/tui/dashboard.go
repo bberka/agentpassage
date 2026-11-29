@@ -16,18 +16,49 @@ import (
 )
 
 func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	cfg := a.srv.Config()
 	switch msg.String() {
+	case "enter":
+		a.openMenu("Gateway", a.dashboardMenu)
 	case "c":
-		a.copyToClipboard("endpoint URL", cfg.BaseURL())
+		a.copyEndpointURL()
 	case "k":
-		a.copyToClipboard("local API key", cfg.Server.LocalKey)
+		a.copyLocalKey()
 	case "v":
 		a.revealKey = !a.revealKey
 	case "a":
 		a.openAddAccount()
 	}
 	return a, nil
+}
+
+// dashboardMenu has no row to act on, so every item is for the whole screen.
+func (a *App) dashboardMenu() (row, screen []menuItem) {
+	return nil, []menuItem{
+		{label: "Install tools", run: func() tea.Cmd { a.openWelcome(); return nil }},
+		{label: "Connect apps", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+		{label: "Background service", run: a.openServiceModal},
+		{label: "Check health of all", run: a.healthCheckAll},
+		{label: "Copy URL", run: func() tea.Cmd { a.copyEndpointURL(); return nil }},
+		{label: "Copy key", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
+		a.revealKeyItem(),
+		{label: "Add account", run: func() tea.Cmd { a.openAddAccount(); return nil }},
+	}
+}
+
+func (a *App) revealKeyItem() menuItem {
+	label := "Show key"
+	if a.revealKey {
+		label = "Hide key"
+	}
+	return menuItem{label: label, run: func() tea.Cmd { a.revealKey = !a.revealKey; return nil }}
+}
+
+func (a *App) copyEndpointURL() {
+	a.copyToClipboard("endpoint URL", a.srv.Config().BaseURL())
+}
+
+func (a *App) copyLocalKey() {
+	a.copyToClipboard("local API key", a.srv.Config().Server.LocalKey)
 }
 
 func (a *App) viewDashboard(bodyHeight int) string {
@@ -58,16 +89,17 @@ func (a *App) viewDashboard(bodyHeight int) string {
 			a.styles.Divider.Render(strings.Repeat("─", innerW)),
 			"",
 			fmt.Sprintf("  Status    %s", status),
-			fmt.Sprintf("  Service   %s   %s", a.renderServiceSummaryInline(), a.styles.Muted.Render("(S: manage)")),
-			fmt.Sprintf("  Endpoint  %s   %s", a.styles.Highlight.Render(cfg.BaseURL()), a.styles.Muted.Render("(c: copy)")),
-			fmt.Sprintf("  API Key   %s   %s", keyDisp, a.styles.Muted.Render("(k: copy, v: reveal)")),
+			fmt.Sprintf("  Service   %s", a.renderServiceSummaryInline()),
+			fmt.Sprintf("  Endpoint  %s", a.styles.Highlight.Render(cfg.BaseURL())),
+			fmt.Sprintf("  API Key   %s", keyDisp),
 			fmt.Sprintf("  ACP Mode  %s", a.styles.Muted.Render("apx acp  (connect directly in T3 Code / Zed)")),
 			"",
 			a.styles.Divider.Render(strings.Repeat("─", innerW)),
-			"  " + a.styles.KeyHint("i", "Browse & install 45+ ACP tools (agy, codex, claude, cursor, opencode...)"),
-			"  " + a.styles.KeyHint("a", "Add an API-key, ACP, or Direct CLI account"),
-			"  " + a.styles.KeyHint("C", "Connect T3 Code, OpenCode, Codex, Claude, Pi, Grok, Cursor, Cline"),
-			"  " + a.styles.KeyHint("S", "Install & manage background service + auto-start on login"),
+			"  Open the actions menu to:",
+			"  • Browse and install 45+ ACP tools (agy, codex, claude, cursor...)",
+			"  • Add an API-key, ACP, or Direct CLI account",
+			"  • Connect T3 Code, OpenCode, Codex, Claude, Pi, Grok, Cursor, Cline",
+			"  • Install the background service and start it on login",
 		}, "\n"))
 		return a.styles.Place(a.width, bodyHeight, lipgloss.Center, lipgloss.Center, hero)
 	}
@@ -82,7 +114,7 @@ func (a *App) viewDashboard(bodyHeight int) string {
 			return a.styles.Muted.Render("none")
 		}
 		if healthRep.HealthyCount == 0 && healthRep.UnhealthyCount == 0 {
-			return a.styles.Muted.Render("pending (T:check)")
+			return a.styles.Muted.Render("pending")
 		}
 		lbl := fmt.Sprintf("%d/%d ok", healthRep.HealthyCount, healthRep.TotalCount)
 		if healthRep.UnhealthyCount > 0 {
@@ -159,7 +191,7 @@ func (a *App) viewDashboard(bodyHeight int) string {
 		lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", inner)))
 		if len(entries) == 0 {
 			lines = append(lines, a.styles.Muted.Render("Waiting for requests on "+cfg.BaseURL()+" ..."))
-			lines = append(lines, a.styles.Muted.Render("Tip: press 'C' to connect T3 Code, Zed, VS Code, JetBrains, OpenCode, or Pi."))
+			lines = append(lines, a.styles.Muted.Render("Tip: connect T3 Code, Zed, VS Code, JetBrains, OpenCode, or Pi from the actions menu."))
 		} else {
 			start := max(len(entries)-maxRows, 0)
 			for _, e := range entries[start:] {

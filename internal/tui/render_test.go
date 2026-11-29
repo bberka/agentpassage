@@ -41,21 +41,21 @@ type renderScreen struct {
 var renderScreens = []renderScreen{
 	{
 		name: "Dashboard", key: "1", heading: "Gateway Endpoint",
-		footerFirst: "a add", footerLast: "q quit", rowTail: "req:",
+		footerFirst: "enter actions", footerLast: "q quit", rowTail: "req:",
 		skip: map[renderSize]string{{80, 24}: "dashboard cards are not clipped to the body: 26 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Accounts", key: "2", heading: "Accounts (",
-		footerFirst: "a add", footerLast: "C connect", rowTail: "perm=",
+		footerFirst: "enter actions", footerLast: "q back", rowTail: "perm=",
 		skip: map[renderSize]string{{80, 24}: "account rows wrap: fixed columns are wider than the 72-cell card; 25 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Models", key: "3", heading: "Models (",
-		footerFirst: "space toggle", footerLast: "f fetch",
+		footerFirst: "space on/off", footerLast: "q back",
 	},
 	{
 		name: "Routing", key: "4", heading: "Routing Rules (",
-		footerFirst: "a add", footerLast: "x del",
+		footerFirst: "enter actions", footerLast: "q back",
 	},
 	{
 		name: "Logs", key: "5", heading: "Logs (",
@@ -63,12 +63,12 @@ var renderScreens = []renderScreen{
 	},
 	{
 		name: "Usage", key: "6", heading: "◆ Usage Report Hub",
-		footerFirst: "j/k scroll", footerLast: "q back", rowTail: "reqs",
+		footerFirst: "enter actions", footerLast: "q back", rowTail: "reqs",
 		skip: map[renderSize]string{{80, 24}: "usage rows and header wrap, and the body is not clipped: 36 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Settings", key: "7", heading: "Settings",
-		footerFirst: "j/k move", footerLast: "q quit",
+		footerFirst: "enter edit", footerLast: "q back",
 	},
 }
 
@@ -191,6 +191,99 @@ func TestRenderScreensAtTerminalSizes(t *testing.T) {
 				app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
 				app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(sc.key)})
 				assertRenderedScreen(t, stripANSI(app.View()), sz, sc)
+			})
+		}
+	}
+}
+
+func runes(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+// assertFits checks that a view stays inside the terminal.
+func assertFits(t *testing.T, view string, sz renderSize) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	for i, l := range lines {
+		if w := lipgloss.Width(l); w > sz.width {
+			t.Errorf("line %d is %d cells wide, terminal is %d: %q", i+1, w, sz.width, l)
+		}
+	}
+	if len(lines) > sz.height {
+		t.Errorf("view is %d rows tall, terminal is %d", len(lines), sz.height)
+	}
+}
+
+// The footer is one line on every screen, also while a status message shares
+// it and while the action menu or the help window is open.
+func TestFooterStaysOnOneLine(t *testing.T) {
+	states := []struct {
+		name string
+		keys []tea.KeyMsg
+	}{
+		{"screen", nil},
+		{"menu", []tea.KeyMsg{{Type: tea.KeyEnter}}},
+		{"help", []tea.KeyMsg{runes("?")}},
+	}
+	for _, sc := range renderScreens {
+		for _, sz := range renderSizes {
+			for _, st := range states {
+				t.Run(fmt.Sprintf("%s/%dx%d/%s", sc.name, sz.width, sz.height, st.name), func(t *testing.T) {
+					app := newRenderApp(t)
+					app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+					app.Update(runes(sc.key))
+					for _, k := range st.keys {
+						app.Update(k)
+					}
+					for _, status := range []string{"", "Rotated local API key (clients must use the new key)"} {
+						app.setStatus(status, false)
+						if h := lipgloss.Height(app.renderFooter()); h != 1 {
+							t.Errorf("footer is %d lines with status %q:\n%s", h, status, stripANSI(app.renderFooter()))
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// The action menu and the help window fit the terminal on every screen, and
+// help lists every shortcut the screen answers to.
+func TestMenuAndHelpFitTerminal(t *testing.T) {
+	for _, sc := range renderScreens {
+		for _, sz := range renderSizes {
+			t.Run(fmt.Sprintf("%s/%dx%d", sc.name, sz.width, sz.height), func(t *testing.T) {
+				app := newRenderApp(t)
+				app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+				app.Update(runes(sc.key))
+
+				app.Update(runes("?"))
+				help := stripANSI(app.View())
+				assertFits(t, help, sz)
+				for _, k := range screenKeys[app.screen] {
+					if hint := k.key + " " + k.does; !strings.Contains(help, hint) {
+						t.Errorf("help does not list %q", hint)
+					}
+				}
+				app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+				if sc.name == "Logs" {
+					return // enter inspects a log line there
+				}
+				if sc.name == "Settings" {
+					app.settingCursor = settingLocalKey // most rows edit at once
+				}
+				app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				if app.modal != modalMenu {
+					t.Fatalf("enter did not open the action menu, modal=%v", app.modal)
+				}
+				// Walk to the last item so the scrolled window is checked too.
+				for range app.menu.items {
+					view := stripANSI(app.View())
+					assertFits(t, view, sz)
+					if sel := "> " + app.menu.items[app.menu.cursor].label; !strings.Contains(view, sel) {
+						t.Errorf("selected item %q is not visible", sel)
+					}
+					app.Update(runes("j"))
+				}
 			})
 		}
 	}

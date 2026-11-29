@@ -399,7 +399,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					bs.mode = normalizeBridgeMode(p.Value)
 					bs.hostMode = true
 				default: // "model" or empty
-					bs.model = p.Value
+					bs.model = s.gw.Router().ListedModelID(p.Value)
 				}
 				curModel = bs.model
 				curEffort = bs.effort
@@ -408,7 +408,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					switched = bs
 				}
 			} else if p.ConfigID == "model" || p.ConfigID == "" {
-				curModel = p.Value
+				curModel = s.gw.Router().ListedModelID(p.Value)
 			} else if strings.EqualFold(p.ConfigID, "mode") {
 				curMode = normalizeBridgeMode(p.Value)
 			}
@@ -448,6 +448,8 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				ModelID   string `json:"modelId"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
+			// A host may send the old doubled ID it saved before the listed ID changed.
+			p.ModelID = s.gw.Router().ListedModelID(p.ModelID)
 			curModel := p.ModelID
 			curEffort := ""
 			curMode := s.defaultMode()
@@ -816,9 +818,7 @@ func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(st
 			if err != nil || newCfg == nil {
 				continue
 			}
-			if err := s.gw.ReloadConfig(newCfg); err != nil {
-				continue
-			}
+			s.gw.ApplyLoadedConfig(newCfg)
 			s.sessMu.Lock()
 			sessions := make([]*bridgeSession, 0, len(s.sess))
 			for _, bs := range s.sess {
@@ -846,6 +846,7 @@ func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(st
 }
 
 func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode string) ([]map[string]any, []map[string]string, string, string) {
+	selectedModel = s.gw.Router().ListedModelID(selectedModel)
 	models := s.gw.Router().ListModels(false)
 	opts := make([]map[string]string, 0, len(models)+1)
 	availModels := make([]map[string]string, 0, len(models)+1)

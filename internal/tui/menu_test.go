@@ -1,0 +1,511 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/service"
+)
+
+var (
+	enterKey = tea.KeyMsg{Type: tea.KeyEnter}
+	escKey   = tea.KeyMsg{Type: tea.KeyEsc}
+)
+
+// newMenuApp opens a screen of the render fixture and moves down to a row.
+// Returned commands are never run, so nothing reaches a model or the network.
+func newMenuApp(t *testing.T, screen string, down int) *App {
+	t.Helper()
+	testClipboard, testOpenedURLs, testUninstalls = nil, nil, 0
+	testService = service.StatusInfo{}
+	app := newRenderApp(t)
+	app.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app.Update(runes(screen))
+	for range down {
+		app.Update(runes("j"))
+	}
+	return app
+}
+
+// pickMenuItem moves to the item with this label in the open menu and runs it.
+// It fails if the item is not listed.
+func pickMenuItem(t *testing.T, app *App, label string) {
+	t.Helper()
+	if app.modal != modalMenu || app.menu == nil {
+		t.Fatalf("no menu open to pick %q from, modal=%v", label, app.modal)
+	}
+	if app.menu.cursor != 0 {
+		t.Fatalf("menu opened with the cursor on item %d", app.menu.cursor)
+	}
+	idx := -1
+	for i, it := range app.menu.items {
+		if it.label == label {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("menu %q does not list %q: %v", app.menu.title, label, menuLabels(app))
+	}
+	for range idx {
+		app.Update(runes("j"))
+	}
+	if view := stripANSI(app.View()); !strings.Contains(view, "> "+label) {
+		t.Fatalf("%q is not shown as the selected item:\n%s", label, view)
+	}
+	app.Update(enterKey)
+}
+
+func menuLabels(app *App) []string {
+	if app.menu == nil {
+		return nil
+	}
+	var out []string
+	for _, it := range app.menu.items {
+		out = append(out, it.label)
+	}
+	return out
+}
+
+func account(app *App, id string) config.AccountConfig {
+	if acct := app.srv.Config().FindAccount(id); acct != nil {
+		return *acct
+	}
+	return config.AccountConfig{}
+}
+
+func hiddenModels(app *App) int {
+	n := 0
+	for _, m := range app.srv.Router().ListModels(true) {
+		if m.Hidden {
+			n++
+		}
+	}
+	return n
+}
+
+func lastCopied() string {
+	if len(testClipboard) == 0 {
+		return ""
+	}
+	return testClipboard[len(testClipboard)-1]
+}
+
+// Fixture rows: Accounts 0 is agy/main (ACP), 1 is deepseek/main (API key).
+// Routing 0 is agy/*. Settings 2 is the local key, 6 the background service.
+const (
+	acpAccount = "agy-main"
+	keyAccount = "deepseek-main"
+)
+
+// menuCase is one menu item. Running it must leave the app as its old
+// shortcut does; both are driven through app.Update and judged by ok.
+type menuCase struct {
+	name   string
+	screen string       // number key of the screen
+	down   int          // rows below the first
+	setup  func(a *App) // state the item needs, before the menu opens
+	path   []string     // labels to pick, submenu first
+	key    string       // old shortcut, "" where there never was a working one
+	after  []tea.KeyMsg // keys to answer a confirmation
+	ok     func(a *App) bool
+	opened modalKind // window the item must leave open, when ok is nil
+	title  string    // title of the edit box, when opened is modalEditText
+}
+
+var menuCases = []menuCase{
+	// Accounts, selected row
+	{name: "accounts/models", screen: "2", path: []string{"Models"}, key: "M", opened: modalAccountModels},
+	{name: "accounts/edit", screen: "2", path: []string{"Edit"}, key: "e", opened: modalEditAccount},
+	{name: "accounts/test", screen: "2", path: []string{"Test"}, key: "t",
+		ok: func(a *App) bool { return a.statusMsg == "Testing agy/main..." }},
+	{name: "accounts/sign in", screen: "2", path: []string{"Sign in"}, key: "l",
+		ok: func(a *App) bool { return a.modal == modalLoginPrompt && a.loginTarget.ID == acpAccount }},
+	{name: "accounts/change API key", screen: "2", down: 1, path: []string{"Change API key"}, key: "l",
+		opened: modalEditText, title: "Update API Key"},
+	{name: "accounts/tools", screen: "2", path: []string{"Tools and skills"}, key: "s",
+		// The temp home has no agent configs, so there is nothing to list.
+		ok: func(a *App) bool { return a.statusMsg == "No MCP servers or skills found" }},
+	{name: "accounts/limits", screen: "2", path: []string{"Usage limits"}, key: "L", opened: modalLimits},
+	{name: "accounts/disable", screen: "2", path: []string{"Disable"}, key: "d",
+		ok: func(a *App) bool { return !account(a, acpAccount).Enabled }},
+	{name: "accounts/enable", screen: "2", path: []string{"Enable"}, key: "d",
+		setup: func(a *App) { a.toggleAccount(acpAccount) },
+		ok:    func(a *App) bool { return account(a, acpAccount).Enabled }},
+	{name: "accounts/delete", screen: "2", down: 1, path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("y")},
+		ok: func(a *App) bool {
+			return a.srv.Config().FindAccount(keyAccount) == nil && len(a.srv.Config().Accounts) == 3
+		}},
+	{name: "accounts/delete cancelled", screen: "2", down: 1, path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
+		ok: func(a *App) bool { return a.modal == modalNone && len(a.srv.Config().Accounts) == 4 }},
+	// Accounts, More…
+	{name: "accounts/model names", screen: "2", path: []string{"More…", "Model names"}, key: "m",
+		ok: func(a *App) bool { return account(a, acpAccount).ExposeMode == config.ExposePool }},
+	{name: "accounts/prefix", screen: "2", path: []string{"More…", "Prefix"}, key: "P",
+		opened: modalEditText, title: "Model Prefix"},
+	{name: "accounts/permissions", screen: "2", path: []string{"More…", "Permissions"}, key: "p",
+		ok: func(a *App) bool { return account(a, acpAccount).PermissionMode == config.PermDeny }},
+	{name: "accounts/host profile", screen: "2", path: []string{"More…", "Host profile"}, key: "H",
+		ok: func(a *App) bool { return account(a, acpAccount).UseHostProfile }},
+	{name: "accounts/rename", screen: "2", path: []string{"More…", "Rename"}, key: "r",
+		opened: modalEditText, title: "Rename Account"},
+	// Accounts, whole screen
+	{name: "accounts/add", screen: "2", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
+	{name: "accounts/install", screen: "2", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "accounts/host logins", screen: "2", path: []string{"Find host logins"}, key: "c",
+		// Logins can also come from the environment, so either outcome counts.
+		ok: func(a *App) bool {
+			return a.modal == modalHostAuth || strings.HasPrefix(a.statusMsg, "No existing host CLI logins")
+		}},
+	{name: "accounts/health", screen: "2", path: []string{"Check health of all"}, key: "T",
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
+	{name: "accounts/connect", screen: "2", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
+
+	// Models, selected row
+	{name: "models/disable", screen: "3", path: []string{"Disable"}, key: " ",
+		ok: func(a *App) bool { return hiddenModels(a) == 1 }},
+	{name: "models/enable", screen: "3", path: []string{"Enable"}, key: " ",
+		setup: func(a *App) { a.toggleModel(a.filteredModels()[0]); a.showHidden = true },
+		ok:    func(a *App) bool { return hiddenModels(a) == 0 }},
+	{name: "models/rename", screen: "3", path: []string{"Rename"}, key: "r", opened: modalEditText, title: "Rename Model"},
+	{name: "models/alias", screen: "3", path: []string{"Alias"}, key: "a", opened: modalEditText, title: "Set Model Alias"},
+	// Models, whole screen
+	{name: "models/enable all", screen: "3", path: []string{"Enable all"}, key: "E",
+		setup: func(a *App) { a.toggleModel(a.filteredModels()[1]) },
+		ok:    func(a *App) bool { return hiddenModels(a) == 0 && strings.HasPrefix(a.statusMsg, "Enabled 1 model") }},
+	{name: "models/disable all", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{runes("y")},
+		ok: func(a *App) bool { return len(a.srv.Router().ListModels(false)) == 0 && hiddenModels(a) > 1 }},
+	{name: "models/disable all cancelled", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{escKey},
+		ok: func(a *App) bool { return a.modal == modalNone && hiddenModels(a) == 0 }},
+	{name: "models/show disabled", screen: "3", path: []string{"Show disabled"}, key: "H",
+		ok: func(a *App) bool { return a.showHidden }},
+	{name: "models/hide disabled", screen: "3", path: []string{"Hide disabled"}, key: "H",
+		setup: func(a *App) { a.showHidden = true },
+		ok:    func(a *App) bool { return !a.showHidden }},
+	{name: "models/names", screen: "3", path: []string{"Names"}, key: "v",
+		ok: func(a *App) bool { return a.srv.Config().Catalog.EffectiveMode() == config.CatalogModeProviderAccount }},
+	{name: "models/thinking", screen: "3", path: []string{"Thinking levels"}, key: "t",
+		ok: func(a *App) bool { return a.srv.Config().Catalog.ShowEffortVariants }},
+	{name: "models/fetch", screen: "3", path: []string{"Fetch models"}, key: "f",
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Fetching all models") }},
+
+	// Routing, selected row
+	{name: "routing/strategy", screen: "4", path: []string{"Strategy"}, key: "s",
+		ok: func(a *App) bool { return a.srv.Config().Routing[0].Strategy == config.StrategySticky }},
+	{name: "routing/strategy warns", screen: "4", path: []string{"Strategy"}, key: "s",
+		setup: func(a *App) {
+			cfg := a.srv.Config()
+			cfg.Routing[0].Strategy = config.StrategyManual
+			_ = a.srv.ReloadConfig(cfg)
+		},
+		ok: func(a *App) bool {
+			return a.modal == modalSubStrategyWarn && a.srv.Config().Routing[0].Strategy == config.StrategyManual
+		}},
+	{name: "routing/accounts", screen: "4", path: []string{"Accounts"}, key: "e", opened: modalEditText, title: "Rule Accounts"},
+	{name: "routing/project", screen: "4", path: []string{"Project"}, key: "p", opened: modalEditText, title: "Rule Project Scope"},
+	{name: "routing/fallbacks", screen: "4", path: []string{"Fallback models"}, key: "b", opened: modalEditText, title: "Model Fallback Chain"},
+	// "4" always switched to the Routing screen, so this item never had a key.
+	{name: "routing/retry on 429", screen: "4", path: []string{"Retry on 429"},
+		ok: func(a *App) bool { return !a.srv.Config().Routing[0].AllowCrossAccountRetryOn429 }},
+	{name: "routing/quota limit", screen: "4", path: []string{"Quota limit"}, key: "t", opened: modalEditText, title: "Quota Threshold %"},
+	{name: "routing/thinking", screen: "4", path: []string{"Thinking"}, key: "o",
+		ok: func(a *App) bool { return a.srv.Config().Routing[0].DefaultEffort == "off" }},
+	{name: "routing/system prompt", screen: "4", path: []string{"System prompt"}, key: "P", opened: modalEditText, title: "Route System Prompt"},
+	{name: "routing/cache", screen: "4", path: []string{"Cache"}, key: "c",
+		ok: func(a *App) bool { return a.srv.Config().Routing[0].Cache }},
+	{name: "routing/delete", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{enterKey},
+		ok: func(a *App) bool { return len(a.srv.Config().Routing) == 0 }},
+	{name: "routing/delete cancelled", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
+		ok: func(a *App) bool { return a.modal == modalNone && len(a.srv.Config().Routing) == 1 }},
+	// Routing, whole screen
+	{name: "routing/add", screen: "4", path: []string{"Add rule"}, key: "a", opened: modalEditText, title: "Add Routing Rule"},
+
+	// Dashboard
+	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "dashboard/connect", screen: "1", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
+	{name: "dashboard/service", screen: "1", path: []string{"Background service"}, key: "S", opened: modalService},
+	{name: "dashboard/health", screen: "1", path: []string{"Check health of all"}, key: "T",
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
+	{name: "dashboard/copy URL", screen: "1", path: []string{"Copy URL"}, key: "c",
+		ok: func(a *App) bool { return lastCopied() == a.srv.Config().BaseURL() }},
+	{name: "dashboard/copy key", screen: "1", path: []string{"Copy key"}, key: "k",
+		ok: func(a *App) bool { return lastCopied() == a.srv.Config().Server.LocalKey }},
+	{name: "dashboard/show key", screen: "1", path: []string{"Show key"}, key: "v",
+		ok: func(a *App) bool { return a.revealKey }},
+	{name: "dashboard/hide key", screen: "1", path: []string{"Hide key"}, key: "v",
+		setup: func(a *App) { a.revealKey = true },
+		ok:    func(a *App) bool { return !a.revealKey }},
+	{name: "dashboard/add", screen: "1", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
+
+	// Usage
+	{name: "usage/view", screen: "6", path: []string{"View"}, key: "v",
+		ok: func(a *App) bool { return a.usageTotalView }},
+	{name: "usage/period", screen: "6", path: []string{"Period"}, key: "p",
+		ok: func(a *App) bool { return a.usagePeriod == "1h" }},
+	{name: "usage/chart range", screen: "6", path: []string{"Chart range"}, key: "t",
+		ok: func(a *App) bool { return a.usageShow14d }},
+	{name: "usage/refresh", screen: "6", path: []string{"Refresh limits"}, key: "r",
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Refreshing live subscription limits") }},
+	{name: "usage/copy URL", screen: "6", path: []string{"Copy web page URL"}, key: "u",
+		ok: func(a *App) bool { return lastCopied() == a.srv.UsageHubURL(true) }},
+	{name: "usage/open page", screen: "6", path: []string{"Open web page"}, key: "o",
+		ok: func(a *App) bool { return len(testOpenedURLs) == 1 && testOpenedURLs[0] == a.srv.UsageHubURL(true) }},
+
+	// Settings, local key row
+	{name: "settings/copy key", screen: "7", down: settingLocalKey, path: []string{"Copy key"}, key: "c",
+		ok: func(a *App) bool { return lastCopied() == a.srv.Config().Server.LocalKey }},
+	{name: "settings/show key", screen: "7", down: settingLocalKey, path: []string{"Show key"}, key: "v",
+		ok: func(a *App) bool { return a.revealKey }},
+	{name: "settings/new key", screen: "7", down: settingLocalKey, path: []string{"New key"}, key: "g",
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Rotated local API key") }},
+	// Settings, background service row
+	{name: "settings/uninstall service", screen: "7", down: settingService, path: []string{"Uninstall"}, key: "S",
+		setup: func(a *App) { testService = service.StatusInfo{Installed: true, Running: true} },
+		ok:    func(a *App) bool { return testUninstalls == 1 }},
+}
+
+func TestMenuItemsMatchTheirShortcuts(t *testing.T) {
+	for _, tc := range menuCases {
+		check := func(t *testing.T, app *App) {
+			t.Helper()
+			for _, k := range tc.after {
+				app.Update(k)
+			}
+			switch {
+			case tc.ok != nil:
+				if !tc.ok(app) {
+					t.Errorf("wrong effect: modal=%v status=%q", app.modal, app.statusMsg)
+				}
+			case app.modal != tc.opened:
+				t.Errorf("modal=%v, want %v", app.modal, tc.opened)
+			case tc.title != "" && app.editTitle != tc.title:
+				t.Errorf("edit box %q, want %q", app.editTitle, tc.title)
+			}
+		}
+		start := func(t *testing.T) *App {
+			app := newMenuApp(t, tc.screen, tc.down)
+			if tc.setup != nil {
+				tc.setup(app)
+			}
+			return app
+		}
+		t.Run(tc.name+"/menu", func(t *testing.T) {
+			app := start(t)
+			app.Update(enterKey)
+			for _, label := range tc.path {
+				pickMenuItem(t, app, label)
+			}
+			check(t, app)
+		})
+		if tc.key == "" {
+			continue
+		}
+		t.Run(tc.name+"/key", func(t *testing.T) {
+			app := start(t)
+			app.Update(runes(tc.key))
+			check(t, app)
+		})
+	}
+}
+
+// Every item a menu can show has a case above, so a new item cannot ship
+// untested. The service row's first item is the exception: see
+// TestServiceMenuFollowsServiceState.
+func TestEveryMenuItemHasACase(t *testing.T) {
+	covered := map[string]bool{}
+	for _, tc := range menuCases {
+		covered[tc.screen+"/"+strings.Join(tc.path, "/")] = true
+	}
+	opens := []struct {
+		screen string
+		down   int
+		setup  func(a *App)
+	}{
+		{screen: "1"},
+		{screen: "2"},
+		{screen: "2", down: 1},
+		{screen: "2", setup: func(a *App) { a.toggleAccount(acpAccount) }},
+		{screen: "3"},
+		{screen: "3", setup: func(a *App) { a.toggleModel(a.filteredModels()[0]); a.showHidden = true }},
+		{screen: "4"},
+		{screen: "6"},
+		{screen: "1", setup: func(a *App) { a.revealKey = true }},
+		{screen: "3", setup: func(a *App) { a.showHidden = true }},
+		{screen: "7", down: settingLocalKey},
+	}
+	for _, o := range opens {
+		app := newMenuApp(t, o.screen, o.down)
+		if o.setup != nil {
+			o.setup(app)
+		}
+		app.Update(enterKey)
+		if app.menu == nil {
+			t.Fatalf("screen %s row %d: enter opened no menu", o.screen, o.down)
+		}
+		for _, it := range app.menu.items {
+			paths := []string{it.label}
+			if it.sub != nil {
+				paths = nil
+				for _, s := range it.sub() {
+					paths = append(paths, it.label+"/"+s.label)
+				}
+			}
+			for _, p := range paths {
+				if !covered[o.screen+"/"+p] {
+					t.Errorf("screen %s row %d: menu item %q has no case in menuCases", o.screen, o.down, p)
+				}
+			}
+		}
+	}
+}
+
+func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
+	has := func(labels []string, want string) bool {
+		for _, l := range labels {
+			if l == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// An API-key account has no login, permissions or host profile.
+	app := newMenuApp(t, "2", 1)
+	app.Update(enterKey)
+	if labels := menuLabels(app); has(labels, "Sign in") || !has(labels, "Change API key") {
+		t.Errorf("API-key account menu: %v", labels)
+	}
+	pickMenuItem(t, app, "More…")
+	if labels := menuLabels(app); has(labels, "Permissions") || has(labels, "Host profile") || !has(labels, "Prefix") {
+		t.Errorf("API-key account More menu: %v", labels)
+	}
+
+	// With no accounts there is no row, so only the screen items are left.
+	app = newMenuApp(t, "2", 0)
+	cfg := app.srv.Config()
+	cfg.Accounts = nil
+	_ = app.srv.ReloadConfig(cfg)
+	app.Update(enterKey)
+	if labels := menuLabels(app); len(labels) == 0 || labels[0] != "Add account" || has(labels, "Delete") {
+		t.Errorf("menu with no accounts: %v", labels)
+	}
+
+	// With no rules, adding one is the only action.
+	app = newMenuApp(t, "4", 0)
+	cfg = app.srv.Config()
+	cfg.Routing = nil
+	_ = app.srv.ReloadConfig(cfg)
+	app.Update(enterKey)
+	if labels := menuLabels(app); len(labels) != 1 || labels[0] != "Add rule" {
+		t.Errorf("menu with no rules: %v", labels)
+	}
+}
+
+// The service row offers what the service needs next, and uninstall only once
+// it is installed. Running the first item would call the real service manager,
+// so only its label is checked.
+func TestServiceMenuFollowsServiceState(t *testing.T) {
+	for _, tc := range []struct {
+		status service.StatusInfo
+		want   []string
+	}{
+		{service.StatusInfo{}, []string{"Install and start"}},
+		{service.StatusInfo{Installed: true}, []string{"Start", "Uninstall"}},
+		{service.StatusInfo{Installed: true, Running: true}, []string{"Restart", "Uninstall"}},
+	} {
+		app := newMenuApp(t, "7", settingService)
+		testService = tc.status
+		app.Update(enterKey)
+		if got := menuLabels(app); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("service %+v: menu %v, want %v", tc.status, got, tc.want)
+		}
+	}
+}
+
+// Where enter already did something, that action is the first item, so a
+// second enter still reaches it.
+func TestEnterTwiceKeepsTheOldEnterAction(t *testing.T) {
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	app.Update(enterKey)
+	if app.modal != modalAccountModels {
+		t.Errorf("Accounts: enter, enter opened modal %v, want the model picker", app.modal)
+	}
+
+	app = newMenuApp(t, "7", settingLocalKey)
+	app.Update(enterKey)
+	app.Update(enterKey)
+	if lastCopied() != app.srv.Config().Server.LocalKey {
+		t.Errorf("Settings local key: enter, enter did not copy the key")
+	}
+
+	// Other settings rows still edit on the first enter.
+	app = newMenuApp(t, "7", 0)
+	app.Update(enterKey)
+	if app.modal != modalEditText || app.editTitle != "Server Port" {
+		t.Errorf("Settings port row: enter opened modal %v %q", app.modal, app.editTitle)
+	}
+}
+
+func TestMenuNavigation(t *testing.T) {
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	if app.menu.title != "agy/main" {
+		t.Fatalf("menu title %q", app.menu.title)
+	}
+
+	// The cursor stops at both ends, with arrows and with j/k.
+	app.Update(tea.KeyMsg{Type: tea.KeyUp})
+	app.Update(runes("k"))
+	if app.menu.cursor != 0 {
+		t.Errorf("cursor moved above the first item: %d", app.menu.cursor)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	app.Update(runes("j"))
+	if app.menu.cursor != 2 {
+		t.Errorf("cursor after down, j = %d, want 2", app.menu.cursor)
+	}
+	for range 40 {
+		app.Update(runes("j"))
+	}
+	if last := len(app.menu.items) - 1; app.menu.cursor != last {
+		t.Errorf("cursor ran past the last item: %d of %d", app.menu.cursor, last)
+	}
+
+	// Screen items sit below the row items, after a blank line.
+	lines := strings.Split(stripANSI(app.viewMenu()), "\n")
+	row := func(label string) int {
+		for i, l := range lines {
+			if strings.Contains(l, label) {
+				return i
+			}
+		}
+		return -1
+	}
+	if del, add := row("Delete"), row("Add account"); del < 0 || add != del+2 {
+		t.Errorf("Delete on line %d, Add account on line %d; want one blank line between", del, add)
+	}
+
+	// esc leaves a submenu for its parent, then closes the menu.
+	app = newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	if app.menu.parent == nil {
+		t.Fatalf("More… did not open a submenu")
+	}
+	// An item that cycles keeps the menu open and shows the new value.
+	pickMenuItem(t, app, "Permissions")
+	if app.modal != modalMenu || app.menu.items[app.menu.cursor].value != config.PermDeny {
+		t.Errorf("Permissions did not stay open with its new value:\n%s", stripANSI(app.View()))
+	}
+	app.Update(escKey)
+	if app.modal != modalMenu || app.menu.parent != nil {
+		t.Errorf("esc in a submenu: modal=%v", app.modal)
+	}
+	app.Update(escKey)
+	if app.modal != modalNone || app.menu != nil {
+		t.Errorf("esc did not close the menu: modal=%v", app.modal)
+	}
+}

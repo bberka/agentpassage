@@ -100,7 +100,8 @@ func (s *Server) handleCLIProxyAuthFileModels(w http.ResponseWriter, r *http.Req
 			}
 			disp := router.Label(router.ModelEntry{ID: m, Backend: acct.Backend, Upstream: m, DisplayName: acct.ModelLabels[m]})
 			for _, ov := range cfg.Models {
-				if ov.ID == acct.Backend+"/"+m && ov.DisplayName != "" {
+				// Overrides saved under the old doubled ID still apply.
+				if (ov.ID == router.PooledModelID(acct.Backend, m) || ov.ID == acct.Backend+"/"+m) && ov.DisplayName != "" {
 					disp = ov.DisplayName
 				}
 			}

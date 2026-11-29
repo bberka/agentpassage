@@ -85,22 +85,26 @@ func cmdAccounts(args []string) error {
 		if len(args) == 0 {
 			return fmt.Errorf("usage: apx accounts %s <id|name>", sub)
 		}
-		dataDir, cfg, _, _, logs, err := loadRuntime(0, "", false)
+		dataDir, _, _, _, logs, err := loadRuntime(0, "", false)
 		if err != nil {
 			return err
 		}
 		defer logs.Close()
-		acct := cfg.FindAccount(args[0])
-		if acct == nil {
-			return fmt.Errorf("account %q not found", args[0])
-		}
-		acct.Enabled = sub == "enable"
-		if acct.Enabled {
-			acct.DisabledReason = ""
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err := config.Update(dataDir, func(cfg *config.Config) error {
+			acct := cfg.FindAccount(args[0])
+			if acct == nil {
+				return fmt.Errorf("account %q not found", args[0])
+			}
+			acct.Enabled = sub == "enable"
+			if acct.Enabled {
+				acct.DisabledReason = ""
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
+		acct := cfg.FindAccount(args[0])
 		gateway.NotifyRunningDaemon(cfg)
 		fmt.Printf("Account %s/%s %sd.\n", acct.Backend, acct.Name, sub)
 		return nil
@@ -110,77 +114,81 @@ func cmdAccounts(args []string) error {
 			return fmt.Errorf("usage: apx accounts edit <id|name> [--expose pool|prefix|both] [--prefix p-] [--hourly-limit N] [--daily-limit N] [--weekly-limit N] [--concurrency N] [--permission deny|auto-approve|ask]")
 		}
 		target := args[0]
-		dataDir, cfg, _, _, logs, err := loadRuntime(0, "", false)
+		dataDir, _, _, _, logs, err := loadRuntime(0, "", false)
 		if err != nil {
 			return err
 		}
 		defer logs.Close()
-		acct := cfg.FindAccount(target)
-		if acct == nil {
-			return fmt.Errorf("account %q not found", target)
-		}
-		for i := 1; i < len(args); i++ {
-			val := ""
-			if i+1 < len(args) {
-				val = args[i+1]
+		cfg, err := config.Update(dataDir, func(cfg *config.Config) error {
+			acct := cfg.FindAccount(target)
+			if acct == nil {
+				return fmt.Errorf("account %q not found", target)
 			}
-			switch args[i] {
-			case "--expose":
-				i++
-				acct.ExposeMode = val
-			case "--prefix":
-				i++
-				acct.ModelPrefix = val
-			case "--hourly-limit":
-				i++
-				n, err := strconv.Atoi(val)
-				if err != nil {
-					return fmt.Errorf("invalid --hourly-limit %q", val)
+			for i := 1; i < len(args); i++ {
+				val := ""
+				if i+1 < len(args) {
+					val = args[i+1]
 				}
-				acct.HourlyLimit = n
-			case "--daily-limit":
-				i++
-				n, err := strconv.Atoi(val)
-				if err != nil {
-					return fmt.Errorf("invalid --daily-limit %q", val)
+				switch args[i] {
+				case "--expose":
+					i++
+					acct.ExposeMode = val
+				case "--prefix":
+					i++
+					acct.ModelPrefix = val
+				case "--hourly-limit":
+					i++
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return fmt.Errorf("invalid --hourly-limit %q", val)
+					}
+					acct.HourlyLimit = n
+				case "--daily-limit":
+					i++
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return fmt.Errorf("invalid --daily-limit %q", val)
+					}
+					acct.DailyLimit = n
+				case "--weekly-limit":
+					i++
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return fmt.Errorf("invalid --weekly-limit %q", val)
+					}
+					acct.WeeklyLimit = n
+				case "--concurrency":
+					i++
+					n, err := strconv.Atoi(val)
+					if err != nil || n < 1 {
+						return fmt.Errorf("invalid --concurrency %q", val)
+					}
+					acct.MaxConcurrency = n
+				case "--permission":
+					i++
+					acct.PermissionMode = val
+				case "--daily-budget-usd":
+					i++
+					v, err := strconv.ParseFloat(val, 64)
+					if err != nil || v < 0 {
+						return fmt.Errorf("invalid --daily-budget-usd %q", val)
+					}
+					acct.DailyBudgetUSD = v
+				case "--monthly-budget-usd":
+					i++
+					v, err := strconv.ParseFloat(val, 64)
+					if err != nil || v < 0 {
+						return fmt.Errorf("invalid --monthly-budget-usd %q", val)
+					}
+					acct.MonthlyBudgetUSD = v
 				}
-				acct.DailyLimit = n
-			case "--weekly-limit":
-				i++
-				n, err := strconv.Atoi(val)
-				if err != nil {
-					return fmt.Errorf("invalid --weekly-limit %q", val)
-				}
-				acct.WeeklyLimit = n
-			case "--concurrency":
-				i++
-				n, err := strconv.Atoi(val)
-				if err != nil || n < 1 {
-					return fmt.Errorf("invalid --concurrency %q", val)
-				}
-				acct.MaxConcurrency = n
-			case "--permission":
-				i++
-				acct.PermissionMode = val
-			case "--daily-budget-usd":
-				i++
-				v, err := strconv.ParseFloat(val, 64)
-				if err != nil || v < 0 {
-					return fmt.Errorf("invalid --daily-budget-usd %q", val)
-				}
-				acct.DailyBudgetUSD = v
-			case "--monthly-budget-usd":
-				i++
-				v, err := strconv.ParseFloat(val, 64)
-				if err != nil || v < 0 {
-					return fmt.Errorf("invalid --monthly-budget-usd %q", val)
-				}
-				acct.MonthlyBudgetUSD = v
 			}
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
+		acct := cfg.FindAccount(target)
 		gateway.NotifyRunningDaemon(cfg)
 		fmt.Printf("Updated account %s/%s.\n", acct.Backend, acct.Name)
 		return nil
@@ -217,18 +225,29 @@ func cmdAccounts(args []string) error {
 			_ = config.DeleteProfileDir(dataDir, acct.Backend, acct.Name)
 		}
 		_ = sec.Delete(acct.ID)
-		kept := make([]config.AccountConfig, 0, len(cfg.Accounts)-1)
-		for _, a := range cfg.Accounts {
-			if a.ID != acct.ID {
+		removedID := acct.ID
+		backendName, accountName := acct.Backend, acct.Name
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			kept := make([]config.AccountConfig, 0, len(cfg.Accounts))
+			found := false
+			for _, a := range cfg.Accounts {
+				if a.ID == removedID {
+					found = true
+					continue
+				}
 				kept = append(kept, a)
 			}
-		}
-		cfg.Accounts = kept
-		if err := config.Save(dataDir, cfg); err != nil {
+			if !found {
+				return fmt.Errorf("account %q not found", target)
+			}
+			cfg.Accounts = kept
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
-		fmt.Printf("Removed account %s/%s.\n", acct.Backend, acct.Name)
+		fmt.Printf("Removed account %s/%s.\n", backendName, accountName)
 		return nil
 
 	default:
@@ -346,26 +365,27 @@ func cmdRouting(args []string) error {
 		if rule.Pattern == "" {
 			return fmt.Errorf("usage: apx routing add <pattern> [--project p] [--strategy failover|sticky|manual|round-robin|least-busy|most-quota] [--accounts a,b] [--quota-threshold 90] [--default-effort off|low|medium|high|xhigh|max] [--system-prompt text] [--fallback m1,m2] [--retry-429 true|false] [--accept-sub-risk]")
 		}
-		if rule.Strategy == config.StrategyRoundRobin || rule.Strategy == config.StrategyLeastBusy {
-			if routingRuleTouchesSub(cfg, rule) {
-				if !acceptSubRisk {
-					return fmt.Errorf("refusing to enable %q on subscription (ACP/CLI) accounts without --accept-sub-risk (spreading subscription traffic can cause provider bans; use --strategy failover instead)", rule.Strategy)
+		var updated bool
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			if rule.Strategy == config.StrategyRoundRobin || rule.Strategy == config.StrategyLeastBusy {
+				if routingRuleTouchesSub(cfg, rule) {
+					if !acceptSubRisk {
+						return fmt.Errorf("refusing to enable %q on subscription (ACP/CLI) accounts without --accept-sub-risk (spreading subscription traffic can cause provider bans; use --strategy failover instead)", rule.Strategy)
+					}
+					rule.SubscriptionWarningAcked = true
 				}
-				rule.SubscriptionWarningAcked = true
 			}
-		}
-		updated := false
-		for i := range cfg.Routing {
-			if cfg.Routing[i].Pattern == rule.Pattern && cfg.Routing[i].Project == rule.Project {
-				cfg.Routing[i] = rule
-				updated = true
-				break
+			for i := range cfg.Routing {
+				if cfg.Routing[i].Pattern == rule.Pattern && cfg.Routing[i].Project == rule.Project {
+					cfg.Routing[i] = rule
+					updated = true
+					return nil
+				}
 			}
-		}
-		if !updated {
 			cfg.Routing = append(cfg.Routing, rule)
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
@@ -393,20 +413,23 @@ func cmdRouting(args []string) error {
 		if pattern == "" {
 			return fmt.Errorf("usage: apx routing remove <pattern> [--project name]")
 		}
-		var kept []config.RoutingRule
-		removed := 0
-		for _, r := range cfg.Routing {
-			if r.Pattern == pattern && (project == "" || r.Project == project) {
-				removed++
-				continue
+		var removed int
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			kept := make([]config.RoutingRule, 0, len(cfg.Routing))
+			for _, r := range cfg.Routing {
+				if r.Pattern == pattern && (project == "" || r.Project == project) {
+					removed++
+					continue
+				}
+				kept = append(kept, r)
 			}
-			kept = append(kept, r)
-		}
-		if removed == 0 {
-			return fmt.Errorf("routing rule %q not found", pattern)
-		}
-		cfg.Routing = kept
-		if err := config.Save(dataDir, cfg); err != nil {
+			if removed == 0 {
+				return fmt.Errorf("routing rule %q not found", pattern)
+			}
+			cfg.Routing = kept
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
@@ -478,8 +501,11 @@ func cmdPrivacy(args []string) error {
 		return nil
 
 	case "enable", "disable":
-		cfg.Privacy.Enabled = sub == "enable"
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			cfg.Privacy.Enabled = sub == "enable"
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
@@ -491,45 +517,48 @@ func cmdPrivacy(args []string) error {
 			v := strings.ToLower(strings.TrimSpace(s))
 			return v == "true" || v == "1" || v == "yes" || v == "on"
 		}
-		for i := 0; i < len(args); i++ {
-			switch args[i] {
-			case "--enabled":
-				if i+1 < len(args) {
-					i++
-					cfg.Privacy.Enabled = parseBool(args[i])
-				}
-			case "--api-keys":
-				if i+1 < len(args) {
-					i++
-					cfg.Privacy.RedactAPIKeys = parseBool(args[i])
-				}
-			case "--emails":
-				if i+1 < len(args) {
-					i++
-					cfg.Privacy.RedactEmails = parseBool(args[i])
-				}
-			case "--phones":
-				if i+1 < len(args) {
-					i++
-					cfg.Privacy.RedactPhones = parseBool(args[i])
-				}
-			case "--add-pattern":
-				if i+1 < len(args) {
-					i++
-					name, pat, ok := strings.Cut(args[i], "=")
-					if !ok || strings.TrimSpace(pat) == "" {
-						return fmt.Errorf("--add-pattern expects name=regex")
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			for i := 0; i < len(args); i++ {
+				switch args[i] {
+				case "--enabled":
+					if i+1 < len(args) {
+						i++
+						cfg.Privacy.Enabled = parseBool(args[i])
 					}
-					cfg.Privacy.CustomPatterns = append(cfg.Privacy.CustomPatterns, config.PrivacyPattern{
-						Name:    strings.TrimSpace(name),
-						Pattern: strings.TrimSpace(pat),
-					})
+				case "--api-keys":
+					if i+1 < len(args) {
+						i++
+						cfg.Privacy.RedactAPIKeys = parseBool(args[i])
+					}
+				case "--emails":
+					if i+1 < len(args) {
+						i++
+						cfg.Privacy.RedactEmails = parseBool(args[i])
+					}
+				case "--phones":
+					if i+1 < len(args) {
+						i++
+						cfg.Privacy.RedactPhones = parseBool(args[i])
+					}
+				case "--add-pattern":
+					if i+1 < len(args) {
+						i++
+						name, pat, ok := strings.Cut(args[i], "=")
+						if !ok || strings.TrimSpace(pat) == "" {
+							return fmt.Errorf("--add-pattern expects name=regex")
+						}
+						cfg.Privacy.CustomPatterns = append(cfg.Privacy.CustomPatterns, config.PrivacyPattern{
+							Name:    strings.TrimSpace(name),
+							Pattern: strings.TrimSpace(pat),
+						})
+					}
+				case "--clear-custom":
+					cfg.Privacy.CustomPatterns = nil
 				}
-			case "--clear-custom":
-				cfg.Privacy.CustomPatterns = nil
 			}
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
@@ -810,51 +839,50 @@ func cmdImportConfig(args []string) error {
 	if err != nil {
 		return err
 	}
-	cur, _, err := config.Load(dataDir)
-	if err != nil {
-		return err
-	}
-	if merge {
-		// Merge routing rules, model overrides, privacy patterns, and alerts while preserving local keys & accounts.
-		for _, r := range incoming.Routing {
-			found := false
-			for i := range cur.Routing {
-				if cur.Routing[i].Pattern == r.Pattern && cur.Routing[i].Project == r.Project {
-					cur.Routing[i] = r
-					found = true
-					break
+	cur, err := config.Update(dataDir, func(cur *config.Config) error {
+		if merge {
+			// Merge routing rules, model overrides, privacy patterns, and alerts while preserving local keys & accounts.
+			for _, r := range incoming.Routing {
+				found := false
+				for i := range cur.Routing {
+					if cur.Routing[i].Pattern == r.Pattern && cur.Routing[i].Project == r.Project {
+						cur.Routing[i] = r
+						found = true
+						break
+					}
+				}
+				if !found {
+					cur.Routing = append(cur.Routing, r)
 				}
 			}
-			if !found {
-				cur.Routing = append(cur.Routing, r)
-			}
-		}
-		for _, m := range incoming.Models {
-			found := false
-			for i := range cur.Models {
-				if cur.Models[i].ID == m.ID {
-					cur.Models[i] = m
-					found = true
-					break
+			for _, m := range incoming.Models {
+				found := false
+				for i := range cur.Models {
+					if cur.Models[i].ID == m.ID {
+						cur.Models[i] = m
+						found = true
+						break
+					}
+				}
+				if !found {
+					cur.Models = append(cur.Models, m)
 				}
 			}
-			if !found {
-				cur.Models = append(cur.Models, m)
+			if incoming.Privacy.Enabled {
+				cur.Privacy = incoming.Privacy
 			}
+			if incoming.Alerts.Enabled {
+				cur.Alerts = incoming.Alerts
+			}
+			return nil
 		}
-		if incoming.Privacy.Enabled {
-			cur.Privacy = incoming.Privacy
-		}
-		if incoming.Alerts.Enabled {
-			cur.Alerts = incoming.Alerts
-		}
-	} else {
 		// Replace non-secret settings while keeping existing local key and client API keys.
 		incoming.Server.LocalKey = cur.Server.LocalKey
-		incoming.Server.APIKeys = cur.Server.APIKeys
-		cur = &incoming
-	}
-	if err := config.Save(dataDir, cur); err != nil {
+		incoming.Server.APIKeys = append([]config.ClientKey(nil), cur.Server.APIKeys...)
+		*cur = incoming
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	gateway.NotifyRunningDaemon(cur)

@@ -11,7 +11,6 @@
 
 ## Reliability
 
-- Lock `config.toml` across processes while saving, so concurrent saves can't drop each other's changes.
 - Pass tool calls through `/v1/responses`, so Codex can use tools with API-key models.
 - Give up on a silent ACP or CLI agent. Only HTTP providers have a silence limit, since an agent turn can wait long on tools or permission.
 - Stop `agy`'s internal 429 retries early, if they can be seen. Its local logs showed quota errors but no retry loop to act on.
@@ -30,4 +29,5 @@
 ## Cleanup
 
 - Decide whether to remove the unused release workflow and GoReleaser config.
+- Remove the TUI letter keys the footer no longer shows, once the `enter` action menu has replaced them in use. `?` lists them per screen.
 - Stamp the commit in `install.ps1`.

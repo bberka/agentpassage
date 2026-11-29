@@ -62,7 +62,8 @@ const (
 	modalService
 	modalAPIKeys
 	modalRemoteGuide
-	modalConfirmDelete
+	modalConfirm
+	modalMenu
 	modalSubStrategyWarn
 	modalEditText
 	modalPermission
@@ -202,8 +203,14 @@ type App struct {
 	editOnSubmit    func(val string) error
 	editOnSubmitCmd func(val string) (tea.Cmd, error)
 
-	// Delete confirmation target
-	deleteTarget *config.AccountConfig
+	// Action menu opened with enter
+	menu *menuState
+
+	// Yes/no window before a delete or a bulk change
+	confirmTitle string
+	confirmText  string
+	confirmYes   string
+	confirmRun   func()
 
 	// Load-balancing strategy confirmation / subscription ban-risk warning
 	warnRuleIdx  int
@@ -337,8 +344,14 @@ func (a *App) setStatus(msg string, isErr bool) {
 	a.statusErr = isErr
 }
 
+// Tests replace these so they don't touch the desktop.
+var (
+	clipboardWrite = clipboard.WriteAll
+	openBrowser    = openBrowserOS
+)
+
 func (a *App) copyToClipboard(label, text string) {
-	if err := clipboard.WriteAll(text); err != nil {
+	if err := clipboardWrite(text); err != nil {
 		a.setStatus(fmt.Sprintf("%s ready (clipboard unavailable)", label), false)
 		return
 	}
@@ -399,7 +412,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.setStatus("Model fetch failed: "+msg.err.Error(), true)
 			} else {
 				a.modelPicker.fetchErr = ""
-				a.modelPicker.mergeFetched(msg.models, true)
+				a.modelPicker.mergeDiscovered(msg.models)
 				a.setStatus(fmt.Sprintf("Loaded %d models (%d enabled)", len(a.modelPicker.models), a.modelPicker.enabledCount()), false)
 			}
 			return a, nil
@@ -408,7 +421,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && msg.accountID != "" && len(msg.models) > 0 {
 			cfg := a.srv.Config()
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
-				acct.MergeDiscoveredModels(msg.models)
+				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
 				_ = a.srv.ReloadConfig(cfg)
 				a.setStatus(fmt.Sprintf("Loaded %d models for %s/%s (%d enabled)", len(acct.AvailableModels), acct.Backend, acct.Name, len(acct.Models)), false)
 			}
@@ -440,7 +453,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				acct.MergeModelEfforts(msg.efforts)
 			}
 			if len(msg.models) > 0 {
-				acct.MergeDiscoveredModels(msg.models)
+				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
 			}
 			if acct.DisabledReason != "" {
 				acct.Enabled = true
@@ -468,7 +481,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.setStatus("Login finished for "+acct.Backend+"/"+acct.Name+" — testing & fetching models...", false)
 				return a, a.testAccountCmd(*acct)
 			} else {
-				a.setStatus("Login finished — press 't' on Accounts to test.", false)
+				a.setStatus("Login finished. Test the account from the Accounts screen.", false)
 			}
 		}
 		return a, nil
@@ -561,8 +574,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "T":
 			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
-				a.setStatus("Running health check across all accounts...", false)
-				return a, a.runHealthCheckCmd("")
+				return a, a.healthCheckAll()
 			}
 		case "1":
 			a.switchScreen(ScreenDashboard)
@@ -673,19 +685,11 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case modalRemoteGuide:
 		return a.updateRemoteModal(msg)
 
-	case modalConfirmDelete:
-		switch msg.String() {
-		case "y", "Y", "enter":
-			if a.deleteTarget != nil {
-				a.performDeleteAccount(*a.deleteTarget)
-			}
-			a.deleteTarget = nil
-			a.modal = modalNone
-		case "n", "N", "q", "esc":
-			a.deleteTarget = nil
-			a.modal = modalNone
-		}
-		return a, nil
+	case modalConfirm:
+		return a.updateConfirm(msg)
+
+	case modalMenu:
+		return a.updateMenu(msg)
 
 	case modalSubStrategyWarn:
 		switch msg.String() {
@@ -882,6 +886,16 @@ func (a *App) renderFooter() string {
 					a.styles.KeyHint("esc", "close"),
 				}
 			}
+		case modalMenu:
+			back := "close"
+			if a.menu != nil && a.menu.parent != nil {
+				back = "back"
+			}
+			hints = []string{
+				a.styles.KeyHint("j/k", "move"),
+				a.styles.KeyHint("enter", "select"),
+				a.styles.KeyHint("esc", back),
+			}
 		default:
 			hints = []string{
 				a.styles.KeyHint("esc", "close"),
@@ -889,97 +903,30 @@ func (a *App) renderFooter() string {
 			}
 		}
 	} else {
+		enter := a.styles.KeyHint("enter", "actions")
+		add := a.styles.KeyHint("a", "add")
+		filter := a.styles.KeyHint("/", "filter")
+		help := a.styles.KeyHint("?", "help")
+		back := a.styles.KeyHint("q", "back")
 		switch a.screen {
 		case ScreenDashboard:
-			hints = []string{
-				a.styles.KeyHint("a", "add"),
-				a.styles.KeyHint("i", "install"),
-				a.styles.KeyHint("C", "connect"),
-				a.styles.KeyHint("S", "service"),
-				a.styles.KeyHint("T", "health"),
-				a.styles.KeyHint("c", "copy URL"),
-				a.styles.KeyHint("k", "copy key"),
-				a.styles.KeyHint("v", "reveal"),
-				a.styles.KeyHint("?", "help"),
-				a.styles.KeyHint("q", "quit"),
-			}
-		case ScreenAccounts:
-			hints = []string{
-				a.styles.KeyHint("a", "add"),
-				a.styles.KeyHint("i", "install"),
-				a.styles.KeyHint("c", "logins"),
-				a.styles.KeyHint("e", "edit"),
-				a.styles.KeyHint("M", "models"),
-				a.styles.KeyHint("s", "tools"),
-				a.styles.KeyHint("L", "limits"),
-				a.styles.KeyHint("d", "toggle"),
-				a.styles.KeyHint("m", "expose"),
-				a.styles.KeyHint("P", "prefix"),
-				a.styles.KeyHint("p", "perms"),
-				a.styles.KeyHint("H", "host-prof"),
-				a.styles.KeyHint("r", "rename"),
-				a.styles.KeyHint("l", "login"),
-				a.styles.KeyHint("t", "test"),
-				a.styles.KeyHint("x", "del"),
-				a.styles.KeyHint("C", "connect"),
-			}
+			hints = []string{enter, a.styles.KeyHint("a", "add account"), help, a.styles.KeyHint("q", "quit")}
+		case ScreenAccounts, ScreenRouting:
+			hints = []string{enter, add, filter, help, back}
 		case ScreenModels:
-			hints = []string{
-				a.styles.KeyHint("space", "toggle"),
-				a.styles.KeyHint("E", "enable all"),
-				a.styles.KeyHint("X", "disable all"),
-				a.styles.KeyHint("H", "show off"),
-				a.styles.KeyHint("v", "names"),
-				a.styles.KeyHint("t", "thinking"),
-				a.styles.KeyHint("r", "rename"),
-				a.styles.KeyHint("a", "alias"),
-				a.styles.KeyHint("/", "filter"),
-				a.styles.KeyHint("f", "fetch"),
-			}
-		case ScreenRouting:
-			hints = []string{
-				a.styles.KeyHint("a", "add"),
-				a.styles.KeyHint("s", "strategy"),
-				a.styles.KeyHint("e", "accounts"),
-				a.styles.KeyHint("p", "project"),
-				a.styles.KeyHint("b", "balance-opt"),
-				a.styles.KeyHint("4", "429-retry"),
-				a.styles.KeyHint("t", "quota%"),
-				a.styles.KeyHint("o", "thinking"),
-				a.styles.KeyHint("P", "prompt"),
-				a.styles.KeyHint("c", "cache"),
-				a.styles.KeyHint("x", "del"),
-			}
+			hints = []string{a.styles.KeyHint("space", "on/off"), enter, filter, help, back}
 		case ScreenLogs:
 			hints = []string{
 				a.styles.KeyHint("j/k", "scroll"),
 				a.styles.KeyHint("enter", "inspect"),
 				a.styles.KeyHint("l", "level"),
-				a.styles.KeyHint("/", "filter"),
-				a.styles.KeyHint("q", "back"),
+				filter,
+				back,
 			}
 		case ScreenUsage:
-			hints = []string{
-				a.styles.KeyHint("j/k", "scroll"),
-				a.styles.KeyHint("v", "accounts/total"),
-				a.styles.KeyHint("R", "refresh"),
-				a.styles.KeyHint("p", "period"),
-				a.styles.KeyHint("t", "24h/14d"),
-				a.styles.KeyHint("u", "copy URL"),
-				a.styles.KeyHint("o", "web hub"),
-				a.styles.KeyHint("q", "back"),
-			}
+			hints = []string{enter, help, back}
 		case ScreenSettings:
-			hints = []string{
-				a.styles.KeyHint("j/k", "move"),
-				a.styles.KeyHint("enter", "edit/toggle"),
-				a.styles.KeyHint("S", "uninstall svc"),
-				a.styles.KeyHint("v", "reveal key"),
-				a.styles.KeyHint("c", "copy key"),
-				a.styles.KeyHint("g", "rotate key"),
-				a.styles.KeyHint("?", "help"),
-				a.styles.KeyHint("q", "quit"),
-			}
+			hints = []string{a.styles.KeyHint("enter", "edit"), help, back}
 		}
 	}
 
@@ -1069,28 +1016,7 @@ func (a *App) View() string {
 func (a *App) viewModal() string {
 	switch a.modal {
 	case modalHelp:
-		cardW := clamp(a.width-12, 56, 80)
-		return a.styles.Modal.Width(cardW).Render(strings.Join([]string{
-			a.styles.Title.Render("apx Keyboard Shortcuts"),
-			a.styles.Divider.Render(strings.Repeat("─", cardW-6)),
-			"",
-			a.styles.Subtitle.Render("Navigation"),
-			"  1–6 / Tab     Switch screens   C Connect CLIs/T3 Code   ? Help   q Back/Quit",
-			"",
-			a.styles.Subtitle.Render("Dashboard"),
-			"  a Add account   i Browse & install 45+ ACP tools   T Health check   S Service   c/k Copy",
-			"",
-			a.styles.Subtitle.Render("Accounts"),
-			"  s Shared MCP servers and skills   L Usage limits",
-			"  a Add   i Install ACP   m Cycle pool/prefix/both   P Edit prefix (e.g. a-, b-)",
-			"  l Login/Key   t Test   T Health all   p Perm   d Toggle   r Rename   e Edit   x Delete",
-			"",
-			a.styles.Subtitle.Render("Models & Routing"),
-			"  Models:  space Toggle   E Enable all   X Disable all   H Show disabled   v Names   / Filter   f Fetch",
-			"  Routing: a Add rule   s Cycle strategy (failover/sticky/manual/round-robin/least-busy)   4 429-retry",
-			"",
-			a.styles.KeyHint("?", "close") + "   " + a.styles.KeyHint("esc", "close"),
-		}, "\n"))
+		return a.viewHelp()
 
 	case modalWelcome:
 		return a.viewWelcomeModal()
@@ -1131,23 +1057,11 @@ func (a *App) viewModal() string {
 	case modalRemoteGuide:
 		return a.viewRemoteModal()
 
-	case modalConfirmDelete:
-		cardW := clamp(a.width-16, 48, 68)
-		name := ""
-		extra := ""
-		if a.deleteTarget != nil {
-			name = a.deleteTarget.Backend + "/" + a.deleteTarget.Name
-			if a.deleteTarget.Kind == config.KindACP {
-				extra = "\nIts isolated profile directory will also be permanently deleted."
-			}
-		}
-		return a.styles.ModalDanger.Width(cardW).Render(strings.Join([]string{
-			a.styles.StateErr.Render("Confirm Account Deletion"),
-			"",
-			fmt.Sprintf("Delete account %q?%s", name, extra),
-			"",
-			a.styles.KeyHint("y", "delete permanently") + "   " + a.styles.KeyHint("n", "cancel"),
-		}, "\n"))
+	case modalConfirm:
+		return a.viewConfirm()
+
+	case modalMenu:
+		return a.viewMenu()
 
 	case modalSubStrategyWarn:
 		cardW := clamp(a.width-14, 54, 76)
@@ -1298,4 +1212,9 @@ func (a *App) refreshQuotaCmd() tea.Cmd {
 		rep, err := a.srv.RefreshQuotaNow(ctx, "")
 		return quotaRefreshDoneMsg{report: rep, err: err}
 	}
+}
+
+func (a *App) healthCheckAll() tea.Cmd {
+	a.setStatus("Running health check across all accounts...", false)
+	return a.runHealthCheckCmd("")
 }
