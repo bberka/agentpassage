@@ -374,24 +374,83 @@ func (a AccountConfig) EffectivePrefix() string {
 // duplicate when a direct "ollama" account serves "dolphin-llama3:8b".
 // Only agent accounts (ACP and CLI) are checked; siblings is the full account list.
 func DuplicatesDirectModel(agent AccountConfig, modelID string, siblings []AccountConfig) bool {
+	return directServing(agent, modelID, siblings) != nil
+}
+
+// directServing returns the enabled direct account of the backend named in
+// modelID that already serves model, or nil. Direct accounts are API-key
+// accounts; ACP and CLI accounts are agents like the caller.
+func directServing(agent AccountConfig, modelID string, siblings []AccountConfig) *AccountConfig {
 	if agent.Kind != KindACP && agent.Kind != KindCLI {
-		return false
+		return nil
 	}
 	backend, model, ok := strings.Cut(modelID, "/")
 	if !ok || backend == "" || model == "" {
-		return false
+		return nil
 	}
-	for _, d := range siblings {
+	for i := range siblings {
+		d := &siblings[i]
 		if !d.Enabled || d.ID == agent.ID || d.Backend != backend || d.Kind == KindACP || d.Kind == KindCLI {
 			continue
 		}
 		for _, m := range d.Models {
 			if strings.TrimSpace(m) == model {
-				return true
+				return d
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// DirectDuplicate is one enabled model on an enabled agent account that an
+// enabled direct account of the same backend also serves.
+type DirectDuplicate struct {
+	AccountID   string // agent account that lists the duplicate
+	AccountName string
+	Backend     string // agent account's backend
+	Model       string // agent model ID ("<backend>/<model>")
+	DirectID    string // direct account that already serves the model
+	DirectName  string
+	// DirectBackend is the direct account's backend, which names the model's
+	// "<backend>/" prefix.
+	DirectBackend string
+}
+
+// FindDirectDuplicates returns the enabled models of enabled agent accounts
+// (ACP and CLI) that an enabled direct account of the same backend also
+// serves. Newly discovered duplicates never get enabled (see
+// MergeDiscoveredModels), so these are the duplicates a config already had
+// before that rule, still enabled. Accounts already switched off by the user
+// are not reported again.
+func FindDirectDuplicates(accounts []AccountConfig) []DirectDuplicate {
+	var out []DirectDuplicate
+	for i := range accounts {
+		a := &accounts[i]
+		if !a.Enabled {
+			continue
+		}
+		seen := make(map[string]bool, len(a.Models))
+		for _, m := range a.Models {
+			if seen[m] {
+				continue
+			}
+			seen[m] = true
+			d := directServing(*a, m, accounts)
+			if d == nil {
+				continue
+			}
+			out = append(out, DirectDuplicate{
+				AccountID:     a.ID,
+				AccountName:   a.Name,
+				Backend:       a.Backend,
+				Model:         m,
+				DirectID:      d.ID,
+				DirectName:    d.Name,
+				DirectBackend: d.Backend,
+			})
+		}
+	}
+	return out
 }
 
 // MergeDiscoveredModels updates AvailableModels with newly fetched models and enables
