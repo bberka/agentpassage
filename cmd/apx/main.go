@@ -26,6 +26,7 @@ import (
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
+	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/bberka/agentpassage/internal/service"
 	"github.com/bberka/agentpassage/internal/tui"
@@ -33,6 +34,7 @@ import (
 )
 
 func main() {
+	sandbox.MaybeRunHelper()
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "apx: %v\n", err)
 		os.Exit(1)
