@@ -78,7 +78,12 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 		expanded[i] = s
 	}
 	cmd := exec.Command(expanded[0], expanded[1:]...)
-	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
+	// Signing in runs outside the sandbox and needs the browser, so it keeps
+	// the full environment, as it does for ACP accounts. Using the account
+	// afterwards is still refused while its sandbox setting is on.
+	loginAcct := acct
+	loginAcct.Sandbox = ""
+	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, loginAcct)
 	return cmd, profileDir, nil
 }
 

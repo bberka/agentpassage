@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,5 +43,34 @@ func TestSandboxedCLIAccountIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the CLI agent ran although its account is sandboxed")
+	}
+}
+
+// Signing in is the one thing a sandboxed CLI account still does, and it runs
+// outside the sandbox as ACP sign-in does: it needs the browser, so it keeps
+// the variables a sandboxed agent would lose.
+func TestSandboxedCLIAccountSignsInWithTheFullEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dir)
+	mgr := NewManager(dir, reg, nil)
+	t.Setenv("DISPLAY", ":99")
+	acct := config.AccountConfig{
+		ID:             "claude-test",
+		Name:           "test",
+		Kind:           config.KindCLI,
+		Backend:        "claude",
+		CustomLogin:    []string{"agent", "login"},
+		Sandbox:        "landlock",
+		SandboxFolders: []string{dir},
+	}
+	cmd, _, err := mgr.LoginCommand(acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cmd.Args; len(got) != 2 || got[0] != "agent" || got[1] != "login" {
+		t.Errorf("login command = %v, want the agent's own, not a sandbox wrapper", got)
+	}
+	if !slices.Contains(cmd.Env, "DISPLAY=:99") {
+		t.Error("the sign-in command lost DISPLAY, so it cannot open the browser")
 	}
 }
