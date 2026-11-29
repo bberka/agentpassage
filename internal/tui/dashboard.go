@@ -64,7 +64,7 @@ func (a *App) copyLocalKey() {
 func (a *App) viewDashboard(bodyHeight int) string {
 	cfg := a.srv.Config()
 	snaps := a.srv.LiveSnapshots()
-	models := a.srv.Router().ListModels(false)
+	models := a.srv.Router().ListChatModels(false)
 
 	status := a.styles.StateErr.Render("○ STOPPED")
 	if a.srv.Running() {

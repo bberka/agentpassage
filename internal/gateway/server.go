@@ -1187,7 +1187,7 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		"secrets_backend": s.secrets.Backend(),
 		"accounts":        s.pool.Snapshots(),
 		"banners":         s.pool.Banners(),
-		"models_count":    len(s.router.ListModels(false)),
+		"models_count":    len(s.router.ListChatModels(false)),
 	})
 }
 

@@ -106,6 +106,21 @@ func TestImageModelsSurfaceInGateway(t *testing.T) {
 		t.Errorf("chat model openai/gpt-4o should omit model_type, got %v", byID["openai/gpt-4o"]["model_type"])
 	}
 
+	// The model count hosts and the usage page read counts chat models only,
+	// as the Models screen does.
+	stateReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/admin/state", nil)
+	stateReq.Header.Set("Authorization", "Bearer apx-test-key")
+	stateRes, err := http.DefaultClient.Do(stateReq)
+	if err != nil {
+		t.Fatalf("GET /admin/state: %v", err)
+	}
+	var state map[string]any
+	_ = json.NewDecoder(stateRes.Body).Decode(&state)
+	stateRes.Body.Close()
+	if state["models_count"] != float64(1) {
+		t.Errorf("models_count = %v, want 1 (gpt-4o; sdxl and dall-e-3 are image models)", state["models_count"])
+	}
+
 	// 2. Chat completion to an image model returns a clear 400 error without hitting upstream,
 	// even though the catch-all rule names a chat model to fall over to.
 	for _, imgID := range []string{"comfyui/sdxl", "openai/dall-e-3"} {

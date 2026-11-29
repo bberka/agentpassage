@@ -37,7 +37,7 @@ func cmdStatus(args []string) error {
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
 	attached, _ := srv.AttachIfRunning()
 	svc := service.Status()
-	models := router.New(cfg).ListModels(false)
+	models := router.New(cfg).ListChatModels(false)
 
 	payload := map[string]any{
 		"version":         gateway.Version,

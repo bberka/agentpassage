@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"strings"
@@ -66,5 +67,39 @@ func TestCmdModelsMarksImageModelsAndSeparatesCounts(t *testing.T) {
 	}
 	if strings.Contains(out, "gpt-4o (image model)") {
 		t.Errorf("chat model gpt-4o should not be labeled image:\n%s", out)
+	}
+}
+
+func TestCmdStatusCountsChatModelsOnly(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APX_HOME", dir)
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "comfyui-local", Name: "local", Kind: config.KindAPIKey, Backend: "comfyui", Enabled: true, Models: []string{"sdxl"}},
+		{ID: "openai-main", Name: "main", Kind: config.KindAPIKey, Backend: "openai", Enabled: true, Models: []string{"gpt-4o", "dall-e-3"}},
+	}
+	if err := config.Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	runErr := cmdStatus([]string{"--json"})
+	_ = w.Close()
+	os.Stdout = oldStdout
+	out, _ := io.ReadAll(r)
+	_ = r.Close()
+	if runErr != nil {
+		t.Fatalf("cmdStatus: %v", runErr)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(out, &status); err != nil {
+		t.Fatalf("status is not JSON: %v\n%s", err, out)
+	}
+	if status["models_count"] != float64(1) {
+		t.Errorf("models_count = %v, want 1 (gpt-4o only)", status["models_count"])
 	}
 }

@@ -67,5 +67,15 @@ func TestModelsScreenLabelsImageModelsAndCountsSeparately(t *testing.T) {
 		if !foundRow {
 			t.Errorf("%dx%d: comfyui/sdxl row not found:\n%s", sz.width, sz.height, plain)
 		}
+
+		// The dashboard's model count agrees with the header above.
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+		dashboard := stripANSI(app.View())
+		if !strings.Contains(dashboard, "Gateway Endpoint") {
+			t.Fatalf("%dx%d: key 1 did not open the dashboard:\n%s", sz.width, sz.height, dashboard)
+		}
+		if !strings.Contains(dashboard, "1 models") || strings.Contains(dashboard, "2 models") {
+			t.Errorf("%dx%d: dashboard does not count 1 chat model:\n%s", sz.width, sz.height, dashboard)
+		}
 	}
 }
