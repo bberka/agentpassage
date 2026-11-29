@@ -101,9 +101,49 @@ func AgentCommand(mode, dataDir, profileDir string, folders, readFolders, argv [
 	return Command(mode, pol, argv)
 }
 
+// socketFolders are where the system keeps sockets and devices. An agent that
+// can open them can talk to the session bus, the SSH agent, a container
+// daemon or another terminal, and so act outside the sandbox.
+var socketFolders = []string{"/run", "/var/run", "/dev", "/proc", "/sys"}
+
+// mountFolders are inside a socket folder but hold only mounted disks, where
+// a project may live.
+var mountFolders = []string{"/run/media", "/run/mount"}
+
+// runtimeFolders are the user's own socket folders: the session bus, the SSH
+// and GPG agents, the Wayland and PipeWire sockets.
+func runtimeFolders() []string {
+	out := []string{Resolve(filepath.Join("/run/user", strconv.Itoa(os.Getuid())))}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" && filepath.IsAbs(dir) {
+		out = append(out, Resolve(dir))
+	}
+	return out
+}
+
+// socketFolder returns the system or runtime folder that f is, holds or is
+// inside, or "" when f is clear of them.
+func socketFolder(f string) string {
+	for _, dir := range runtimeFolders() {
+		if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
+			return dir
+		}
+	}
+	if Inside(f, mountFolders) {
+		return ""
+	}
+	for _, dir := range socketFolders {
+		dir = Resolve(dir) // /var/run is a link to /run
+		if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
+			return dir
+		}
+	}
+	return ""
+}
+
 // CheckFolders refuses allowed folders that would undo the sandbox: the home
-// folder or anything above it, and any folder that holds, or is inside, the
-// apx storage folder, where every account's keys and profiles live.
+// folder or anything above it, any folder that holds, or is inside, the apx
+// storage folder, where every account's keys and profiles live, and the
+// folders where sockets and devices live (see socketFolders).
 func CheckFolders(dataDir string, folders, readFolders []string) error {
 	home, _ := os.UserHomeDir()
 	var protected []string
@@ -125,6 +165,9 @@ func CheckFolders(dataDir string, folders, readFolders []string) error {
 				if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
 					return fmt.Errorf("%s lists %s, which holds or is inside the apx folder %s where every account's keys are kept; list another folder", list.setting, f, dir)
 				}
+			}
+			if dir := socketFolder(f); dir != "" {
+				return fmt.Errorf("%s lists %s, which is, holds or is inside %s, where sockets and devices live (the session bus, the SSH agent, other terminals); an agent that can open them can act outside the sandbox, so list the project folders instead", list.setting, f, dir)
 			}
 		}
 	}
