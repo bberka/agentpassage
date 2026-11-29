@@ -202,7 +202,7 @@ func (a *App) viewConnectModal() string {
 
 	var lines []string
 	lines = append(lines, a.styles.Title.Render(fmt.Sprintf("◆ Connect IDEs & Coding CLIs (%d connected)", connectedCount)))
-	lines = append(lines, a.styles.Muted.Render("T3 Code, Zed, VS Code, JetBrains, Continue, Neovim, OpenCode, Codex, Claude, Pi, Grok, Aider, Cursor..."))
+	lines = append(lines, a.styles.Muted.Render(truncate("Enter asks before it changes a config file.", innerW)))
 	if a.connectSearching {
 		lines = append(lines, a.styles.Highlight.Render("Search: ")+a.connectSearch.View()+" "+a.styles.Muted.Render("(enter/esc)"))
 	} else if q := strings.TrimSpace(a.connectSearch.Value()); q != "" {
@@ -210,7 +210,7 @@ func (a *App) viewConnectModal() string {
 	}
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
 
-	maxRows := clamp(a.height-18, 6, 12)
+	maxRows := clamp(a.height-14, 6, 16)
 	start := 0
 	if a.connectCursor >= maxRows {
 		start = a.connectCursor - maxRows + 1
@@ -284,26 +284,6 @@ func (a *App) viewConnectModal() string {
 			a.styles.KeyHint("n / esc", "cancel"),
 		))
 		return a.styles.ModalWarn.Width(cardW).Render(strings.Join(lines, "\n"))
-	}
-
-	if a.connectCursor >= 0 && a.connectCursor < len(targets) {
-		sel := targets[a.connectCursor]
-		models := a.srv.Router().ListModels(false)
-		res, _ := connect.Apply(sel.ID, a.srv.Config(), models, false)
-
-		lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
-		lines = append(lines, a.styles.Subtitle.Render("Preview — "+sel.Name))
-		if res != nil {
-			snipLines := strings.Split(strings.TrimSpace(res.Snippet), "\n")
-			maxSnip := clamp(a.height-maxRows-15, 4, 7)
-			for idx, sl := range snipLines {
-				if idx >= maxSnip {
-					lines = append(lines, a.styles.Muted.Render("  ..."))
-					break
-				}
-				lines = append(lines, a.styles.Muted.Render("  "+truncate(sl, innerW-2)))
-			}
-		}
 	}
 
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
