@@ -303,14 +303,11 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 	}
 
 	type listed struct {
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		Type         string `json:"type"`
-		Capabilities struct {
-			Reasoning struct {
-				Effort []string `json:"effort"`
-			} `json:"reasoning"`
-		} `json:"capabilities"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Type string `json:"type"`
+		// Each server shapes this its own way: Go sends an object, llama.cpp a list.
+		Capabilities json.RawMessage `json:"capabilities"`
 	}
 	var parsed struct {
 		Data   []listed `json:"data"`
@@ -340,11 +337,17 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 			}
 			res.Labels[id] = m.Name
 		}
-		if len(m.Capabilities.Reasoning.Effort) > 0 {
+		var caps struct {
+			Reasoning struct {
+				Effort []string `json:"effort"`
+			} `json:"reasoning"`
+		}
+		// Any other shape means the list names no reasoning levels.
+		if json.Unmarshal(m.Capabilities, &caps) == nil && len(caps.Reasoning.Effort) > 0 {
 			if res.Efforts == nil {
 				res.Efforts = make(map[string][]string)
 			}
-			res.Efforts[id] = m.Capabilities.Reasoning.Effort
+			res.Efforts[id] = caps.Reasoning.Effort
 		}
 	}
 	for _, m := range parsed.Data {
