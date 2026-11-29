@@ -25,4 +25,5 @@
 ## Cleanup
 
 - Decide whether to remove the unused release workflow and GoReleaser config.
+- Remove the TUI letter keys the footer no longer shows, once the `enter` action menu has replaced them in use. `?` lists them per screen.
 - Stamp the commit in `install.ps1`.
