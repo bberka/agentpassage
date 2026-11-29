@@ -74,6 +74,8 @@ type Server struct {
 	// balanceAlerts tracks which accounts have an open low-balance alert.
 	balanceAlerts balanceAlertState
 	cache         *cache.Store
+	// now is the clock for client key spend caps; tests replace it.
+	now func() time.Time
 
 	srv          *http.Server
 	listener     net.Listener
@@ -106,6 +108,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		cliBE:    cliMgr,
 		logs:     logs,
 		usage:    usageTrk,
+		now:      time.Now,
 		privacy:  privacy.NewFilter(cfg.Privacy),
 		alerts:   alerts.New(cfg.Alerts),
 		cache:    cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
@@ -658,14 +661,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/health/check", s.withAdminAuth(s.handleAdminHealthCheck))
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
-	mux.HandleFunc("POST /v1/chat/completions", s.withAuth(s.handleChatCompletions))
-	mux.HandleFunc("POST /v1/responses", s.withAuth(s.handleOpenAIResponses))
-	mux.HandleFunc("POST /v1/messages", s.withAuth(s.handleAnthropicMessages))
-	mux.HandleFunc("POST /v1/embeddings", s.withAuth(s.handleEmbeddings))
-	mux.HandleFunc("POST /v1/rerank", s.withAuth(s.handleRerank))
-	mux.HandleFunc("POST /v1/images/generations", s.withAuth(s.handleOpenAIImages))
-	mux.HandleFunc("POST /v1/audio/speech", s.withAuth(s.handleOpenAIAudioSpeech))
-	mux.HandleFunc("POST /v1/audio/transcriptions", s.withAuth(s.handleOpenAIAudioTranscriptions))
+	mux.HandleFunc("POST /v1/chat/completions", s.withAuth(s.withKeyBudget(s.handleChatCompletions)))
+	mux.HandleFunc("POST /v1/responses", s.withAuth(s.withKeyBudget(s.handleOpenAIResponses)))
+	mux.HandleFunc("POST /v1/messages", s.withAuth(s.withKeyBudget(s.handleAnthropicMessages)))
+	mux.HandleFunc("POST /v1/embeddings", s.withAuth(s.withKeyBudget(s.handleEmbeddings)))
+	mux.HandleFunc("POST /v1/rerank", s.withAuth(s.withKeyBudget(s.handleRerank)))
+	mux.HandleFunc("POST /v1/images/generations", s.withAuth(s.withKeyBudget(s.handleOpenAIImages)))
+	mux.HandleFunc("POST /v1/audio/speech", s.withAuth(s.withKeyBudget(s.handleOpenAIAudioSpeech)))
+	mux.HandleFunc("POST /v1/audio/transcriptions", s.withAuth(s.withKeyBudget(s.handleOpenAIAudioTranscriptions)))
 	s.registerCLIProxyCompatRoutes(mux)
 	return withBarePaths(withCORS(mux))
 }
@@ -1597,7 +1600,7 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		endpoint = r.URL.Path
 	}
 	s.usage.Record(usage.Record{
-		Time:             time.Now(),
+		Time:             s.now(),
 		Account:          acct,
 		Backend:          backendID,
 		Model:            model,

@@ -414,7 +414,7 @@ func ListTargets() []Target {
 			Description: "OpenAI Base URL override + API key for Cursor Settings",
 			ConfigPath:  "",
 			AutoApply:   false,
-			Detected:    hasBin("cursor") || hasBin("agent") || exists(vscodeUserDir("Cursor")),
+			Detected:    hasBin("cursor") || hasBin("cursor-agent") || exists(vscodeUserDir("Cursor")),
 		},
 		{
 			ID:          "windsurf",

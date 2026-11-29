@@ -180,7 +180,7 @@ func parseRegistryDescriptors(raw []byte, dataDir string) ([]ACPDescriptor, erro
 			d.Login = []string{"opencode", "auth", "login"}
 		case "cursor":
 			d.ProfileEnv = map[string]string{"HOME": "{profile}"}
-			d.Login = []string{"agent", "login"}
+			d.Login = []string{"cursor-agent", "login"}
 		case "grok":
 			d.ProfileEnv = map[string]string{
 				"HOME":            "{profile}",

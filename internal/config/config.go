@@ -174,8 +174,8 @@ type ClientKey struct {
 	Project          string   `toml:"project,omitempty" json:"project,omitempty"`                       // optional project scope for project-based routing & usage
 	Models           []string `toml:"models,omitempty" json:"models,omitempty"`                         // optional glob allowlist (empty = all)
 	Agents           bool     `toml:"agents,omitempty" json:"agents,omitempty"`                         // lets a client key run ACP and CLI accounts
-	DailyBudgetUSD   float64  `toml:"daily_budget_usd,omitempty" json:"daily_budget_usd,omitempty"`     // optional daily USD spend cap (0 = unlimited)
-	MonthlyBudgetUSD float64  `toml:"monthly_budget_usd,omitempty" json:"monthly_budget_usd,omitempty"` // optional 30d USD spend cap (0 = unlimited)
+	DailyBudgetUSD   float64  `toml:"daily_budget_usd,omitempty" json:"daily_budget_usd,omitempty"`     // USD spend cap per calendar day (0 = unlimited)
+	MonthlyBudgetUSD float64  `toml:"monthly_budget_usd,omitempty" json:"monthly_budget_usd,omitempty"` // USD spend cap per calendar month (0 = unlimited)
 	Disabled         bool     `toml:"disabled,omitempty" json:"disabled,omitempty"`
 	CreatedAt        string   `toml:"created_at,omitempty" json:"created_at,omitempty"`
 }

@@ -62,6 +62,7 @@ Applied automatically across all strategies:
 - **Account restricted / suspended:** Immediately auto-disables the account and displays a critical banner advising you to stop using it.
 - **Concurrency caps:** Default `1` concurrent request per subscription (ACP) account and `8` per API-key account.
 - **Budgets:** Optional `hourly_limit` and `daily_limit` per account in `config.toml`.
+- **Client key spend caps:** Set `daily_budget_usd` or `monthly_budget_usd` on an entry in `[[server.api_keys]]`. Once the key's estimated spend for the calendar day or month (server time) reaches the cap, apx answers its requests with 429 and the time left until the cap resets. `0` means no cap. `GET /v1/models` stays open, and the primary local key has no cap.
 - **Low-quota alerts:** apx sends a desktop notification or webhook when any limit crosses `quota_threshold_pct`, if alerts are enabled. That covers account-wide limits and per-model ones (agy Gemini and Claude & GPT, Claude Fable). Each limit alerts once per period:
   ```toml
   [alerts]

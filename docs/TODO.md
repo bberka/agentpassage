@@ -17,13 +17,11 @@
 - Share Claude and Codex plugins.
 - Give the `agy`, `grok`, `cursor` and `gemini` CLI backends the shared MCP servers without exposing them to API requests.
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
-- The `cursor` backend runs `agent`, which Grok also installs under that name. Detect Cursor by `cursor-agent`.
 
 ## Tests
 
 - Fixtures for the fields T3 Code reads (see [t3-code-integration.md](t3-code-integration.md)).
 - TUI render tests at 80x24 and a wide size.
-- Run staticcheck and govulncheck in CI.
 
 ## Cleanup
 
