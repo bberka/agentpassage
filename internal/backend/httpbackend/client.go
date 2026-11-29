@@ -79,12 +79,16 @@ func (c *Client) postChat(ctx context.Context, acct config.AccountConfig, apiKey
 }
 
 // send posts body to the account. When the account has a start command and
-// its server is not listening, it starts the server and posts once more.
+// its server is not listening, it starts the server and posts once more. A
+// request to a server apx may stop when idle also marks the whole time it is
+// being answered as use, so the server is not stopped under it.
 func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept, header, value string) (*http.Response, error) {
+	endUse := c.noteUse(acct)
 	resp, err := c.sendOnce(ctx, acct, apiKey, path, body, accept, header, value)
 	if err != nil {
 		retry, startErr := c.StartIfDown(ctx, acct, apiKey, err)
 		if startErr != nil {
+			endUse()
 			return nil, startErr
 		}
 		if retry {
@@ -92,8 +96,10 @@ func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, pa
 		}
 	}
 	if err != nil {
+		endUse()
 		return nil, sendError(acct, err)
 	}
+	resp.Body = &useEndBody{ReadCloser: resp.Body, end: endUse}
 	return resp, nil
 }
 

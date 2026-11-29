@@ -112,15 +112,17 @@ apx accounts start-command llamacpp/local --clear
   base_url = "http://127.0.0.1:8080/v1"
   start_command = ["systemctl", "--user", "start", "inkling.service"]
   start_timeout_seconds = 90   # default 60, at most 600
+  stop_command = ["systemctl", "--user", "stop", "inkling.service"]
+  stop_after_idle_seconds = 900   # stop after 15 minutes with no request
 ```
 
 - **When it runs:** a request to the account (chat, embeddings, images, audio, or an `apx acp` turn) finds nothing listening at the base URL. apx runs the command, waits until the server's model list answers, then sends the request. A server that answers with an error is not restarted.
-- **Once per start:** requests that arrive while the server is starting wait for the same start. This holds inside one apx process. The service and each `apx acp` process start servers on their own, so use a command that is safe to run twice, as `systemctl start` is.
+- **Once per start:** requests that arrive while the server is starting wait for the same start, in one apx process or another: a lock file in the data dir keeps the service and each `apx acp` process from running the command at the same moment. A start that fails or times out can still be tried again by a later request, so a command that is safe to run twice, as `systemctl start` is, stays the safer choice.
 - **If it does not start:** the request fails with `<account> did not start: ...` and moves to the next account like any other outage. The reason and the command's output (first 4 KB) are in the apx log.
 - **Health:** the periodic probe never runs the command. A stopped account shows as `stopped, starts on request` in `apx health` and the TUI, stays in routing, and does not count as unhealthy.
-- **No shell:** the command is a list of arguments, run as is. Put pipes or variables in a script and name the script.
-- **Local only:** apx refuses to run the command unless the base URL names `localhost` or a loopback or private IP address.
-- **Who stops it:** apx never stops a server. A command that returns, like `systemctl start`, leaves the server running after apx exits. A command that keeps running (a launcher script that is the server) belongs to the apx process that ran it: apx stops it when that process exits, and so does systemd when the apx service restarts. Use a command that returns if the server should outlive apx.
+- **No shell:** both commands are lists of arguments, run as is. Put pipes or variables in a script and name the script.
+- **Local only:** apx refuses to run either command unless the base URL names `localhost` or a loopback or private IP address.
+- **Who stops it:** with `stop_command` and `stop_after_idle_seconds`, apx stops a server it started once no request has used it for that long. The idle time counts requests through every apx process, including a stream that is still being answered, but not use that bypasses apx: a direct `curl` to the server does not keep it alive. Any apx process may run the stop, and a stop that fails is retried on later checks while the server stays idle. A server apx did not start is never stopped. Without a stop command nothing changes: a command that returns, like `systemctl start`, leaves the server running after apx exits, and a command that keeps running (a launcher script that is the server) belongs to the apx process that ran it: apx stops it when that process exits, and so does systemd when the apx service restarts.
 
 **Safety:** any client key that can call one of the account's models can make apx run its start command on this machine. Give such models only to keys you would let do that (`models` on the key).
 

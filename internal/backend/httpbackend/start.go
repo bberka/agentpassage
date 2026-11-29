@@ -7,25 +7,43 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/filelock"
 )
 
 // startOutputLimit caps how much of a start command's output reaches the log.
 const startOutputLimit = 4 << 10
 
-// starter runs account start commands. Requests that find the same server
-// down share one start, and a command still running is never run again.
+// starter runs account start and stop commands for local servers. Requests
+// that find the same server down share one start, and a command still running
+// is never run again. A lock file in stateDir spreads that to other apx
+// processes, and the use and started files there let any apx process stop a
+// server that has been idle since apx started it.
 type starter struct {
 	mu    sync.Mutex
 	runs  map[string]*startRun  // account ID -> start in progress
 	procs map[string]*startProc // account ID -> start command that has not exited
-	poll  time.Duration
-	log   func(acct config.AccountConfig, message string, err error)
+	// stoppable holds, by account ID, the accounts whose stop command apx
+	// may run once their server has been idle; inflight counts the requests
+	// each such account is serving in this process, so the idle check can
+	// tell an in-use server from an idle one.
+	stoppable map[string]config.AccountConfig
+	inflight  map[string]int
+	// stateDir holds the per-account lock, use and started files. Empty
+	// means this client shares nothing with other apx processes.
+	stateDir string
+	// idleStop ends the idle loop; nil while there is nothing to watch.
+	idleStop chan struct{}
+	poll     time.Duration
+	// idlePoll is how often the idle loop runs; tests shorten it.
+	idlePoll time.Duration
+	log      func(acct config.AccountConfig, message string, err error)
 }
 
 type startRun struct {
@@ -42,18 +60,24 @@ type startProc struct {
 	err    error
 }
 
-// SetStartLog sets where start commands report their result and output.
-func (c *Client) SetStartLog(fn func(acct config.AccountConfig, message string, err error)) {
+// SetServerLog sets where account server commands report their result and
+// output.
+func (c *Client) SetServerLog(fn func(acct config.AccountConfig, message string, err error)) {
 	c.start.mu.Lock()
 	c.start.log = fn
 	c.start.mu.Unlock()
 }
 
-// Close stops start commands that are still running. A command that already
-// returned, such as systemctl, has nothing left to stop: its server stays up.
+// Close stops start commands that are still running and ends the idle
+// check. A command that already returned, such as systemctl, has nothing
+// left to stop: its server stays up.
 func (c *Client) Close() {
 	c.start.mu.Lock()
 	defer c.start.mu.Unlock()
+	if c.start.idleStop != nil {
+		close(c.start.idleStop)
+		c.start.idleStop = nil
+	}
 	for _, p := range c.start.procs {
 		terminate(p.cmd)
 	}
@@ -112,6 +136,22 @@ func (c *Client) startServer(acct config.AccountConfig, apiKey string) error {
 	if c.answers(ctx, acct, apiKey) {
 		return nil
 	}
+	release, err := c.lockServerStart(acct, timeout)
+	if err != nil {
+		// The reason already names the other process; "file lock busy"
+		// adds nothing to it, but a real lock failure is worth keeping.
+		cause := err
+		if errors.Is(err, filelock.ErrBusy) {
+			cause = nil
+		}
+		return c.startFailed(acct, "another apx process was starting its server and did not finish in time", cause, "")
+	}
+	defer release()
+	// The process that held the lock before us may have brought the server
+	// up, in which case this start has nothing left to do.
+	if c.answers(ctx, acct, apiKey) {
+		return nil
+	}
 	proc, mine, err := c.runStartCommand(acct)
 	if err != nil {
 		return c.startFailed(acct, "its start command could not run", err, "")
@@ -135,6 +175,7 @@ func (c *Client) startServer(acct config.AccountConfig, apiKey string) error {
 				// That command was for an earlier start. Unless it brought
 				// the server up after all, this start runs its own.
 				if c.answers(ctx, acct, apiKey) {
+					c.noteStarted(acct)
 					return nil
 				}
 				if proc, mine, err = c.runStartCommand(acct); err != nil {
@@ -145,12 +186,31 @@ func (c *Client) startServer(acct config.AccountConfig, apiKey string) error {
 		case <-tick.C:
 			if c.answers(ctx, acct, apiKey) {
 				c.logStart(acct, fmt.Sprintf("server started in %s", time.Since(began).Round(100*time.Millisecond)), nil)
+				c.noteStarted(acct)
 				return nil
 			}
 		case <-ctx.Done():
 			return c.startFailed(acct, fmt.Sprintf("its server gave no answer within %ds", int(timeout.Seconds())), nil, proc.output.String())
 		}
 	}
+}
+
+// lockServerStart takes the account's cross-process lock, so the service and
+// the `apx acp` processes share one start: whoever holds it runs the
+// command, and the others find the server up once the lock reaches them. The
+// lock is dropped when the process exits, even mid-start.
+func (c *Client) lockServerStart(acct config.AccountConfig, waitFor time.Duration) (func(), error) {
+	c.start.mu.Lock()
+	dir := c.start.stateDir
+	c.start.mu.Unlock()
+	if dir == "" {
+		return func() {}, nil
+	}
+	release, err := filelock.Acquire(filepath.Join(dir, acct.ID+".lock"), waitFor)
+	if err != nil {
+		return nil, err
+	}
+	return release, nil
 }
 
 // answers runs the probe health uses. A server that replies at all is up,

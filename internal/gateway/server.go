@@ -127,6 +127,12 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			logs.Warn("tools", err.Error())
 		}
 	}
+	// Local server starts and stops are shared with other apx processes
+	// through files in the data dir.
+	if err := s.httpBE.SetStateDir(dataDir); err != nil && logs != nil {
+		logs.Warn("system", err.Error())
+	}
+	s.httpBE.SetIdleAccounts(cfg.Accounts)
 	s.health = health.New(
 		func() []config.AccountConfig {
 			s.mu.RLock()
@@ -190,8 +196,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	}
 	s.httpBE.SetHeaderHook(s.quota.RecordHTTPHeaders)
 	if logs != nil {
-		s.httpBE.SetStartLog(func(acct config.AccountConfig, message string, err error) {
-			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "start", Account: acct.Backend + "/" + acct.Name, Message: message}
+		s.httpBE.SetServerLog(func(acct config.AccountConfig, message string, err error) {
+			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "server", Account: acct.Backend + "/" + acct.Name, Message: message}
 			if err != nil {
 				e.Level, e.Error = logbuf.LevelWarn, err.Error()
 			}
@@ -368,6 +374,7 @@ func (s *Server) installConfig(cfg *config.Config) {
 	}
 	s.router.UpdateConfig(fresh)
 	s.pool.SyncAccounts(fresh.Accounts)
+	s.httpBE.SetIdleAccounts(fresh.Accounts)
 	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
 	if s.health != nil {
 		s.health.UpdateConfig(fresh.Health)

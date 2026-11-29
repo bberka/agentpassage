@@ -231,3 +231,63 @@ func TestStoppedServerWithoutStartCommandIsUnchanged(t *testing.T) {
 		t.Errorf("health: %s, %d unhealthy", res.Status, rep.UnhealthyCount)
 	}
 }
+
+// A server the gateway starts is stopped by its stop command once nobody has
+// requested it for the idle time. The stop helper's run is the second one,
+// after the start's.
+func TestIdleStartedServerIsStoppedByTheGateway(t *testing.T) {
+	addr := testaddr.Free(t)
+	command, runs := startCommand(t, "0")
+	acct := config.AccountConfig{
+		ID: "ollama-local", Name: "local", Backend: "ollama", BaseURL: "http://" + addr + "/v1",
+		StartCommand: command, StopCommand: command, StopAfterIdleSeconds: 1,
+	}
+	_, logs, url := startGateway(t, acct)
+
+	// The server comes up once the start command has run.
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); runs() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return // the request fails the test
+			}
+		}
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		upstream := &http.Server{Handler: fakeLocalModels()}
+		t.Cleanup(func() { _ = upstream.Close() })
+		_ = upstream.Serve(l)
+	}()
+
+	status, body := postJSON(t, url+"/v1/chat/completions", `{"model":"ollama/m","messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK || !strings.Contains(body, "from local") {
+		t.Fatalf("request: HTTP %d %s", status, body)
+	}
+	if runs() != 1 {
+		t.Fatalf("start command ran %d times, want 1", runs())
+	}
+
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if runs() < 2 {
+			continue
+		}
+		var all strings.Builder
+		for _, e := range logs.Entries() {
+			all.WriteString(e.Message + "\n")
+		}
+		if strings.Contains(all.String(), "server stopped after") {
+			// The stop is logged once the command has been waited for.
+			if runs() != 2 {
+				t.Fatalf("command runs: %d, want 2", runs())
+			}
+			return
+		}
+	}
+	var all strings.Builder
+	for _, e := range logs.Entries() {
+		all.WriteString(e.Message + "\n")
+	}
+	t.Fatalf("idle server was not stopped: %d command runs, log:\n%s", runs(), all.String())
+}

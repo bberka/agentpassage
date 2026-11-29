@@ -308,6 +308,13 @@ type AccountConfig struct {
 	// the server may take to answer after that (0 = 60, at most 600).
 	StartCommand        []string `toml:"start_command,omitempty"`
 	StartTimeoutSeconds int      `toml:"start_timeout_seconds,omitzero"`
+
+	// StopCommand is run, without a shell, when a server apx started has
+	// had no requests for StopAfterIdleSeconds. apx stops only a server it
+	// started itself, and the idle time counts requests through any apx
+	// process. Zero seconds never stops it.
+	StopCommand          []string `toml:"stop_command,omitempty"`
+	StopAfterIdleSeconds int      `toml:"stop_after_idle_seconds,omitzero"`
 }
 
 const (
@@ -329,18 +336,57 @@ func (a AccountConfig) StartTimeout() time.Duration {
 	return min(d, maxStartTimeout)
 }
 
-// CheckStartCommand says why this account's start command must not run. A
-// command is only allowed for an HTTP account on this machine or network: its
-// base URL has to name localhost or a loopback or private IP address. Other
-// host names are refused without a DNS lookup.
+// StopAfterIdle is how long a server apx started may go without a request
+// before apx runs the account's stop command. Zero never stops it.
+func (a AccountConfig) StopAfterIdle() time.Duration {
+	if a.StopAfterIdleSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(a.StopAfterIdleSeconds) * time.Second
+}
+
+// StopsWhenIdle reports whether apx may stop this account's server once it
+// has been idle after apx started it.
+func (a AccountConfig) StopsWhenIdle() bool {
+	return len(a.StopCommand) > 0 && a.StopAfterIdle() > 0 && a.CheckStopCommand() == nil
+}
+
+// CheckStartCommand says why this account's start command must not run.
 func (a AccountConfig) CheckStartCommand() error {
+	return a.checkLocalCommand("start", a.StartCommand)
+}
+
+// CheckStopCommand says why this account's stop command must not run. apx
+// stops only a server it started, so a stop command needs the start
+// command and an idle time to go with it.
+func (a AccountConfig) CheckStopCommand() error {
+	if len(a.StopCommand) == 0 {
+		return nil
+	}
+	if err := a.checkLocalCommand("stop", a.StopCommand); err != nil {
+		return err
+	}
 	if len(a.StartCommand) == 0 {
+		return fmt.Errorf("apx will not run the stop command of %s/%s: apx stops only a server it started, and this account has no start command", a.Backend, a.Name)
+	}
+	if a.StopAfterIdleSeconds <= 0 {
+		return fmt.Errorf("apx will not run the stop command of %s/%s: stop_after_idle_seconds is missing", a.Backend, a.Name)
+	}
+	return nil
+}
+
+// checkLocalCommand says why apx must not run one of an account's local
+// server commands. A command is only allowed for an HTTP account on this
+// machine or network: its base URL has to name localhost or a loopback or
+// private IP address. Other host names are refused without a DNS lookup.
+func (a AccountConfig) checkLocalCommand(what string, command []string) error {
+	if len(command) == 0 {
 		return nil
 	}
 	refuse := func(why string) error {
-		return fmt.Errorf("apx will not run the start command of %s/%s: %s", a.Backend, a.Name, why)
+		return fmt.Errorf("apx will not run the %s command of %s/%s: %s", what, a.Backend, a.Name, why)
 	}
-	if strings.TrimSpace(a.StartCommand[0]) == "" {
+	if strings.TrimSpace(command[0]) == "" {
 		return refuse("it is empty")
 	}
 	if a.Kind == KindACP || a.Kind == KindCLI {

@@ -1,6 +1,6 @@
 //go:build unix
 
-package config
+package filelock
 
 import (
 	"fmt"
@@ -16,10 +16,10 @@ func lockFile(f *os.File) error {
 			continue
 		}
 		if err == syscall.EAGAIN || err == syscall.EWOULDBLOCK {
-			return errLockBusy
+			return ErrBusy
 		}
 		if err != nil {
-			return fmt.Errorf("lock config: %w", err)
+			return fmt.Errorf("lock file: %w", err)
 		}
 		return nil
 	}
