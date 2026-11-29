@@ -330,6 +330,13 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.mu.Lock()
 	s.cfg = fresh
 	s.base = config.Clone(fresh)
+	// An account with no stored efforts is probed again. Both ReloadConfig and
+	// ApplyLoadedConfig come through here, including the apx acp bridge watcher.
+	for _, a := range fresh.Accounts {
+		if len(a.ModelEfforts) == 0 {
+			delete(s.lastEffortProbe, a.ID)
+		}
+	}
 	s.privacy = privacy.NewFilter(fresh.Privacy)
 	if s.logs != nil {
 		s.logs.RegisterSecret(fresh.Server.LocalKey)
@@ -996,12 +1003,24 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	nextAccounts[idx] = acct
 	s.cfg.Accounts = nextAccounts
 	cfg := s.cfg
+	// Copy while the lock is held. Health checks for two accounts run at once,
+	// and each one saves; reading s.cfg again after this lock would race.
+	snap := config.Clone(cfg)
+	s.base = config.Clone(cfg)
 	s.mu.Unlock()
 
 	s.router.UpdateConfig(cfg)
 	// Apply the same discovery to the account on disk. Saving the in-memory
 	// snapshot would drop a change another process stored while discovery ran.
-	_, _ = config.Update(s.dataDir, func(disk *config.Config) error {
+	// A file this call creates did not exist yet, so the running config is the
+	// one to write; there is no other process's edit to keep.
+	_, _ = config.UpdateCreated(s.dataDir, func(disk *config.Config, created bool) error {
+		if created {
+			if snap != nil {
+				*disk = *config.Clone(snap)
+			}
+			return nil
+		}
 		for i := range disk.Accounts {
 			if disk.Accounts[i].ID != accountID {
 				continue
