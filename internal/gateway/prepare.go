@@ -9,8 +9,10 @@ import (
 )
 
 // PrepareAgentSession opens the session an `apx acp` conversation's next turn
-// would use, when an ACP account would serve it. It sends no prompt and counts
-// no request. The auto router's model is skipped: it is chosen from the prompt.
+// would use, when an ACP account would serve it. req.Messages is the
+// conversation so far, which decides whether a stored agent session still
+// fits. It sends no prompt and counts no request. The auto router's model is
+// skipped: it is chosen from the prompt.
 func (s *Server) PrepareAgentSession(ctx context.Context, req backend.ChatRequest) error {
 	if _, _, auto := s.ResolveDecisionModel(req.Model, req); !auto {
 		plan, err := s.router.Resolve(req.Model)
@@ -19,8 +21,10 @@ func (s *Server) PrepareAgentSession(ctx context.Context, req backend.ChatReques
 		}
 		acct, ok := s.pool.Preview(s.buildPoolSelectRequest(ctx, plan, req.SessionKey, nil))
 		if ok && acct.Kind == config.KindACP {
+			// Redacted as a turn's messages are, because a stored session's
+			// history was summed over those.
+			req = applyPrivacyToRequest(s.newPrivacySession(), req)
 			req = applyRouteDefaults(req, plan.Rule)
-			req.Messages = nil
 			req.Model = plan.RequestedModel
 			req.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, req.ReasoningEffort)
 			return s.acpBE.Prepare(ctx, acct, req)
