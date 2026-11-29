@@ -647,7 +647,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 	labels := make(map[string]string, len(models))
 	excludedSelf := 0
 	for _, m := range models {
-		if m.IsImage() {
+		if m.IsImage() || m.IsEmbedding() {
 			continue
 		}
 		// Loop prevention: never register a client's own backend models back into that same client.

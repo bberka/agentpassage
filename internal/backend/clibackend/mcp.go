@@ -1,6 +1,7 @@
 package clibackend
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -52,6 +53,22 @@ func (m *Manager) hostMCP(acct config.AccountConfig, profileDir, cwd string) (ar
 	if acct.Backend == "opencode" {
 		return nil, []string{"OPENCODE_CONFIG_CONTENT=" + string(data)}, cleanup
 	}
+	// These agents have no per-run MCP flag. Their isolated profile is the only
+	// place they read MCP config from, so add the servers there for this run and
+	// put the file back afterwards.
+	if path := profileMCPPath(acct.Backend, profileDir); path != "" {
+		cleanup, err = writeProfileMCP(path, acct.Backend, data)
+		if err != nil {
+			warn(err)
+			cleanup = func() {}
+			return
+		}
+		if acct.Backend == "cursor" {
+			// Print mode otherwise leaves configured servers waiting for approval.
+			return []string{"--approve-mcps"}, nil, cleanup
+		}
+		return nil, nil, cleanup
+	}
 	// A file, because the servers can hold secrets that arguments would expose.
 	suffix := ".json"
 	if acct.Backend == "codex" {
@@ -76,4 +93,92 @@ func (m *Manager) hostMCP(acct config.AccountConfig, profileDir, cwd string) (ar
 		return []string{"-p", strings.TrimSuffix(filepath.Base(f.Name()), suffix)}, nil, remove
 	}
 	return []string{"--mcp-config", f.Name()}, nil, remove
+}
+
+// profileMCPPath is where an agent reads MCP servers from its isolated profile.
+// It is empty for agents that take them another way.
+func profileMCPPath(backend, profileDir string) string {
+	switch backend {
+	case "agy":
+		return filepath.Join(profileDir, ".gemini", "config", "mcp_config.json")
+	case "gemini":
+		return filepath.Join(profileDir, ".gemini", "settings.json")
+	case "cursor":
+		return filepath.Join(profileDir, ".cursor", "mcp.json")
+	case "grok":
+		return filepath.Join(profileDir, ".grok", "config.toml")
+	}
+	return ""
+}
+
+// writeProfileMCP merges data into the config file at path and returns a cleanup
+// that restores the file as it was. A crash would leave the servers in the
+// profile, so the previous file is saved first and restored at the start of any
+// later run.
+func writeProfileMCP(path, backend string, data []byte) (func(), error) {
+	old, err := os.ReadFile(path)
+	existed := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	merged, err := hostmcp.MergeCLIConfig(backend, old, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	saved, err := json.Marshal(profileMCPBackup{Existed: existed, Data: old})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(profileMCPPathBackup(path), saved, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, merged, 0o600); err != nil {
+		_ = os.Remove(profileMCPPathBackup(path))
+		return nil, err
+	}
+	return func() { _ = restoreProfileMCP(path) }, nil
+}
+
+// profileMCPBackup is the config file a run replaced, or that it did not exist.
+// Data is base64 in JSON, so a config that holds secrets stays in a 0600 file.
+type profileMCPBackup struct {
+	Existed bool   `json:"existed"`
+	Data    []byte `json:"data,omitempty"`
+}
+
+func profileMCPPathBackup(path string) string { return path + ".apx-backup" }
+
+// recoverProfileMCP puts back a config file that an interrupted run left with
+// the shared servers in it.
+func recoverProfileMCP(backend, profileDir string) error {
+	if path := profileMCPPath(backend, profileDir); path != "" {
+		return restoreProfileMCP(path)
+	}
+	return nil
+}
+
+// restoreProfileMCP undoes a writeProfileMCP and removes its backup.
+func restoreProfileMCP(path string) error {
+	data, err := os.ReadFile(profileMCPPathBackup(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var backup profileMCPBackup
+	if err := json.Unmarshal(data, &backup); err != nil {
+		return fmt.Errorf("can't read MCP config backup: %w", err)
+	}
+	if backup.Existed {
+		if err := os.WriteFile(path, backup.Data, 0o600); err != nil {
+			return err
+		}
+	} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Remove(profileMCPPathBackup(path))
 }

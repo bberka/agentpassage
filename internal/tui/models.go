@@ -313,17 +313,24 @@ func (a *App) viewModels(bodyHeight int) string {
 	allFiltered := a.filterModelList(a.srv.Router().ListModels(true))
 	enabledFiltered := a.filterModelList(a.srv.Router().ListModels(false))
 	chatTotal, chatEnabled, imgTotal, imgEnabled := 0, 0, 0, 0
+	embTotal, embEnabled := 0, 0
 	for _, m := range allFiltered {
-		if m.IsImage() {
+		switch {
+		case m.IsImage():
 			imgTotal++
-		} else {
+		case m.IsEmbedding():
+			embTotal++
+		default:
 			chatTotal++
 		}
 	}
 	for _, m := range enabledFiltered {
-		if m.IsImage() {
+		switch {
+		case m.IsImage():
 			imgEnabled++
-		} else {
+		case m.IsEmbedding():
+			embEnabled++
+		default:
 			chatEnabled++
 		}
 	}
@@ -336,10 +343,18 @@ func (a *App) viewModels(bodyHeight int) string {
 	if cfg.Catalog.ShowEffortVariants {
 		thinkLabel = "Thinking: expanded"
 	}
-	titleText := fmt.Sprintf("Models (%d enabled / %d total)", chatEnabled, chatTotal)
+	titleText := fmt.Sprintf("Models (%d enabled / %d total", chatEnabled, chatTotal)
+	var extra []string
 	if imgTotal > 0 {
-		titleText = fmt.Sprintf("Models (%d enabled / %d total, %d image)", chatEnabled, chatTotal, imgEnabled)
+		extra = append(extra, fmt.Sprintf("%d image", imgEnabled))
 	}
+	if embTotal > 0 {
+		extra = append(extra, fmt.Sprintf("%d embedding", embEnabled))
+	}
+	if len(extra) > 0 {
+		titleText += ", " + strings.Join(extra, ", ")
+	}
+	titleText += ")"
 	header := a.styles.Title.Render(titleText) +
 		"   " + a.styles.Highlight.Render("["+modelNamingLabel(cfg)+" · "+thinkLabel+"]")
 	if a.showHidden {
@@ -393,6 +408,9 @@ func (a *App) viewModels(bodyHeight int) string {
 		var flags []string
 		if m.IsImage() {
 			flags = append(flags, "image model")
+		}
+		if m.IsEmbedding() {
+			flags = append(flags, "embedding model")
 		}
 		if m.CustomName {
 			flags = append(flags, "renamed")

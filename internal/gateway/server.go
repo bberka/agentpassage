@@ -1293,7 +1293,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			"owned_by": owner,
 		}
 		entry["display_name"] = router.Label(m)
-		if m.IsImage() {
+		if m.ModelType != "" {
 			entry["model_type"] = m.ModelType
 		}
 		if len(m.Efforts) > 0 {
@@ -1373,7 +1373,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if maxTok == 0 {
 		maxTok = req.MaxCompTok
 	}
-	sessionKey := headerFirst(r, "X-Apx-Session", "X-Acpx-Session")
+	sessionKey := clientSessionKey(r)
 	sharedSession := false
 	if sessionKey == "" {
 		sessionKey = strings.TrimSpace(req.User)
@@ -1427,6 +1427,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if accessErr := s.agentAccessError(principal, plan); accessErr != nil {
 		s.logRequest(r, req.Model, "", http.StatusForbidden, start, accessErr)
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
+		return
+	}
+	if plan.IsEmbedding() {
+		err := embeddingChatError(plan)
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, err)
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	if plan.IsImage() {
@@ -2022,6 +2028,19 @@ func setConversation(req *backend.ChatRequest, r *http.Request) {
 			req.ProviderSessions[strings.ToLower(name)] = v
 		}
 	}
+}
+
+// clientSessionHeaders are the session headers Codex and Claude Code send
+// with their own API requests, read from their shipped code on 2026-11-30:
+// Codex sends `session-id` (with `thread-id`) on its Responses API requests,
+// and Claude Code sends `X-Claude-Code-Session-Id` with every Anthropic API
+// request.
+var clientSessionHeaders = []string{"session-id", "thread-id", "X-Claude-Code-Session-Id"}
+
+// clientSessionKey names the conversation from the client's own session
+// header when it named none of apx's.
+func clientSessionKey(r *http.Request) string {
+	return headerFirst(r, append([]string{"X-Apx-Session", "X-Acpx-Session"}, clientSessionHeaders...)...)
 }
 
 func headerFirst(r *http.Request, names ...string) string {

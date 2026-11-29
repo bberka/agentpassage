@@ -59,7 +59,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 	tools, toolChoice := parseAnthropicTools(req.Tools, req.ToolChoice)
 
-	sessionKey := headerFirst(r, "X-Apx-Session", "X-Acpx-Session")
+	sessionKey := clientSessionKey(r)
 	sharedSession := false
 	if sessionKey == "" {
 		sessionKey = strings.TrimSpace(req.Metadata.UserID)
@@ -110,6 +110,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if accessErr := s.agentAccessError(principal, plan); accessErr != nil {
 		s.logRequest(r, req.Model, "", http.StatusForbidden, start, accessErr)
 		writeAnthropicError(w, http.StatusForbidden, "permission_error", accessErr.Error())
+		return
+	}
+	if plan.IsEmbedding() {
+		err := embeddingChatError(plan)
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, err)
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	if plan.IsImage() {

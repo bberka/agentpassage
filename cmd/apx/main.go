@@ -689,26 +689,35 @@ func cmdList(args []string) error {
 		fmt.Printf("  %-20s %-8s %-8s expose=%-8s models=%d\n", a.Backend+"/"+a.Name, a.Kind, state, a.ExposeMode, len(a.Models))
 	}
 
-	chatCount, imageCount := 0, 0
+	chatCount, imageCount, embeddingCount := 0, 0, 0
 	for _, m := range models {
-		if m.IsImage() {
+		switch {
+		case m.IsImage():
 			imageCount++
-		} else {
+		case m.IsEmbedding():
+			embeddingCount++
+		default:
 			chatCount++
 		}
 	}
+	extra := ""
 	if imageCount > 0 {
-		fmt.Printf("\nModels (%d, %d image):\n", chatCount, imageCount)
-	} else {
-		fmt.Printf("\nModels (%d):\n", chatCount)
+		extra += fmt.Sprintf(", %d image", imageCount)
 	}
+	if embeddingCount > 0 {
+		extra += fmt.Sprintf(", %d embedding", embeddingCount)
+	}
+	fmt.Printf("\nModels (%d%s):\n", chatCount, extra)
 	if len(models) == 0 {
 		fmt.Println("  (none)")
 	}
 	for _, m := range models {
-		if m.IsImage() {
+		switch {
+		case m.IsImage():
 			fmt.Printf("  %-36s %-30s (%s, image model)\n", m.ID, router.Label(m), m.Kind)
-		} else {
+		case m.IsEmbedding():
+			fmt.Printf("  %-36s %-30s (%s, embedding model)\n", m.ID, router.Label(m), m.Kind)
+		default:
 			fmt.Printf("  %-36s %-30s (%s)\n", m.ID, router.Label(m), m.Kind)
 		}
 	}
@@ -742,38 +751,54 @@ func cmdModels(args []string) error {
 			if len(catalog) == 0 {
 				catalog = a.Models
 			}
-			chatEnabled, imageEnabled := 0, 0
+			chatEnabled, imageEnabled, embeddingEnabled := 0, 0, 0
 			for _, m := range a.Models {
-				if config.IsImageModel(a.Backend, m) {
+				switch {
+				case config.IsImageModel(a.Backend, m):
 					imageEnabled++
-				} else {
+				case a.IsEmbeddingModel(m):
+					embeddingEnabled++
+				default:
 					chatEnabled++
 				}
 			}
-			chatTotal, imageTotal := 0, 0
+			chatTotal, imageTotal, embeddingTotal := 0, 0, 0
 			for _, m := range catalog {
-				if config.IsImageModel(a.Backend, m) {
+				switch {
+				case config.IsImageModel(a.Backend, m):
 					imageTotal++
-				} else {
+				case a.IsEmbeddingModel(m):
+					embeddingTotal++
+				default:
 					chatTotal++
 				}
 			}
+			extra := ""
+			if imageTotal > 0 {
+				extra += fmt.Sprintf(", %d image", imageTotal)
+			}
+			if embeddingTotal > 0 {
+				extra += fmt.Sprintf(", %d embedding", embeddingTotal)
+			}
 			switch {
-			case imageTotal == 0:
-				fmt.Printf("%s/%s (%d enabled / %d total):\n", a.Backend, a.Name, chatEnabled, chatTotal)
-			case chatTotal == 0:
+			case chatTotal == 0 && imageTotal > 0 && embeddingTotal == 0:
 				fmt.Printf("%s/%s (%d image enabled / %d image total):\n", a.Backend, a.Name, imageEnabled, imageTotal)
+			case chatTotal == 0 && embeddingTotal > 0 && imageTotal == 0:
+				fmt.Printf("%s/%s (%d embedding enabled / %d embedding total):\n", a.Backend, a.Name, embeddingEnabled, embeddingTotal)
 			default:
-				fmt.Printf("%s/%s (%d enabled / %d total, %d image):\n", a.Backend, a.Name, chatEnabled, chatTotal, imageEnabled)
+				fmt.Printf("%s/%s (%d enabled / %d total%s):\n", a.Backend, a.Name, chatEnabled, chatTotal, extra)
 			}
 			for _, m := range catalog {
 				st := "enabled "
 				if disabled[m] {
 					st = "disabled"
 				}
-				if config.IsImageModel(a.Backend, m) {
+				switch {
+				case config.IsImageModel(a.Backend, m):
 					fmt.Printf("  [%s] %s (image model)\n", st, m)
-				} else {
+				case a.IsEmbeddingModel(m):
+					fmt.Printf("  [%s] %s (embedding model)\n", st, m)
+				default:
 					fmt.Printf("  [%s] %s\n", st, m)
 				}
 			}

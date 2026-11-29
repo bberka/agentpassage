@@ -31,59 +31,145 @@ func TestOnlyHostRunsGetTheUsersMCPServers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(home, ".claude.json"), `{"mcpServers": {"mine": {"command": "/bin/claude-mcp", "env": {"TOKEN": "s3cret"}}}}`, 0o600)
-	write(filepath.Join(home, ".codex/config.toml"), "[mcp_servers.mine]\ncommand = \"/bin/codex-mcp\"\n", 0o600)
-	write(filepath.Join(home, ".config/opencode/opencode.json"), `{"mcp": {"mine": {"command": ["/bin/opencode-mcp"]}}}`, 0o600)
+	agents := []string{"claude", "codex", "opencode", "agy", "grok", "cursor", "gemini"}
+	profile := func(agent string) string { return filepath.Join(data, "profiles", agent, "a") }
+	// The user's own config for each agent. extra adds a server that was never
+	// approved.
+	hostConfig := func(agent string, extra bool) {
+		t.Helper()
+		var path, body string
+		switch agent {
+		case "claude":
+			path = filepath.Join(home, ".claude.json")
+			body = `{"mcpServers": {"mine": {"command": "/bin/claude-mcp", "env": {"TOKEN": "s3cret"}}`
+			if extra {
+				body += `, "added": {"command": "/bin/added-mcp"}`
+			}
+			body += `}}`
+		case "codex", "grok":
+			if agent == "codex" {
+				path = filepath.Join(home, ".codex/config.toml")
+			} else {
+				path = filepath.Join(home, ".grok/config.toml")
+			}
+			body = "[mcp_servers.mine]\ncommand = \"/bin/" + agent + "-mcp\"\n[mcp_servers.mine.env]\nTOKEN = \"s3cret\"\n"
+			if extra {
+				body += "[mcp_servers.added]\ncommand = \"/bin/added-mcp\"\n"
+			}
+		case "opencode":
+			path = filepath.Join(home, ".config/opencode/opencode.json")
+			body = `{"mcp": {"mine": {"command": ["/bin/opencode-mcp"]}`
+			if extra {
+				body += `, "added": {"command": ["/bin/added-mcp"]}`
+			}
+			body += `}}`
+		case "agy":
+			path = filepath.Join(home, ".gemini/config/mcp_config.json")
+			body = `{"mcpServers": {"mine": {"command": "/bin/agy-mcp", "env": {"TOKEN": "s3cret"}}`
+			if extra {
+				body += `, "added": {"command": "/bin/added-mcp"}`
+			}
+			body += `}}`
+		case "cursor":
+			path = filepath.Join(home, ".cursor/mcp.json")
+			body = `{"mcpServers": {"mine": {"command": "/bin/cursor-mcp", "env": {"TOKEN": "s3cret"}}`
+			if extra {
+				body += `, "added": {"command": "/bin/added-mcp"}`
+			}
+			body += `}}`
+		case "gemini":
+			path = filepath.Join(home, ".gemini/settings.json")
+			body = `{"mcpServers": {"mine": {"command": "/bin/gemini-mcp", "env": {"TOKEN": "s3cret"}}`
+			if extra {
+				body += `, "added": {"command": "/bin/added-mcp"}`
+			}
+			body += `}}`
+		}
+		write(path, body, 0o600)
+	}
+	for _, agent := range agents {
+		hostConfig(agent, false)
+	}
+
 	// Each fake prints its arguments and whatever MCP config the run was given.
-	fake := `#!/bin/sh
+	// The profile paths are hardcoded so use_host_profile runs can't read the
+	// user's own config instead.
+	reads := map[string]string{
+		"claude":   "",
+		"codex":    "",
+		"opencode": "",
+		"agy":      `[ -f "` + filepath.Join(profile("agy"), ".gemini/config/mcp_config.json") + `" ] && cfg="$cfg $(cat "` + filepath.Join(profile("agy"), ".gemini/config/mcp_config.json") + `")"`,
+		"grok":     `[ -f "` + filepath.Join(profile("grok"), ".grok/config.toml") + `" ] && cfg="$cfg $(cat "` + filepath.Join(profile("grok"), ".grok/config.toml") + `")"`,
+		"cursor":   `[ -f "` + filepath.Join(profile("cursor"), ".cursor/mcp.json") + `" ] && cfg="$cfg $(cat "` + filepath.Join(profile("cursor"), ".cursor/mcp.json") + `")"`,
+		"gemini":   `[ -f "` + filepath.Join(profile("gemini"), ".gemini/settings.json") + `" ] && cfg="$cfg $(cat "` + filepath.Join(profile("gemini"), ".gemini/settings.json") + `")"`,
+	}
+	for _, agent := range agents {
+		binary := agent
+		if agent == "cursor" {
+			binary = "cursor-agent"
+		}
+		fake := `#!/bin/sh
 out="$*"
+cfg=""
 prev=
 for a in "$@"; do
-	[ "$prev" = --mcp-config ] && out="$out $(cat "$a")"
-	[ "$prev" = -p ] && [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/$a.config.toml" ] && out="$out $(cat "$CODEX_HOME/$a.config.toml")"
+	[ "$prev" = --mcp-config ] && cfg="$cfg $(cat "$a")"
+	[ "$prev" = -p ] && [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/$a.config.toml" ] && cfg="$cfg $(cat "$CODEX_HOME/$a.config.toml")"
 	prev=$a
 done
-printf '%s %s' "$out" "$OPENCODE_CONFIG_CONTENT" | tr '\n' ' ' > "` + bin + `/seen"
+` + reads[agent] + `
+cfg="$cfg $OPENCODE_CONFIG_CONTENT"
+printf '%s :: %s' "$out" "$cfg" | tr '\n' ' ' > "` + bin + `/seen"
 `
-	for _, agent := range []string{"claude", "codex", "opencode"} {
-		write(filepath.Join(bin, agent), fake, 0o700)
+		write(filepath.Join(bin, binary), fake, 0o700)
 	}
 	// Only the approved servers are shared.
-	if _, err := sharing.Open(data, home, []config.AccountConfig{
-		{Kind: config.KindCLI, Backend: "claude"}, {Kind: config.KindCLI, Backend: "codex"}, {Kind: config.KindCLI, Backend: "opencode"},
-	}); err != nil {
+	accounts := make([]config.AccountConfig, 0, len(agents))
+	for _, agent := range agents {
+		accounts = append(accounts, config.AccountConfig{Kind: config.KindCLI, Backend: agent})
+	}
+	if _, err := sharing.Open(data, home, accounts); err != nil {
 		t.Fatal(err)
 	}
-	write(filepath.Join(home, ".claude.json"), `{"mcpServers": {"mine": {"command": "/bin/claude-mcp", "env": {"TOKEN": "s3cret"}}, "added": {"command": "/bin/added-mcp"}}}`, 0o600)
+	for _, agent := range agents {
+		hostConfig(agent, true)
+	}
+
 	reg, _ := descriptors.LoadRegistry(data)
 	m := NewManager(data, reg, nil)
-	// The built-in server runs this binary, which here is the test binary.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	run := func(agent string, host, useHostProfile bool) string {
+		t.Helper()
+		acct := config.AccountConfig{ID: agent + "/a", Backend: agent, Name: "a", UseHostProfile: useHostProfile}
+		req := backend.ChatRequest{Messages: []backend.Message{{Role: "user", Content: "hi"}}, HostTools: host, Cwd: home}
+		if err := m.Stream(context.Background(), acct, req, func(backend.StreamChunk) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := os.ReadFile(filepath.Join(bin, "seen"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(seen)
 	}
-	for _, agent := range []string{"claude", "codex", "opencode"} {
+	for _, agent := range agents {
 		for _, host := range []bool{true, false} {
-			acct := config.AccountConfig{ID: agent + "/a", Backend: agent, Name: "a"}
-			req := backend.ChatRequest{Messages: []backend.Message{{Role: "user", Content: "hi"}}, HostTools: host, Cwd: home}
-			if err := m.Stream(context.Background(), acct, req, func(backend.StreamChunk) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			seen, err := os.ReadFile(filepath.Join(bin, "seen"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Contains(string(seen), "/bin/"+agent+"-mcp"); got != host {
+			seen := run(agent, host, false)
+			args, config, _ := strings.Cut(seen, " :: ")
+			if got := strings.Contains(config, "/bin/"+agent+"-mcp"); got != host {
 				t.Errorf("%s host=%v: MCP server given = %v: %s", agent, host, got, seen)
 			}
-			if strings.Contains(string(seen), "/bin/added-mcp") {
-				t.Errorf("%s got a server that wasn't approved", agent)
+			if strings.Contains(config, "/bin/added-mcp") {
+				t.Errorf("%s got a server that wasn't approved: %s", agent, seen)
 			}
-			if args, _, _ := strings.Cut(string(seen), "{"); strings.Contains(args, "s3cret") {
-				t.Errorf("%s put a secret in its arguments", agent)
+			if strings.Contains(args, "s3cret") {
+				t.Errorf("%s put a secret in its arguments: %s", agent, args)
 			}
-			if strings.Contains(string(seen), self) {
-				t.Errorf("%s host=%v got apx's own MCP server before it was approved: %s", agent, host, seen)
+			if got := strings.Contains(args, "--approve-mcps"); got != (agent == "cursor" && host) {
+				t.Errorf("%s host=%v: --approve-mcps given = %v: %s", agent, host, got, args)
+			}
+			// An account on the user's own profile reads their config directly;
+			// apx must not add anything to it.
+			if seen := run(agent, host, true); strings.Contains(seen, "/bin/"+agent+"-mcp") {
+				t.Errorf("%s host=%v use_host_profile: apx added an MCP server: %s", agent, host, seen)
 			}
 		}
 	}
@@ -98,21 +184,33 @@ printf '%s %s' "$out" "$OPENCODE_CONFIG_CONTENT" | tr '\n' ' ' > "` + bin + `/se
 	if err := sharing.Save(data, choices); err != nil {
 		t.Fatal(err)
 	}
-	for _, agent := range []string{"claude", "codex", "opencode"} {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range agents {
 		for _, host := range []bool{true, false} {
-			acct := config.AccountConfig{ID: agent + "/a", Backend: agent, Name: "a"}
-			req := backend.ChatRequest{Messages: []backend.Message{{Role: "user", Content: "hi"}}, HostTools: host, Cwd: home}
-			if err := m.Stream(context.Background(), acct, req, func(backend.StreamChunk) error { return nil }); err != nil {
-				t.Fatal(err)
-			}
-			seen, _ := os.ReadFile(filepath.Join(bin, "seen"))
-			if got := strings.Contains(string(seen), self) && strings.Contains(string(seen), "mcp"); got != host {
+			seen := run(agent, host, false)
+			if got := strings.Contains(seen, self) && strings.Contains(seen, "mcp"); got != host {
 				t.Errorf("%s host=%v after approval: apx's own MCP server given = %v: %s", agent, host, got, seen)
 			}
 		}
 	}
-	left, _ := filepath.Glob(filepath.Join(data, "profiles", "*", "*", "apx-mcp-*"))
-	if len(left) != 0 {
-		t.Errorf("MCP config left in a profile: %v", left)
+	for _, pattern := range []string{
+		"*/*/apx-mcp-*",
+		"*/*/.gemini/config/mcp_config.json",
+		"*/*/.gemini/settings.json",
+		"*/*/.cursor/mcp.json",
+		"*/*/.grok/config.toml",
+		"*/*/*.apx-backup",
+		"*/*/.gemini/config/*.apx-backup",
+		"*/*/.gemini/*.apx-backup",
+		"*/*/.cursor/*.apx-backup",
+		"*/*/.grok/*.apx-backup",
+	} {
+		left, _ := filepath.Glob(filepath.Join(data, "profiles", pattern))
+		if len(left) != 0 {
+			t.Errorf("MCP config left in a profile: %v", left)
+		}
 	}
 }

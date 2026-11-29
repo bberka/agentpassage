@@ -38,6 +38,16 @@ const (
 	// signals and abstract unix sockets of processes outside it.
 	scopeLandlockABI = 6
 	landlockScopes   = unix.LANDLOCK_SCOPE_SIGNAL | unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+
+	// From ABI 9, connecting to a unix server socket by its path counts as
+	// file access under LANDLOCK_ACCESS_FS_RESOLVE_UNIX (kernel headers,
+	// linux/landlock.h; not yet named in golang.org/x/sys v0.38). Handling
+	// the right and granting it on no path keeps the agent from sockets
+	// outside its domain: the X server, the session bus and the SSH agent,
+	// whose file paths it could guess. Sockets made inside the sandbox stay
+	// reachable, like the scopes.
+	resolveUnixLandlockABI = 9
+	fsResolveUnix          = uint64(1 << 16) // LANDLOCK_ACCESS_FS_RESOLVE_UNIX
 )
 
 // landlockDevices are the device files programs expect to read and write.
@@ -216,6 +226,13 @@ func restrictSelf(pol Policy) error {
 	if abi >= 5 {
 		handled |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
 	}
+	// The rights granted on the writable paths and devices: everything
+	// handled but the socket path check, which is granted on no path, so a
+	// socket file outside the sandbox cannot be connected to from inside.
+	granted := handled
+	if abi >= resolveUnixLandlockABI {
+		handled |= fsResolveUnix
+	}
 	if abi >= scopeLandlockABI {
 		attr.Scoped = landlockScopes
 	}
@@ -233,7 +250,7 @@ func restrictSelf(pol Policy) error {
 		}
 	}
 	for _, p := range append(append([]string(nil), landlockDevices...), pol.ReadWrite...) {
-		if err := allow(ruleset, p, handled); err != nil {
+		if err := allow(ruleset, p, granted); err != nil {
 			return err
 		}
 	}

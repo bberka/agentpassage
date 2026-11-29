@@ -47,6 +47,10 @@ const goModelList = `{"object":"list","data":[
  {"id":"text-embedding-3-small","object":"model","name":"text-embedding-3-small","type":"embedding",
   "capabilities":{"reasoning":{"supported":false}},
   "cost":{"text":{"input":{"price":0.02},"output":{"price":0}}},
+  "api":{"embeddings":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},
+ {"id":"go-vector-1","object":"model","name":"Go Vector 1","type":"embedding",
+  "capabilities":{"reasoning":{"supported":false}},
+  "cost":{"text":{"input":{"price":0.01},"output":{"price":0}}},
   "api":{"embeddings":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}
 ]}`
 
@@ -130,10 +134,16 @@ func TestOpenCodeGoModelListURLAndChatOnly(t *testing.T) {
 	if got := up.reqs[0].Header.Get("User-Agent"); got != userAgent {
 		t.Errorf("model list User-Agent = %q, want %q", got, userAgent)
 	}
-	if want := []string{"beam-free", "claude-haiku-5-5", "iceman-contributor-free", "kimi-k2.7-code", "kimi-k3"}; !reflect.DeepEqual(res.Models, want) {
-		t.Errorf("models = %v, want only the chat models %v", res.Models, want)
+	if want := []string{"beam-free", "claude-haiku-5-5", "go-vector-1", "iceman-contributor-free", "kimi-k2.7-code", "kimi-k3", "text-embedding-3-small"}; !reflect.DeepEqual(res.Models, want) {
+		t.Errorf("models = %v, want the chat models plus the typed embeddings %v", res.Models, want)
 	}
-	if want := map[string]string{"kimi-k3": "Kimi K3", "claude-haiku-5-5": "Claude Haiku 5.5", "kimi-k2.7-code": "Kimi K2.7 Code", "beam-free": "Beam Free", "iceman-contributor-free": "Iceman Contributor Free"}; !reflect.DeepEqual(res.Labels, want) {
+	if !res.ModelMeta["text-embedding-3-small"].Embedding || !res.ModelMeta["go-vector-1"].Embedding {
+		t.Errorf("embedding meta = %+v, want both embedding models marked", res.ModelMeta)
+	}
+	if res.ModelMeta["kimi-k3"].Embedding {
+		t.Errorf("chat model marked embedding: %+v", res.ModelMeta["kimi-k3"])
+	}
+	if want := map[string]string{"kimi-k3": "Kimi K3", "claude-haiku-5-5": "Claude Haiku 5.5", "kimi-k2.7-code": "Kimi K2.7 Code", "beam-free": "Beam Free", "iceman-contributor-free": "Iceman Contributor Free", "go-vector-1": "Go Vector 1"}; !reflect.DeepEqual(res.Labels, want) {
 		t.Errorf("labels = %v, want %v", res.Labels, want)
 	}
 	want := map[string][]string{"kimi-k3": {"max"}, "claude-haiku-5-5": {"low", "medium", "high", "xhigh", "max"}}

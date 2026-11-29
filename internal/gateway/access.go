@@ -40,13 +40,26 @@ func sessionScope(p *authPrincipal, session string) string {
 	return "key:" + p.Client.ID + ":" + session
 }
 
-// chatModelError refuses a chat with a model that only makes images. It goes
-// by the plan's upstream model, so a prefixed ID or an alias is refused like
-// the pooled ID, and it runs before any account is tried, so an agent account
-// is never started for one. The message names the model the client asked for.
+// chatModelError refuses a chat with a model that only makes images or
+// embeddings. It goes by the plan's upstream model, so a prefixed ID or an
+// alias is refused like the pooled ID, and it runs before any account is tried,
+// so an agent account is never started for one. The message names the model the
+// client asked for.
 func chatModelError(plan *router.Plan) error {
+	if plan.IsEmbedding() {
+		return backend.EmbeddingChatRefusal(plan.RequestedModel)
+	}
 	if !plan.IsImage() {
 		return nil
 	}
 	return backend.ImageChatRefusal(plan.RequestedModel)
+}
+
+// embeddingChatError refuses a chat with an embedding model at the gateway's
+// front door, before any account is picked.
+func embeddingChatError(plan *router.Plan) error {
+	if !plan.IsEmbedding() {
+		return nil
+	}
+	return backend.EmbeddingChatRefusal(plan.RequestedModel)
 }

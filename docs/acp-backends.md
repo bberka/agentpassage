@@ -151,8 +151,12 @@ CLI-backend accounts used through `apx acp` get the servers for one run at a tim
 | `claude` | `--mcp-config` with a temporary file |
 | `codex` | `-p` with a temporary profile file |
 | `opencode` | `OPENCODE_CONFIG_CONTENT` |
+| `agy` | `mcp_config.json` in its profile, restored after the run |
+| `grok` | `config.toml` in its profile, restored after the run |
+| `cursor` | `mcp.json` in its profile and `--approve-mcps`, restored after the run |
+| `gemini` | `settings.json` in its profile, restored after the run |
 
-The `agy`, `grok`, `cursor` and `gemini` CLI backends get none: apx would have to write the servers into the profile, where API requests would load them too. Use an ACP account for these. An account with a custom command gets none either. The CLI's own permission rules still apply to MCP tools.
+None of `agy`, `grok`, `cursor` or `gemini` has a per-run MCP flag. apx merges the approved servers into the config file their isolated profile already reads, then puts the file back, so an API request that starts the same account later finds no servers. An account with a custom command gets none either. The CLI's own permission rules still apply to MCP tools.
 
 A server the host sends wins over one with the same name. Disabled servers are skipped, as are HTTP and SSE servers when the agent doesn't accept them. Servers that need an OAuth sign-in stored by the agent aren't covered. Each server starts with your real home folder, so it keeps its own settings and sign-ins.
 

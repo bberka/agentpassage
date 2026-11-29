@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -194,6 +195,59 @@ func TestSandboxRefusesAgentsAndProfilesItCannotProtect(t *testing.T) {
 	}
 	if workerCount(mgr) != 0 {
 		t.Error("an agent was started although its sandbox was refused")
+	}
+}
+
+// Codex accounts are sandboxed like Claude ones, and the read rules include
+// the adapter's npm package and the sibling packages it loads, which its
+// launcher does not name.
+func TestSandboxSupportsTheCodexAgent(t *testing.T) {
+	old := sandbox.Available
+	sandbox.Available = func(string) error { return nil }
+	t.Cleanup(func() { sandbox.Available = old })
+
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	bin := filepath.Join(root, "bin")
+	pkg := filepath.Join(root, "lib", "node_modules", "@agentclientprotocol", "codex-acp")
+	codex := filepath.Join(pkg, "node_modules", "@openai", "codex")
+	for _, d := range []string{bin, filepath.Join(pkg, "dist"), codex} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := filepath.Join(pkg, "dist", "index.js")
+	if err := os.WriteFile(entry, []byte("module body"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkgJSON := `{"name":"@agentclientprotocol/codex-acp","dependencies":{"@openai/codex":"^0.172.0"}}`
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(pkgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codex, "package.json"), []byte(`{"name":"@openai/codex"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(entry, filepath.Join(bin, "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	work, data, profile := t.TempDir(), t.TempDir(), t.TempDir()
+	acct := sandboxedAccount(work)
+	acct.Backend = "codex"
+	wrapped, _, err := sandboxCommand(acct, data, profile, []string{"codex-acp"})
+	if err != nil {
+		t.Fatalf("sandboxCommand for codex: %v", err)
+	}
+	if wrapped[0] == "codex-acp" {
+		t.Errorf("sandboxCommand = %v; the agent did not start wrapped", wrapped)
+	}
+	for _, want := range []string{"ro=" + pkg, "ro=" + codex} {
+		if !slices.Contains(wrapped, want) {
+			t.Errorf("sandboxCommand = %v; missing %q", wrapped, want)
+		}
 	}
 }
 

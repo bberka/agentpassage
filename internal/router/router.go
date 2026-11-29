@@ -21,7 +21,7 @@ type ModelEntry struct {
 	AccountName string   `json:"account_name,omitempty"`
 	Upstream    string   `json:"upstream"`
 	Kind        string   `json:"kind"`                 // "acp" or "api_key"
-	ModelType   string   `json:"model_type,omitempty"` // "image" for image-generation models; omitted for chat
+	ModelType   string   `json:"model_type,omitempty"` // "image" or "embedding"; omitted for chat
 	Hidden      bool     `json:"hidden,omitempty"`
 	Prefixed    bool     `json:"prefixed,omitempty"`
 	AccountIDs  []string `json:"account_ids,omitempty"`
@@ -39,6 +39,12 @@ func (m ModelEntry) IsImage() bool {
 	return m.ModelType == config.ModelTypeImage
 }
 
+// IsEmbedding reports whether this catalog entry turns text into vectors
+// instead of chatting.
+func (m ModelEntry) IsEmbedding() bool {
+	return m.ModelType == config.ModelTypeEmbedding
+}
+
 type Plan struct {
 	RequestedModel  string
 	CanonicalModel  string
@@ -49,11 +55,19 @@ type Plan struct {
 	Rule            config.RoutingRule
 	CandidateIDs    []string
 	IsManual        bool
+	// Embedding marks a plan that targets an embedding model, whether its name
+	// says so or its account's model list typed it as one.
+	Embedding bool
 }
 
 // IsImage reports whether this plan targets a model that makes images.
 func (p *Plan) IsImage() bool {
 	return p != nil && config.IsImageModel(p.Backend, p.UpstreamModel)
+}
+
+// IsEmbedding reports whether this plan targets an embedding model.
+func (p *Plan) IsEmbedding() bool {
+	return p != nil && p.Embedding
 }
 
 type Router struct {
@@ -249,6 +263,8 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 	for _, e := range all {
 		if config.IsImageModel(e.Backend, e.Upstream) {
 			e.ModelType = config.ModelTypeImage
+		} else if r.isEmbeddingEntryLocked(e) {
+			e.ModelType = config.ModelTypeEmbedding
 		}
 		ov, ok := overrides[e.ID]
 		if !ok && e.legacyID != "" {
@@ -313,15 +329,37 @@ func (r *Router) ListedModelID(requested string) string {
 	return requested
 }
 
-// ListChatModels returns the catalog without image models. Anything that
-// offers models for chat lists these.
+// ListChatModels returns the catalog without image or embedding models.
+// Anything that offers models for chat lists these.
 func (r *Router) ListChatModels(includeHidden bool) []ModelEntry {
-	return slices.DeleteFunc(r.ListModels(includeHidden), ModelEntry.IsImage)
+	return slices.DeleteFunc(r.ListModels(includeHidden), func(m ModelEntry) bool {
+		return m.IsImage() || m.IsEmbedding()
+	})
 }
 
 // ListImageModels returns only the image models of the catalog.
 func (r *Router) ListImageModels(includeHidden bool) []ModelEntry {
 	return slices.DeleteFunc(r.ListModels(includeHidden), func(m ModelEntry) bool { return !m.IsImage() })
+}
+
+// ListEmbeddingModels returns only the embedding models of the catalog.
+func (r *Router) ListEmbeddingModels(includeHidden bool) []ModelEntry {
+	return slices.DeleteFunc(r.ListModels(includeHidden), func(m ModelEntry) bool { return !m.IsEmbedding() })
+}
+
+// isEmbeddingEntryLocked reports whether an entry turns text into vectors: its
+// name says so, or one of the accounts serving it typed it as an embedding
+// model in its provider's list.
+func (r *Router) isEmbeddingEntryLocked(e ModelEntry) bool {
+	if config.IsEmbeddingModel(e.Backend, e.Upstream) {
+		return true
+	}
+	for _, id := range e.AccountIDs {
+		if acct := r.cfg.FindAccount(id); acct != nil && acct.ModelMeta[e.Upstream].Embedding {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collapsedEfforts bool) string {
@@ -363,6 +401,32 @@ func (r *Router) Resolve(requested string) (*Plan, error) {
 // ResolveForProject maps a requested model name and optional project identifier to a routing plan.
 // Project-scoped routing rules take priority over global rules when the project matches.
 func (r *Router) ResolveForProject(requested, project string) (*Plan, error) {
+	plan, err := r.resolveForProjectLocked(requested, project)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	plan.Embedding = r.isEmbeddingPlanLocked(plan)
+	r.mu.RUnlock()
+	return plan, nil
+}
+
+// isEmbeddingPlanLocked reports whether a resolved plan targets an embedding
+// model. Plans don't carry the model list's type, so this reads the accounts
+// the plan may use.
+func (r *Router) isEmbeddingPlanLocked(p *Plan) bool {
+	if config.IsEmbeddingModel(p.Backend, p.UpstreamModel) {
+		return true
+	}
+	for _, id := range p.CandidateIDs {
+		if acct := r.cfg.FindAccount(id); acct != nil && acct.ModelMeta[p.UpstreamModel].Embedding {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Router) resolveForProjectLocked(requested, project string) (*Plan, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

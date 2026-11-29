@@ -71,6 +71,64 @@ func TestCmdModelsMarksImageModelsAndSeparatesCounts(t *testing.T) {
 	}
 }
 
+func TestCmdModelsAndListLabelEmbeddingModels(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APX_HOME", dir)
+
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID:      "deepseek-main",
+			Name:    "main",
+			Kind:    config.KindAPIKey,
+			Backend: "deepseek",
+			Enabled: true,
+			Models:  []string{"deepseek-chat", "text-embedding-3-small"},
+		},
+	}
+	if err := config.Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	capture := func(fn func() error) string {
+		t.Helper()
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		runErr := fn()
+		_ = w.Close()
+		os.Stdout = old
+		out, _ := io.ReadAll(r)
+		_ = r.Close()
+		if runErr != nil {
+			t.Fatalf("command: %v", runErr)
+		}
+		return string(out)
+	}
+
+	modelsOut := capture(func() error { return cmdModels([]string{"list"}) })
+	if !strings.Contains(modelsOut, "deepseek/main (1 enabled / 1 total, 1 embedding):") {
+		t.Errorf("cmdModels did not separate the embedding count:\n%s", modelsOut)
+	}
+	if !strings.Contains(modelsOut, "[enabled ] text-embedding-3-small (embedding model)") {
+		t.Errorf("cmdModels missing the embedding label:\n%s", modelsOut)
+	}
+	if strings.Contains(modelsOut, "deepseek-chat (embedding model)") {
+		t.Errorf("chat model labeled embedding:\n%s", modelsOut)
+	}
+
+	listOut := capture(func() error { return cmdList(nil) })
+	if !strings.Contains(listOut, "Models (1, 1 embedding):") {
+		t.Errorf("cmdList did not separate the embedding count:\n%s", listOut)
+	}
+	if !strings.Contains(listOut, "deepseek/text-embedding-3-small") || !strings.Contains(listOut, "embedding model") {
+		t.Errorf("cmdList missing the embedding label:\n%s", listOut)
+	}
+}
+
 func TestCmdModelsDuplicatesPreviewDoesNotChangeConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("APX_HOME", dir)
