@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +14,35 @@ import (
 	"github.com/bberka/agentpassage/internal/backend/httpbackend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/privacy"
+	"github.com/bberka/agentpassage/internal/router"
 )
+
+// ImageRequest is the OpenAI-compatible payload for image generation shared by
+// POST /v1/images/generations and the built-in MCP server.
+type ImageRequest struct {
+	Model          string `json:"model"`
+	Prompt         string `json:"prompt"`
+	Size           string `json:"size,omitempty"`
+	NegativePrompt string `json:"negative_prompt,omitempty"`
+	Seed           *int64 `json:"seed,omitempty"`
+	N              int    `json:"n,omitempty"`
+}
+
+var (
+	// ErrUnknownImageModel is returned when the requested model does not resolve.
+	ErrUnknownImageModel = errors.New("unknown model")
+	// ErrNotImageModel is returned when the requested model is a chat model rather than an image model.
+	ErrNotImageModel = errors.New("model is not an image model")
+)
+
+type mediaResult struct {
+	StatusCode  int
+	ContentType string
+	Body        []byte
+	Account     string
+	PrivSess    *privacy.Session
+}
 
 // handleOpenAIImages proxies OpenAI-compatible image generation (`POST /v1/images/generations`)
 // through the router, pool, and HTTP API-key backend (OpenAI, OpenRouter, local Comfy/LM Studio, etc.).
@@ -89,6 +119,86 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 		return
 	}
 
+	res, lastAcct, err := s.executeMedia(r.Context(), plan, upstreamSuffix, model, body, contentType)
+	if err == nil {
+		if res.ContentType != "" {
+			w.Header().Set("Content-Type", res.ContentType)
+		}
+		w.Header().Set("X-Apx-Account", res.Account)
+		s.recordPrivacyHeader(w, res.PrivSess, model)
+		w.WriteHeader(res.StatusCode)
+		_, _ = w.Write(res.Body)
+		if s.logs != nil {
+			s.logs.Add(logbuf.Entry{
+				Level:         logbuf.LevelInfo,
+				Kind:          "request",
+				Method:        r.Method,
+				Path:          r.URL.Path,
+				Model:         model,
+				UpstreamModel: plan.UpstreamModel,
+				Project:       project,
+				Account:       res.Account,
+				Status:        res.StatusCode,
+				DurationMs:    time.Since(start).Milliseconds(),
+			})
+		}
+		return
+	}
+
+	var status int
+	var errType string
+	if errors.Is(err, errInvalidMediaBody) {
+		status = http.StatusBadRequest
+		errType = "invalid_request_error"
+	} else {
+		status = httpStatusFromError(err)
+		errType = "api_error"
+	}
+	if s.logs != nil {
+		s.logs.Add(logbuf.Entry{
+			Level:      logbuf.LevelError,
+			Kind:       "request",
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			Model:      model,
+			Project:    project,
+			Account:    lastAcct,
+			Status:     status,
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      fmt.Sprint(err),
+		})
+	}
+	writeOpenAIError(w, status, errType, fmt.Sprint(err))
+}
+
+var errInvalidMediaBody = errors.New("invalid request body")
+
+// GenerateImage executes an image generation request through the same routing,
+// pool, privacy, and HTTP upstream path as POST /v1/images/generations.
+func (s *Server) GenerateImage(ctx context.Context, req ImageRequest) ([]byte, error) {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		return nil, fmt.Errorf("%w: model is required", ErrUnknownImageModel)
+	}
+	plan, err := s.router.Resolve(model)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnknownImageModel, err)
+	}
+	if !plan.IsImage() {
+		return nil, fmt.Errorf("%w: %s", ErrNotImageModel, model)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	res, _, err := s.executeMedia(ctx, plan, "/images/generations", model, body, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	return res.Body, nil
+}
+
+func (s *Server) executeMedia(ctx context.Context, plan *router.Plan, upstreamSuffix, model string, body []byte, contentType string) (*mediaResult, string, error) {
 	// Rewrite `model` in JSON payloads to the upstream model ID (strip `<backend>/` prefix).
 	sendBody := body
 	if strings.Contains(strings.ToLower(contentType), "application/json") && plan.UpstreamModel != "" && plan.UpstreamModel != model {
@@ -102,10 +212,10 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 	}
 
 	privSess := s.newPrivacySession()
+	var err error
 	sendBody, err = privSess.RedactPassthrough(contentType, sendBody)
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid request body: "+err.Error())
-		return
+		return nil, "", fmt.Errorf("%w: %v", errInvalidMediaBody, err)
 	}
 
 	tried := make(map[string]bool)
@@ -114,7 +224,7 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 	client := &http.Client{Timeout: mediaTimeout(upstreamSuffix)}
 
 	for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-		lease, err := s.pool.Acquire(s.buildPoolSelectRequest(r.Context(), plan, "", tried))
+		lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, "", tried))
 		if err != nil {
 			if lastErr == nil {
 				lastErr = err
@@ -133,7 +243,7 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 
 		apiKey, _ := s.secrets.Get(acct.ID)
 		upURL := strings.TrimRight(acct.BaseURL, "/") + upstreamSuffix
-		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upURL, bytes.NewReader(sendBody))
+		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upURL, bytes.NewReader(sendBody))
 		if err != nil {
 			lease.Release()
 			lastErr = err
@@ -160,46 +270,16 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			s.pool.RecordSuccess(acct.ID)
-			if ct := resp.Header.Get("Content-Type"); ct != "" {
-				w.Header().Set("Content-Type", ct)
-			}
-			w.Header().Set("X-Apx-Account", lastAcct)
-			s.recordPrivacyHeader(w, privSess, model)
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(privSess.RestorePassthrough(respBody))
-			if s.logs != nil {
-				s.logs.Add(logbuf.Entry{
-					Level:         logbuf.LevelInfo,
-					Kind:          "request",
-					Method:        r.Method,
-					Path:          r.URL.Path,
-					Model:         model,
-					UpstreamModel: plan.UpstreamModel,
-					Project:       project,
-					Account:       lastAcct,
-					Status:        resp.StatusCode,
-					DurationMs:    time.Since(start).Milliseconds(),
-				})
-			}
-			return
+			return &mediaResult{
+				StatusCode:  resp.StatusCode,
+				ContentType: resp.Header.Get("Content-Type"),
+				Body:        privSess.RestorePassthrough(respBody),
+				Account:     lastAcct,
+				PrivSess:    privSess,
+			}, lastAcct, nil
 		}
 		lastErr = fmt.Errorf("upstream %s HTTP %d: %s", lastAcct, resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
-	status := httpStatusFromError(lastErr)
-	if s.logs != nil {
-		s.logs.Add(logbuf.Entry{
-			Level:      logbuf.LevelError,
-			Kind:       "request",
-			Method:     r.Method,
-			Path:       r.URL.Path,
-			Model:      model,
-			Project:    project,
-			Account:    lastAcct,
-			Status:     status,
-			DurationMs: time.Since(start).Milliseconds(),
-			Error:      fmt.Sprint(lastErr),
-		})
-	}
-	writeOpenAIError(w, status, "api_error", fmt.Sprint(lastErr))
+	return nil, lastAcct, lastErr
 }

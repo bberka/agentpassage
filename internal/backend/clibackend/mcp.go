@@ -35,6 +35,7 @@ func (m *Manager) hostMCP(acct config.AccountConfig, profileDir, cwd string) (ar
 		warn(err)
 		return
 	}
+	servers = hostmcp.WithBuiltIn(servers)
 	// Unreadable choices allow nothing.
 	choices, err := sharing.Load(m.dataDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

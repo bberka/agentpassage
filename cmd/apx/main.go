@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/mcpserver"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/sandbox"
@@ -52,6 +54,8 @@ func run(args []string) error {
 			return cmdService(args[1:])
 		case "acp":
 			return cmdACPBridge()
+		case "mcp":
+			return cmdMCP()
 		case "accounts", "account":
 			return cmdAccounts(args[1:])
 		case "add":
@@ -145,6 +149,7 @@ Usage:
   apx serve [flags]               Start headless HTTP gateway
   apx service <cmd>               Manage OS background service (install|uninstall|start|stop|restart|status|logs)
   apx acp                         Run apx as an ACP stdio bridge (for T3 Code, Zed, JetBrains...)
+  apx mcp                         Run apx as an MCP stdio server with the generate_image tool
   apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|remove)
   apx models <cmd>                Manage models (list|fetch|enable|disable)
   apx routing <cmd>               Manage routing, project rules & model fallbacks (list|add|edit|remove|explain)
@@ -405,6 +410,26 @@ func cmdACPBridge() error {
 	srv.FollowQuota(ctx)
 	bridge := acpbridge.New(srv)
 	return bridge.Serve(ctx, os.Stdin, os.Stdout)
+}
+
+func cmdMCP() error {
+	dataDir, cfg, sec, reg, logs, err := loadRuntime(0, "", false)
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+
+	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer srv.ACP().Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Ctrl+C or a stop from the agent that started it is a normal end.
+	if err := mcpserver.New(srv).Serve(ctx, os.Stdin, os.Stdout); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 func cmdAdd(args []string) error {

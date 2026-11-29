@@ -126,8 +126,10 @@ var menuCases = []menuCase{
 	{name: "accounts/change API key", screen: "2", down: 1, path: []string{"Change API key"}, key: "l",
 		opened: modalEditText, title: "Update API Key"},
 	{name: "accounts/tools", screen: "2", path: []string{"Tools and skills"}, key: "s",
-		// The temp home has no agent configs, so there is nothing to list.
-		ok: func(a *App) bool { return a.statusMsg == "No MCP servers or skills found" }},
+		// The temp home has no agent configs, so apx's own server is the only row, and it is off.
+		ok: func(a *App) bool {
+			return a.modal == modalTools && len(a.toolItems) == 1 && a.toolItems[0].Name == "apx" && !a.toolOn[0]
+		}},
 	{name: "accounts/limits", screen: "2", path: []string{"Usage limits"}, key: "L", opened: modalLimits},
 	{name: "accounts/disable", screen: "2", path: []string{"Disable"}, key: "d",
 		ok: func(a *App) bool { return !account(a, acpAccount).Enabled }},
