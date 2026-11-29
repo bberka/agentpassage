@@ -276,6 +276,13 @@ type AccountConfig struct {
 	DailyBudgetUSD   float64             `toml:"daily_budget_usd,omitempty"`
 	MonthlyBudgetUSD float64             `toml:"monthly_budget_usd,omitempty"`
 	Limits           *LimitsConfig       `toml:"limits,omitempty"`
+
+	// Sandbox limits the files the agent process can reach (Linux only, off
+	// by default). SandboxFolders are the folders sessions may work in;
+	// SandboxReadFolders are extra folders the agent may only read.
+	Sandbox            SandboxMode `toml:"sandbox,omitempty"`
+	SandboxFolders     []string    `toml:"sandbox_folders,omitempty"`
+	SandboxReadFolders []string    `toml:"sandbox_read_folders,omitempty"`
 }
 
 // EffectivePrefix returns the model prefix used when ExposeMode is "prefix" or "both".
