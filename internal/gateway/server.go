@@ -1373,7 +1373,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if maxTok == 0 {
 		maxTok = req.MaxCompTok
 	}
-	sessionKey := headerFirst(r, "X-Apx-Session", "X-Acpx-Session")
+	sessionKey := clientSessionKey(r)
 	sharedSession := false
 	if sessionKey == "" {
 		sessionKey = strings.TrimSpace(req.User)
@@ -2028,6 +2028,19 @@ func setConversation(req *backend.ChatRequest, r *http.Request) {
 			req.ProviderSessions[strings.ToLower(name)] = v
 		}
 	}
+}
+
+// clientSessionHeaders are the session headers Codex and Claude Code send
+// with their own API requests, read from their shipped code on 2026-11-30:
+// Codex sends `session-id` (with `thread-id`) on its Responses API requests,
+// and Claude Code sends `X-Claude-Code-Session-Id` with every Anthropic API
+// request.
+var clientSessionHeaders = []string{"session-id", "thread-id", "X-Claude-Code-Session-Id"}
+
+// clientSessionKey names the conversation from the client's own session
+// header when it named none of apx's.
+func clientSessionKey(r *http.Request) string {
+	return headerFirst(r, append([]string{"X-Apx-Session", "X-Acpx-Session"}, clientSessionHeaders...)...)
 }
 
 func headerFirst(r *http.Request, names ...string) string {

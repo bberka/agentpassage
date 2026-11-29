@@ -20,7 +20,6 @@
 
 ## OpenCode Go
 
-- Use a client's own session header (Codex, Claude Code) as the conversation ID for `x-opencode-session`, once their header names are checked. Today only `x-opencode-session` and `X-Apx-Session` are read.
 - Send a live chat request with a Go key. Only a fake upstream has been tested.
 
 ## Security

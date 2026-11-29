@@ -234,7 +234,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	createdAt := time.Now().Unix()
 
 	// A conversation keeps one session across its chain of responses.
-	session := sessionScope(principal, headerFirst(r, "X-Apx-Session", "X-Acpx-Session"))
+	session := sessionScope(principal, clientSessionKey(r))
 	named := session // the client's own session ID; the fallbacks below name a user or one response
 	if session == "" {
 		session = prev.session

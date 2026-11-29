@@ -200,6 +200,55 @@ func TestOpenCodeGoSessionForPlainRequests(t *testing.T) {
 	}
 }
 
+// Codex names its session with `session-id` (and `thread-id`) on its
+// Responses API requests, and Claude Code names its with
+// `X-Claude-Code-Session-Id` on /v1/messages. Either header makes one client
+// session keep one provider ID however the turns differ, and it loses to the
+// headers apx itself names.
+func TestOpenCodeGoClientAgentSessionHeaders(t *testing.T) {
+	g := newGoGateway(t)
+	codex := map[string]string{"session-id": "codex-ses-a", "thread-id": "codex-thread-a"}
+	first, _ := g.send("/v1/responses", codex, map[string]any{"model": "opencode-go/kimi-k3", "input": "fix the bug"})
+	second, _ := g.send("/v1/responses", codex, map[string]any{"model": "opencode-go/kimi-k3", "input": "write the docs"})
+	if !derivedSession.MatchString(first) {
+		t.Fatalf("session-id: x-opencode-session = %q, want apx-<32 hex>", first)
+	}
+	if second != first {
+		t.Errorf("session-id: one session sent two IDs: %q, %q", first, second)
+	}
+	other, _ := g.send("/v1/responses", map[string]string{"session-id": "codex-ses-b"}, map[string]any{"model": "opencode-go/kimi-k3", "input": "fix the bug"})
+	if other == first {
+		t.Errorf("session-id: two sessions share the ID %q", first)
+	}
+	thread, _ := g.send("/v1/responses", map[string]string{"thread-id": "codex-thread-c"}, map[string]any{"model": "opencode-go/kimi-k3", "input": "fix the bug"})
+	if !derivedSession.MatchString(thread) || thread == first || thread == other {
+		t.Errorf("thread-id: x-opencode-session = %q, want an ID of its own", thread)
+	}
+	claude := map[string]string{"X-Claude-Code-Session-Id": "cc-ses-1"}
+	first, _ = g.send("/v1/messages", claude, chatBody("fix the bug"))
+	second, _ = g.send("/v1/messages", claude, chatBody("write the docs"))
+	if !derivedSession.MatchString(first) {
+		t.Fatalf("X-Claude-Code-Session-Id: x-opencode-session = %q, want apx-<32 hex>", first)
+	}
+	if second != first {
+		t.Errorf("X-Claude-Code-Session-Id: one session sent two IDs: %q, %q", first, second)
+	}
+	other, _ = g.send("/v1/messages", map[string]string{"X-Claude-Code-Session-Id": "cc-ses-2"}, chatBody("fix the bug"))
+	if other == first {
+		t.Errorf("X-Claude-Code-Session-Id: two sessions share the ID %q", first)
+	}
+	// The headers apx itself names keep their precedence.
+	direct, _ := g.send("/v1/messages", map[string]string{"X-Claude-Code-Session-Id": "cc-ses-1", "x-opencode-session": "ses_from_client"}, chatBody("fix the bug"))
+	if direct != "ses_from_client" {
+		t.Errorf("x-opencode-session = %q, want the client's own header to win", direct)
+	}
+	named, _ := g.send("/v1/responses", map[string]string{"session-id": "codex-ses-a", "X-Apx-Session": "local-1"}, map[string]any{"model": "opencode-go/kimi-k3", "input": "fix the bug"})
+	namedAgain, _ := g.send("/v1/responses", map[string]string{"session-id": "codex-ses-b", "X-Apx-Session": "local-1"}, map[string]any{"model": "opencode-go/kimi-k3", "input": "fix the bug"})
+	if named != namedAgain {
+		t.Errorf("X-Apx-Session did not decide the ID: %q, %q", named, namedAgain)
+	}
+}
+
 // The Responses API makes up a session per response when the client names
 // none. The provider must still see one ID per conversation, whether the
 // client resends the history or continues with previous_response_id.

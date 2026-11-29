@@ -59,7 +59,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 	tools, toolChoice := parseAnthropicTools(req.Tools, req.ToolChoice)
 
-	sessionKey := headerFirst(r, "X-Apx-Session", "X-Acpx-Session")
+	sessionKey := clientSessionKey(r)
 	sharedSession := false
 	if sessionKey == "" {
 		sessionKey = strings.TrimSpace(req.Metadata.UserID)
