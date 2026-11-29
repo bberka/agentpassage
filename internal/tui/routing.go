@@ -50,170 +50,275 @@ func (a *App) ruleHasSubscriptionAccounts(rule config.RoutingRule) bool {
 }
 
 func (a *App) updateRouting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	cfg := a.srv.Config()
-	rules := cfg.Routing
+	rules := a.srv.Config().Routing
 	if a.routingCursor >= len(rules) && len(rules) > 0 {
 		a.routingCursor = len(rules) - 1
 	}
+	idx := a.routingCursor
 
 	switch msg.String() {
 	case "up", "k":
 		if a.routingCursor > 0 {
 			a.routingCursor--
 		}
+		return a, nil
 	case "down", "j":
 		if a.routingCursor < len(rules)-1 {
 			a.routingCursor++
 		}
+		return a, nil
 	case "a":
-		return a, a.openEditModal("Add Routing Rule", "Model pattern (e.g. agy/*, deepseek/*, gemini-4-neon, or *)", "deepseek/*", func(val string) error {
-			if val == "" {
-				return fmt.Errorf("pattern is required")
-			}
-			cfg := a.srv.Config()
-			cfg.Routing = append(cfg.Routing, config.RoutingRule{
-				Pattern:                     val,
-				Strategy:                    config.StrategyFailover,
-				AllowCrossAccountRetryOn429: true,
-			})
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus("Added primary-first failover rule for "+val, false)
-			return nil
-		})
+		return a, a.addRule()
 	}
 
 	if len(rules) == 0 {
+		if msg.String() == "enter" {
+			a.openMenu("Routing", a.ruleMenu(-1))
+		}
 		return a, nil
 	}
 
 	switch msg.String() {
+	case "enter":
+		a.openMenu(rules[idx].Pattern, a.ruleMenu(idx))
 	case "s":
-		rule := cfg.Routing[a.routingCursor]
-		idx := 0
-		for i, st := range strategyOrder {
-			if st == rule.Strategy {
-				idx = i
-				break
-			}
-		}
-		next := strategyOrder[(idx+1)%len(strategyOrder)]
-		if next == config.StrategyRoundRobin || next == config.StrategyLeastBusy {
-			hasSub := a.ruleHasSubscriptionAccounts(rule)
-			if !hasSub || !rule.SubscriptionWarningAcked {
-				a.warnRuleIdx = a.routingCursor
-				a.warnStrategy = next
-				a.warnHasSub = hasSub
-				a.modal = modalSubStrategyWarn
-				return a, nil
-			}
-		}
-		cfg.Routing[a.routingCursor].Strategy = next
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Rule %s strategy -> %s", rule.Pattern, next), false)
-
+		a.cycleRuleStrategy(idx)
 	case "e":
-		rule := cfg.Routing[a.routingCursor]
-		return a, a.openEditModal("Rule Accounts", "Comma-separated account IDs/names (blank = all matching)", strings.Join(rule.Accounts, ","), func(val string) error {
-			cfg := a.srv.Config()
-			var list []string
-			for _, part := range strings.Split(val, ",") {
-				if p := strings.TrimSpace(part); p != "" {
-					list = append(list, p)
-				}
-			}
-			cfg.Routing[a.routingCursor].Accounts = list
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus("Updated accounts for rule "+rule.Pattern, false)
-			return nil
-		})
-
+		return a, a.editRuleAccounts(idx)
 	case "p":
-		rule := cfg.Routing[a.routingCursor]
-		return a, a.openEditModal("Rule Project Scope", "Project identifier or glob (e.g. work, client-*, or blank for all projects)", rule.Project, func(val string) error {
-			cfg := a.srv.Config()
-			cfg.Routing[a.routingCursor].Project = strings.TrimSpace(val)
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus("Updated project scope for rule "+rule.Pattern, false)
-			return nil
-		})
-
+		return a, a.editRuleProject(idx)
 	case "b":
-		rule := cfg.Routing[a.routingCursor]
-		return a, a.openEditModal("Model Fallback Chain", "Comma-separated fallback models (e.g. codex/gpt-5,deepseek/deepseek-chat)", strings.Join(rule.FallbackModels, ","), func(val string) error {
-			cfg := a.srv.Config()
-			var list []string
-			for _, part := range strings.Split(val, ",") {
-				if p := strings.TrimSpace(part); p != "" {
-					list = append(list, p)
-				}
-			}
-			cfg.Routing[a.routingCursor].FallbackModels = list
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus("Updated fallback models for rule "+rule.Pattern, false)
-			return nil
-		})
-
-	case "4":
-		cfg.Routing[a.routingCursor].AllowCrossAccountRetryOn429 = !cfg.Routing[a.routingCursor].AllowCrossAccountRetryOn429
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Rule %s cross-account 429 retry = %v",
-			cfg.Routing[a.routingCursor].Pattern, cfg.Routing[a.routingCursor].AllowCrossAccountRetryOn429), false)
-
-	case "t": // Edit quota threshold % (0-100)
-		rule := cfg.Routing[a.routingCursor]
-		return a, a.openEditModal("Quota Threshold %", "Avoid accounts above this used % (0 = off, e.g. 90)", strconv.Itoa(rule.QuotaThresholdPct), func(val string) error {
-			n, err := strconv.Atoi(strings.TrimSpace(val))
-			if err != nil || n < 0 || n > 100 {
-				return fmt.Errorf("enter a number between 0 and 100")
-			}
-			cfg := a.srv.Config()
-			cfg.Routing[a.routingCursor].QuotaThresholdPct = n
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus(fmt.Sprintf("Rule %s quota threshold -> %d%%", rule.Pattern, n), false)
-			return nil
-		})
-
-	case "o": // Cycle default thinking effort ("" -> off -> low -> medium -> high -> xhigh -> max)
-		effs := []string{"", "off", "low", "medium", "high", "xhigh", "max"}
-		cur := cfg.Routing[a.routingCursor].DefaultEffort
-		next := effs[1]
-		for i, v := range effs {
-			if v == cur {
-				next = effs[(i+1)%len(effs)]
-				break
-			}
-		}
-		cfg.Routing[a.routingCursor].DefaultEffort = next
-		_ = a.srv.ReloadConfig(cfg)
-		disp := next
-		if disp == "" {
-			disp = "inherit"
-		}
-		a.setStatus(fmt.Sprintf("Rule %s default thinking -> %s", cfg.Routing[a.routingCursor].Pattern, disp), false)
-
-	case "P": // Edit per-route system prompt
-		rule := cfg.Routing[a.routingCursor]
-		return a, a.openEditModal("Route System Prompt", "Prepended system prompt for matching requests (blank = none)", rule.SystemPrompt, func(val string) error {
-			cfg := a.srv.Config()
-			cfg.Routing[a.routingCursor].SystemPrompt = strings.TrimSpace(val)
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus("Updated system prompt for rule "+rule.Pattern, false)
-			return nil
-		})
-
-	case "c": // Toggle opt-in response caching on this route
-		cfg.Routing[a.routingCursor].Cache = !cfg.Routing[a.routingCursor].Cache
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Rule %s response cache = %v", cfg.Routing[a.routingCursor].Pattern, cfg.Routing[a.routingCursor].Cache), false)
-
+		return a, a.editRuleFallbacks(idx)
+	case "t":
+		return a, a.editRuleQuotaThreshold(idx)
+	case "o":
+		a.cycleRuleEffort(idx)
+	case "P":
+		return a, a.editRulePrompt(idx)
+	case "c":
+		a.toggleRuleCache(idx)
 	case "x", "delete":
-		pat := cfg.Routing[a.routingCursor].Pattern
-		cfg.Routing = append(cfg.Routing[:a.routingCursor], cfg.Routing[a.routingCursor+1:]...)
+		a.confirmDeleteRule(idx)
+	}
+	return a, nil
+}
+
+// ruleMenu lists the actions for the rule at idx, then the ones for the list.
+// An index outside the rules leaves only the screen items.
+func (a *App) ruleMenu(idx int) menuBuilder {
+	return func() (row, screen []menuItem) {
+		screen = []menuItem{{label: "Add rule", run: a.addRule}}
+		rules := a.srv.Config().Routing
+		if idx < 0 || idx >= len(rules) {
+			return nil, screen
+		}
+		r := rules[idx]
+		accts := "all"
+		if len(r.Accounts) > 0 {
+			accts = strings.Join(r.Accounts, ",")
+		}
+		project := r.Project
+		if project == "" {
+			project = "all"
+		}
+		quota := "off"
+		if r.QuotaThresholdPct > 0 {
+			quota = fmt.Sprintf("%d%%", r.QuotaThresholdPct)
+		}
+		effort := r.DefaultEffort
+		if effort == "" {
+			effort = "inherit"
+		}
+		prompt := "none"
+		if r.SystemPrompt != "" {
+			prompt = r.SystemPrompt
+		}
+		fallbacks := "none"
+		if len(r.FallbackModels) > 0 {
+			fallbacks = strings.Join(r.FallbackModels, ",")
+		}
+		row = []menuItem{
+			{label: "Strategy", value: r.Strategy, stay: true, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
+			{label: "Accounts", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
+			{label: "Project", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
+			{label: "Fallback models", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
+			{label: "Retry on 429", value: onOff(r.AllowCrossAccountRetryOn429), run: func() tea.Cmd { a.toggleRule429Retry(idx); return nil }},
+			{label: "Quota limit", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
+			{label: "Thinking", value: effort, stay: true, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
+			{label: "System prompt", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
+			{label: "Cache", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
+			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},
+		}
+		return row, screen
+	}
+}
+
+// editRule opens a text box for one field of the rule at idx and saves the
+// result with set.
+func (a *App) editRule(idx int, title, hint, initial string, set func(r *config.RoutingRule, val string) (string, error)) tea.Cmd {
+	return a.openEditModal(title, hint, initial, func(val string) error {
+		cfg := a.srv.Config()
+		if idx < 0 || idx >= len(cfg.Routing) {
+			return nil
+		}
+		status, err := set(&cfg.Routing[idx], val)
+		if err != nil {
+			return err
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus(status, false)
+		return nil
+	})
+}
+
+func splitList(val string) []string {
+	var list []string
+	for _, part := range strings.Split(val, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+func (a *App) addRule() tea.Cmd {
+	return a.openEditModal("Add Routing Rule", "Model pattern (e.g. agy/*, deepseek/*, gemini-4-neon, or *)", "deepseek/*", func(val string) error {
+		if val == "" {
+			return fmt.Errorf("pattern is required")
+		}
+		cfg := a.srv.Config()
+		cfg.Routing = append(cfg.Routing, config.RoutingRule{
+			Pattern:                     val,
+			Strategy:                    config.StrategyFailover,
+			AllowCrossAccountRetryOn429: true,
+		})
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("Added primary-first failover rule for "+val, false)
+		return nil
+	})
+}
+
+// cycleRuleStrategy moves the rule to the next strategy. Round-robin and
+// least-busy stop at the ban-risk warning first.
+func (a *App) cycleRuleStrategy(idx int) {
+	cfg := a.srv.Config()
+	rule := cfg.Routing[idx]
+	cur := 0
+	for i, st := range strategyOrder {
+		if st == rule.Strategy {
+			cur = i
+			break
+		}
+	}
+	next := strategyOrder[(cur+1)%len(strategyOrder)]
+	if next == config.StrategyRoundRobin || next == config.StrategyLeastBusy {
+		hasSub := a.ruleHasSubscriptionAccounts(rule)
+		if !hasSub || !rule.SubscriptionWarningAcked {
+			a.warnRuleIdx = idx
+			a.warnStrategy = next
+			a.warnHasSub = hasSub
+			a.modal = modalSubStrategyWarn
+			return
+		}
+	}
+	cfg.Routing[idx].Strategy = next
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("Rule %s strategy -> %s", rule.Pattern, next), false)
+}
+
+func (a *App) editRuleAccounts(idx int) tea.Cmd {
+	rule := a.srv.Config().Routing[idx]
+	return a.editRule(idx, "Rule Accounts", "Comma-separated account IDs/names (blank = all matching)", strings.Join(rule.Accounts, ","), func(r *config.RoutingRule, val string) (string, error) {
+		r.Accounts = splitList(val)
+		return "Updated accounts for rule " + r.Pattern, nil
+	})
+}
+
+func (a *App) editRuleProject(idx int) tea.Cmd {
+	rule := a.srv.Config().Routing[idx]
+	return a.editRule(idx, "Rule Project Scope", "Project identifier or glob (e.g. work, client-*, or blank for all projects)", rule.Project, func(r *config.RoutingRule, val string) (string, error) {
+		r.Project = strings.TrimSpace(val)
+		return "Updated project scope for rule " + r.Pattern, nil
+	})
+}
+
+func (a *App) editRuleFallbacks(idx int) tea.Cmd {
+	rule := a.srv.Config().Routing[idx]
+	return a.editRule(idx, "Model Fallback Chain", "Comma-separated fallback models (e.g. codex/gpt-5,deepseek/deepseek-chat)", strings.Join(rule.FallbackModels, ","), func(r *config.RoutingRule, val string) (string, error) {
+		r.FallbackModels = splitList(val)
+		return "Updated fallback models for rule " + r.Pattern, nil
+	})
+}
+
+func (a *App) toggleRule429Retry(idx int) {
+	cfg := a.srv.Config()
+	r := &cfg.Routing[idx]
+	r.AllowCrossAccountRetryOn429 = !r.AllowCrossAccountRetryOn429
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("Rule %s cross-account 429 retry = %v", r.Pattern, r.AllowCrossAccountRetryOn429), false)
+}
+
+func (a *App) editRuleQuotaThreshold(idx int) tea.Cmd {
+	rule := a.srv.Config().Routing[idx]
+	return a.editRule(idx, "Quota Threshold %", "Avoid accounts above this used % (0 = off, e.g. 90)", strconv.Itoa(rule.QuotaThresholdPct), func(r *config.RoutingRule, val string) (string, error) {
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil || n < 0 || n > 100 {
+			return "", fmt.Errorf("enter a number between 0 and 100")
+		}
+		r.QuotaThresholdPct = n
+		return fmt.Sprintf("Rule %s quota threshold -> %d%%", r.Pattern, n), nil
+	})
+}
+
+// cycleRuleEffort steps the default thinking effort: inherit -> off -> low ->
+// medium -> high -> xhigh -> max.
+func (a *App) cycleRuleEffort(idx int) {
+	effs := []string{"", "off", "low", "medium", "high", "xhigh", "max"}
+	cfg := a.srv.Config()
+	r := &cfg.Routing[idx]
+	next := effs[1]
+	for i, v := range effs {
+		if v == r.DefaultEffort {
+			next = effs[(i+1)%len(effs)]
+			break
+		}
+	}
+	r.DefaultEffort = next
+	_ = a.srv.ReloadConfig(cfg)
+	disp := next
+	if disp == "" {
+		disp = "inherit"
+	}
+	a.setStatus(fmt.Sprintf("Rule %s default thinking -> %s", r.Pattern, disp), false)
+}
+
+func (a *App) editRulePrompt(idx int) tea.Cmd {
+	rule := a.srv.Config().Routing[idx]
+	return a.editRule(idx, "Route System Prompt", "Prepended system prompt for matching requests (blank = none)", rule.SystemPrompt, func(r *config.RoutingRule, val string) (string, error) {
+		r.SystemPrompt = strings.TrimSpace(val)
+		return "Updated system prompt for rule " + r.Pattern, nil
+	})
+}
+
+func (a *App) toggleRuleCache(idx int) {
+	cfg := a.srv.Config()
+	r := &cfg.Routing[idx]
+	r.Cache = !r.Cache
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("Rule %s response cache = %v", r.Pattern, r.Cache), false)
+}
+
+func (a *App) confirmDeleteRule(idx int) {
+	pat := a.srv.Config().Routing[idx].Pattern
+	a.askConfirm("Confirm Rule Deletion", fmt.Sprintf("Delete routing rule %q?", pat), "delete", func() {
+		cfg := a.srv.Config()
+		if idx >= len(cfg.Routing) || cfg.Routing[idx].Pattern != pat {
+			return
+		}
+		cfg.Routing = append(cfg.Routing[:idx], cfg.Routing[idx+1:]...)
 		_ = a.srv.ReloadConfig(cfg)
 		a.setStatus("Deleted routing rule "+pat, false)
-	}
-
-	return a, nil
+	})
 }
 
 func (a *App) viewRouting(bodyHeight int) string {
@@ -228,7 +333,7 @@ func (a *App) viewRouting(bodyHeight int) string {
 
 	if len(cfg.Routing) == 0 {
 		lines = append(lines, "")
-		lines = append(lines, a.styles.Muted.Render("  No custom rules yet. Press 'a' to add a rule (e.g. 'deepseek/*' or '*') and press 's' to cycle failover/sticky/manual/round-robin/least-busy."))
+		lines = append(lines, a.styles.Muted.Render("  No custom rules yet. Add one for a pattern such as 'deepseek/*' or '*', then pick its strategy from the actions menu."))
 		return a.styles.Card.Width(fullW).Height(bodyHeight - 2).Render(strings.Join(lines, "\n"))
 	}
 

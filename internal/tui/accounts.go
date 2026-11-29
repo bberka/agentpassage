@@ -32,6 +32,10 @@ func (a *App) filteredAccounts() []config.AccountConfig {
 	return out
 }
 
+func isSubscription(acct config.AccountConfig) bool {
+	return acct.Kind == config.KindACP || acct.Kind == config.KindCLI
+}
+
 func (a *App) updateAccounts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	accts := a.filteredAccounts()
 	if a.acctCursor >= len(accts) && len(accts) > 0 {
@@ -56,139 +60,246 @@ func (a *App) updateAccounts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if len(accts) == 0 {
+		if msg.String() == "enter" {
+			a.openMenu("Accounts", a.accountMenu(""))
+		}
 		return a, nil
 	}
 	selected := accts[a.acctCursor]
 
 	switch msg.String() {
+	case "enter":
+		a.openMenu(selected.Backend+"/"+selected.Name, a.accountMenu(selected.ID))
 	case "s":
 		a.openAccountTools(selected)
-
 	case "L":
 		return a, a.openLimitsModal(&selected)
-
-	case "M", "enter": // open interactive Model Picker (auto-fetches live models for API-key accounts)
+	case "M": // interactive model picker (fetches live models for API-key accounts)
 		return a, a.openAccountModelsModal(selected)
-
 	case "d":
-		cfg := a.srv.Config()
-		if acct := cfg.FindAccount(selected.ID); acct != nil {
-			acct.Enabled = !acct.Enabled
-			if acct.Enabled {
-				acct.DisabledReason = ""
-				a.srv.Pool().ClearHealth(acct.ID)
-				a.setStatus("Enabled "+acct.Name, false)
-			} else {
-				a.srv.ACP().StopAccount(acct.ID)
-				a.setStatus("Disabled "+acct.Name, false)
-			}
-			_ = a.srv.ReloadConfig(cfg)
-		}
-
-	case "m": // cycle ExposeMode: pool -> prefix -> both
-		cfg := a.srv.Config()
-		if acct := cfg.FindAccount(selected.ID); acct != nil {
-			switch acct.ExposeMode {
-			case config.ExposePool, "":
-				acct.ExposeMode = config.ExposePrefix
-			case config.ExposePrefix:
-				acct.ExposeMode = config.ExposeBoth
-			default:
-				acct.ExposeMode = config.ExposePool
-			}
-			_ = a.srv.ReloadConfig(cfg)
-			a.setStatus(fmt.Sprintf("%s model exposure: %s (prefix=%q)", acct.Name, acct.ExposeMode, acct.EffectivePrefix()), false)
-		}
-
-	case "P": // edit custom model prefix (e.g. a-, b-)
-		return a, a.openEditModal("Model Prefix", "Prefix for "+selected.Backend+"/"+selected.Name+" (e.g. a- -> a-gemini-4-neon)", selected.EffectivePrefix(), func(val string) error {
-			cfg := a.srv.Config()
-			if acct := cfg.FindAccount(selected.ID); acct != nil {
-				acct.ModelPrefix = val
-				if val != "" && acct.ExposeMode == config.ExposePool {
-					acct.ExposeMode = config.ExposePrefix
-				}
-				_ = a.srv.ReloadConfig(cfg)
-				a.setStatus(fmt.Sprintf("Set %s prefix=%q (mode=%s)", acct.Name, acct.EffectivePrefix(), acct.ExposeMode), false)
-			}
-			return nil
-		})
-
+		a.toggleAccount(selected.ID)
+	case "m":
+		a.cycleAccountExpose(selected.ID)
+	case "P":
+		return a, a.editAccountPrefix(selected)
 	case "r":
-		return a, a.openEditModal("Rename Account", "New name for "+selected.Backend+"/"+selected.Name+" (moves profile & updates routing)", selected.Name, func(val string) error {
-			if err := a.renameAccount(selected.ID, val); err != nil {
-				return err
-			}
-			a.setStatus("Renamed account to "+selected.Backend+"/"+val, false)
-			return nil
-		})
-
+		return a, a.editAccountName(selected)
 	case "e":
 		return a, a.openAccountEditor(selected)
-
-	case "H": // toggle UseHostProfile (isolated profile vs host ~/.claude / ~/.codex / ~/.gemini)
-		if selected.Kind == config.KindACP || selected.Kind == config.KindCLI {
-			cfg := a.srv.Config()
-			if acct := cfg.FindAccount(selected.ID); acct != nil {
-				acct.UseHostProfile = !acct.UseHostProfile
-				if acct.Kind == config.KindACP {
-					a.srv.ACP().StopAccount(acct.ID)
-				}
-				_ = a.srv.ReloadConfig(cfg)
-				mode := "isolated profile"
-				if acct.UseHostProfile {
-					mode = "host CLI login"
-				}
-				a.setStatus(fmt.Sprintf("%s switched to %s", acct.Name, mode), false)
-			}
-		}
-
+	case "H":
+		a.toggleHostProfile(selected.ID)
 	case "p":
-		if selected.Kind == config.KindACP || selected.Kind == config.KindCLI {
-			cfg := a.srv.Config()
-			if acct := cfg.FindAccount(selected.ID); acct != nil {
-				switch acct.PermissionMode {
-				case config.PermDeny:
-					acct.PermissionMode = config.PermAsk
-				case config.PermAsk:
-					acct.PermissionMode = config.PermAutoApprove
-				default:
-					acct.PermissionMode = config.PermDeny
-				}
-				_ = a.srv.ReloadConfig(cfg)
-				a.setStatus(fmt.Sprintf("%s permission mode: %s", acct.Name, acct.PermissionMode), false)
-			}
-		}
-
+		a.cycleAccountPermission(selected.ID)
 	case "l":
-		if selected.Kind == config.KindACP || selected.Kind == config.KindCLI {
-			a.openLoginPrompt(selected)
-			return a, nil
-		}
-		return a, a.openEditModalCmd("Update API Key", "Paste new API key for "+selected.Backend+"/"+selected.Name, "", func(val string) (tea.Cmd, error) {
-			if val == "" {
-				return nil, fmt.Errorf("API key cannot be empty")
-			}
-			if err := a.srv.Secrets().Set(selected.ID, val); err != nil {
-				return nil, err
-			}
-			a.srv.Pool().ClearHealth(selected.ID)
-			_ = a.srv.ReloadConfig(a.srv.Config())
-			a.setStatus("Updated API key for "+selected.Name+" — fetching models...", false)
-			return a.testAccountCmd(selected), nil
-		})
-
+		return a, a.signInAccount(selected)
 	case "t":
-		a.setStatus("Testing "+selected.Backend+"/"+selected.Name+"...", false)
-		return a, a.testAccountCmd(selected)
-
+		return a, a.testAccount(selected)
 	case "x", "delete":
-		cp := selected
-		a.deleteTarget = &cp
-		a.modal = modalConfirmDelete
+		a.confirmDeleteAccount(selected)
 	}
 
 	return a, nil
+}
+
+// accountMenu lists the actions for one account, read fresh on every build so
+// the values follow the config. An unknown id leaves only the screen items.
+func (a *App) accountMenu(id string) menuBuilder {
+	return func() (row, screen []menuItem) {
+		screen = []menuItem{
+			{label: "Add account", run: func() tea.Cmd { a.openAddAccount(); return nil }},
+			{label: "Install tools", run: func() tea.Cmd { a.openWelcome(); return nil }},
+			{label: "Find host logins", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
+			{label: "Check health of all", run: a.healthCheckAll},
+			{label: "Connect apps", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+		}
+		found := a.srv.Config().FindAccount(id)
+		if found == nil {
+			return nil, screen
+		}
+		acct := *found
+		on, total := accountGroupedModelCounts(acct, !a.srv.Config().Catalog.ShowEffortVariants)
+		signIn := "Sign in"
+		if !isSubscription(acct) {
+			signIn = "Change API key"
+		}
+		toggle := "Disable"
+		if !acct.Enabled {
+			toggle = "Enable"
+		}
+		row = []menuItem{
+			{label: "Models", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
+			{label: "Edit", run: func() tea.Cmd { return a.openAccountEditor(acct) }},
+			{label: "Test", run: func() tea.Cmd { return a.testAccount(acct) }},
+			{label: signIn, run: func() tea.Cmd { return a.signInAccount(acct) }},
+			{label: "Tools and skills", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
+			{label: "Usage limits", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
+			{label: toggle, run: func() tea.Cmd { a.toggleAccount(id); return nil }},
+			{label: "More…", sub: func() []menuItem { return a.accountMoreItems(id) }},
+			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
+		}
+		return row, screen
+	}
+}
+
+func (a *App) accountMoreItems(id string) []menuItem {
+	found := a.srv.Config().FindAccount(id)
+	if found == nil {
+		return nil
+	}
+	acct := *found
+	expose := acct.ExposeMode
+	if expose == "" {
+		expose = config.ExposePool
+	}
+	items := []menuItem{
+		{label: "Model names", value: expose, stay: true, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
+		{label: "Prefix", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
+	}
+	if isSubscription(acct) {
+		profile := "isolated"
+		if acct.UseHostProfile {
+			profile = "host login"
+		}
+		items = append(items,
+			menuItem{label: "Permissions", value: acct.PermissionMode, stay: true, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
+			menuItem{label: "Host profile", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
+		)
+	}
+	return append(items, menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }})
+}
+
+func (a *App) toggleAccount(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil {
+		return
+	}
+	acct.Enabled = !acct.Enabled
+	if acct.Enabled {
+		acct.DisabledReason = ""
+		a.srv.Pool().ClearHealth(acct.ID)
+		a.setStatus("Enabled "+acct.Name, false)
+	} else {
+		a.srv.ACP().StopAccount(acct.ID)
+		a.setStatus("Disabled "+acct.Name, false)
+	}
+	_ = a.srv.ReloadConfig(cfg)
+}
+
+// cycleAccountExpose steps the model naming: pool -> prefix -> both.
+func (a *App) cycleAccountExpose(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil {
+		return
+	}
+	switch acct.ExposeMode {
+	case config.ExposePool, "":
+		acct.ExposeMode = config.ExposePrefix
+	case config.ExposePrefix:
+		acct.ExposeMode = config.ExposeBoth
+	default:
+		acct.ExposeMode = config.ExposePool
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("%s model exposure: %s (prefix=%q)", acct.Name, acct.ExposeMode, acct.EffectivePrefix()), false)
+}
+
+func (a *App) editAccountPrefix(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Model Prefix", "Prefix for "+selected.Backend+"/"+selected.Name+" (e.g. a- -> a-gemini-4-neon)", selected.EffectivePrefix(), func(val string) error {
+		cfg := a.srv.Config()
+		if acct := cfg.FindAccount(selected.ID); acct != nil {
+			acct.ModelPrefix = val
+			if val != "" && acct.ExposeMode == config.ExposePool {
+				acct.ExposeMode = config.ExposePrefix
+			}
+			_ = a.srv.ReloadConfig(cfg)
+			a.setStatus(fmt.Sprintf("Set %s prefix=%q (mode=%s)", acct.Name, acct.EffectivePrefix(), acct.ExposeMode), false)
+		}
+		return nil
+	})
+}
+
+func (a *App) editAccountName(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Rename Account", "New name for "+selected.Backend+"/"+selected.Name+" (moves profile & updates routing)", selected.Name, func(val string) error {
+		if err := a.renameAccount(selected.ID, val); err != nil {
+			return err
+		}
+		a.setStatus("Renamed account to "+selected.Backend+"/"+val, false)
+		return nil
+	})
+}
+
+// toggleHostProfile switches a subscription account between its isolated
+// profile and the host's own login (~/.claude, ~/.codex, ~/.gemini).
+func (a *App) toggleHostProfile(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil || !isSubscription(*acct) {
+		return
+	}
+	acct.UseHostProfile = !acct.UseHostProfile
+	if acct.Kind == config.KindACP {
+		a.srv.ACP().StopAccount(acct.ID)
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	mode := "isolated profile"
+	if acct.UseHostProfile {
+		mode = "host CLI login"
+	}
+	a.setStatus(fmt.Sprintf("%s switched to %s", acct.Name, mode), false)
+}
+
+func (a *App) cycleAccountPermission(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil || !isSubscription(*acct) {
+		return
+	}
+	switch acct.PermissionMode {
+	case config.PermDeny:
+		acct.PermissionMode = config.PermAsk
+	case config.PermAsk:
+		acct.PermissionMode = config.PermAutoApprove
+	default:
+		acct.PermissionMode = config.PermDeny
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	a.setStatus(fmt.Sprintf("%s permission mode: %s", acct.Name, acct.PermissionMode), false)
+}
+
+// signInAccount starts the login flow for a subscription account, or asks for
+// a new key for an API-key account.
+func (a *App) signInAccount(selected config.AccountConfig) tea.Cmd {
+	if isSubscription(selected) {
+		a.openLoginPrompt(selected)
+		return nil
+	}
+	return a.openEditModalCmd("Update API Key", "Paste new API key for "+selected.Backend+"/"+selected.Name, "", func(val string) (tea.Cmd, error) {
+		if val == "" {
+			return nil, fmt.Errorf("API key cannot be empty")
+		}
+		if err := a.srv.Secrets().Set(selected.ID, val); err != nil {
+			return nil, err
+		}
+		a.srv.Pool().ClearHealth(selected.ID)
+		_ = a.srv.ReloadConfig(a.srv.Config())
+		a.setStatus("Updated API key for "+selected.Name+" — fetching models...", false)
+		return a.testAccountCmd(selected), nil
+	})
+}
+
+func (a *App) testAccount(selected config.AccountConfig) tea.Cmd {
+	a.setStatus("Testing "+selected.Backend+"/"+selected.Name+"...", false)
+	return a.testAccountCmd(selected)
+}
+
+func (a *App) confirmDeleteAccount(target config.AccountConfig) {
+	text := fmt.Sprintf("Delete account %q?", target.Backend+"/"+target.Name)
+	if target.Kind == config.KindACP {
+		text += "\nIts isolated profile directory will also be permanently deleted."
+	}
+	a.askConfirm("Confirm Account Deletion", text, "delete permanently", func() { a.performDeleteAccount(target) })
 }
 
 func (a *App) performDeleteAccount(target config.AccountConfig) {
@@ -230,7 +341,7 @@ func (a *App) viewAccounts(bodyHeight int) string {
 
 	if len(accts) == 0 {
 		lines = append(lines, "")
-		lines = append(lines, a.styles.Muted.Render("  No matching accounts. Press 'a' to add one or 'i' to browse & install 45+ ACP tools."))
+		lines = append(lines, a.styles.Muted.Render("  No matching accounts. Add one or install tools from the actions menu."))
 		return a.styles.Card.Width(fullW).Height(bodyHeight - 2).Render(strings.Join(lines, "\n"))
 	}
 
@@ -311,7 +422,7 @@ func (a *App) viewAccounts(bodyHeight int) string {
 		} else {
 			lines = append(lines, a.styles.Muted.Render("Base URL: "+truncate(sel.BaseURL, innerW-11)))
 		}
-		healthSummary := "not probed yet (press 't' to test or 'T' to health-check all)"
+		healthSummary := "not probed yet"
 		if !hr.CheckedAt.IsZero() {
 			ago := time.Since(hr.CheckedAt).Round(time.Second)
 			healthSummary = fmt.Sprintf("%s · %s · %d models · checked %s ago", hr.Status, usage.FormatLatency(hr.LatencyMs), hr.ModelsFound, ago)

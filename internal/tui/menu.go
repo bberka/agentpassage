@@ -1,0 +1,258 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// menuItem is one line of an action menu.
+type menuItem struct {
+	label string
+	value string            // current setting, shown after the label
+	run   func() tea.Cmd    // nil when sub is set
+	sub   func() []menuItem // opens a second list instead of running
+	stay  bool              // the value cycles, so the menu stays open to show it
+}
+
+// menuBuilder lists the actions for the selected row, then the ones for the
+// whole screen. It runs again after an item that stays open, so it must read
+// current state rather than capture a copy.
+type menuBuilder func() (row, screen []menuItem)
+
+type menuState struct {
+	title  string
+	build  menuBuilder
+	items  []menuItem
+	split  int // items[split:] act on the whole screen
+	cursor int
+	parent *menuState
+}
+
+func (m *menuState) reload() {
+	row, screen := m.build()
+	m.items = append(append([]menuItem{}, row...), screen...)
+	m.split = len(row)
+	m.cursor = clamp(m.cursor, 0, max(len(m.items)-1, 0))
+}
+
+func (a *App) openMenu(title string, build menuBuilder) {
+	m := &menuState{title: title, build: build}
+	m.reload()
+	if len(m.items) == 0 {
+		return
+	}
+	a.menu = m
+	a.modal = modalMenu
+}
+
+func (a *App) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m := a.menu
+	if m == nil {
+		a.modal = modalNone
+		return a, nil
+	}
+	switch msg.String() {
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+	case "down", "j":
+		if m.cursor < len(m.items)-1 {
+			m.cursor++
+		}
+	case "esc", "q":
+		a.menu = m.parent
+		if a.menu == nil {
+			a.modal = modalNone
+			break
+		}
+		a.menu.reload()
+	case "enter":
+		it := m.items[m.cursor]
+		if it.sub != nil {
+			sub := &menuState{
+				title:  m.title + " · " + strings.TrimSuffix(it.label, "…"),
+				build:  func() ([]menuItem, []menuItem) { return it.sub(), nil },
+				parent: m,
+			}
+			sub.reload()
+			a.menu = sub
+			break
+		}
+		a.menu = nil
+		a.modal = modalNone
+		cmd := it.run()
+		// An item that opened its own window (an edit box, a warning) keeps it.
+		if it.stay && a.modal == modalNone {
+			m.reload()
+			a.menu = m
+			a.modal = modalMenu
+		}
+		return a, cmd
+	}
+	return a, nil
+}
+
+func (a *App) viewMenu() string {
+	m := a.menu
+	if m == nil {
+		return ""
+	}
+	cardW := clamp(a.width-16, 36, 52)
+	innerW := cardW - 4
+	labelW := 0
+	for _, it := range m.items {
+		labelW = max(labelW, len([]rune(it.label)))
+	}
+
+	var rows []string
+	cursorRow := 0
+	for i, it := range m.items {
+		if i == m.split && i > 0 {
+			rows = append(rows, "")
+		}
+		if i == m.cursor {
+			cursorRow = len(rows)
+			line := fmt.Sprintf("> %-*s  %s", labelW, it.label, it.value)
+			rows = append(rows, a.styles.Selected.Width(innerW).Render(truncate(strings.TrimRight(line, " "), innerW)))
+			continue
+		}
+		line := fmt.Sprintf("  %-*s", labelW, it.label)
+		if it.value != "" {
+			line += "  " + a.styles.Muted.Render(truncate(it.value, max(innerW-labelW-4, 4)))
+		}
+		rows = append(rows, line)
+	}
+
+	// Short terminals show a window of the list around the cursor.
+	title := a.styles.Title.Render(truncate(m.title, innerW-8))
+	if visible := max(a.height-10, 5); len(rows) > visible {
+		start := clamp(cursorRow-visible/2, 0, len(rows)-visible)
+		rows = rows[start : start+visible]
+		title += " " + a.styles.Muted.Render(fmt.Sprintf("%d/%d", m.cursor+1, len(m.items)))
+	}
+
+	lines := append([]string{title, a.styles.Divider.Render(strings.Repeat("─", innerW))}, rows...)
+	return a.styles.Modal.Width(cardW).Render(strings.Join(lines, "\n"))
+}
+
+// askConfirm shows a yes/no window and runs fn on yes.
+func (a *App) askConfirm(title, text, yes string, fn func()) {
+	a.confirmTitle = title
+	a.confirmText = text
+	a.confirmYes = yes
+	a.confirmRun = fn
+	a.modal = modalConfirm
+}
+
+func (a *App) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y", "Y", "enter":
+		fn := a.confirmRun
+		a.confirmRun = nil
+		a.modal = modalNone
+		if fn != nil {
+			fn()
+		}
+	case "n", "N", "q", "esc":
+		a.confirmRun = nil
+		a.modal = modalNone
+	}
+	return a, nil
+}
+
+func (a *App) viewConfirm() string {
+	cardW := clamp(a.width-16, 48, 68)
+	return a.styles.ModalDanger.Width(cardW).Render(strings.Join([]string{
+		a.styles.StateErr.Render(a.confirmTitle),
+		"",
+		a.confirmText,
+		"",
+		a.styles.KeyHint("y", a.confirmYes) + "   " + a.styles.KeyHint("n", "cancel"),
+	}, "\n"))
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// keyHelp is one hidden shortcut listed by the help window.
+type keyHelp struct{ key, does string }
+
+var commonKeys = []keyHelp{
+	{"1-7", "screens"}, {"tab", "next screen"}, {"enter", "actions"},
+	{"j/k", "move"}, {"?", "help"}, {"q", "back"},
+}
+
+// screenKeys lists every shortcut a screen answers to. The footer shows only a
+// few of them; the rest are reachable from the action menu.
+var screenKeys = map[Screen][]keyHelp{
+	ScreenDashboard: {
+		{"a", "add account"}, {"i", "install tools"}, {"C", "connect apps"}, {"S", "service"},
+		{"T", "health check"}, {"c", "copy URL"}, {"k", "copy key"}, {"v", "show key"},
+	},
+	ScreenAccounts: {
+		{"a", "add"}, {"i", "install tools"}, {"c", "host logins"}, {"C", "connect apps"},
+		{"T", "health check"}, {"M", "models"}, {"e", "edit"}, {"t", "test"}, {"l", "sign in"},
+		{"s", "tools"}, {"L", "limits"}, {"d", "on/off"}, {"m", "model names"}, {"P", "prefix"},
+		{"p", "permissions"}, {"H", "host profile"}, {"r", "rename"}, {"x", "delete"}, {"/", "filter"},
+	},
+	ScreenModels: {
+		{"space", "on/off"}, {"r", "rename"}, {"a", "alias"}, {"E", "enable all"},
+		{"X", "disable all"}, {"H", "show off"}, {"v", "names"}, {"t", "thinking"},
+		{"f", "fetch"}, {"/", "filter"},
+	},
+	ScreenRouting: {
+		{"a", "add"}, {"s", "strategy"}, {"e", "accounts"}, {"p", "project"}, {"b", "fallbacks"},
+		{"t", "quota %"}, {"o", "thinking"}, {"P", "prompt"}, {"c", "cache"}, {"x", "delete"},
+		{"/", "filter"},
+	},
+	ScreenLogs: {
+		{"enter", "inspect"}, {"l", "level"}, {"/", "filter"},
+	},
+	ScreenUsage: {
+		{"v", "accounts/total"}, {"p", "period"}, {"t", "24h/14d"}, {"r", "refresh"},
+		{"u", "copy URL"}, {"o", "web page"},
+	},
+	ScreenSettings: {
+		{"enter", "edit"}, {"v", "show key"}, {"c", "copy key"}, {"g", "new key"},
+		{"S", "remove service"},
+	},
+}
+
+func (a *App) viewHelp() string {
+	cardW := clamp(a.width-12, 56, 80)
+	innerW := cardW - 4
+	wrap := func(keys []keyHelp) []string {
+		var out []string
+		cur := ""
+		for _, k := range keys {
+			hint := a.styles.KeyHint(k.key, k.does)
+			if cur != "" && lipgloss.Width(cur)+2+lipgloss.Width(hint) > innerW-2 {
+				out = append(out, "  "+cur)
+				cur = ""
+			}
+			if cur != "" {
+				cur += "  "
+			}
+			cur += hint
+		}
+		return append(out, "  "+cur)
+	}
+	name := strings.SplitN(screenNames[a.screen], " ", 2)[1]
+	lines := []string{
+		a.styles.Title.Render("Keys"),
+		a.styles.Divider.Render(strings.Repeat("─", innerW)),
+		a.styles.Subtitle.Render("Everywhere"),
+	}
+	lines = append(lines, wrap(commonKeys)...)
+	lines = append(lines, "", a.styles.Subtitle.Render(name))
+	lines = append(lines, wrap(screenKeys[a.screen])...)
+	return a.styles.Modal.Width(cardW).Render(strings.Join(lines, "\n"))
+}
