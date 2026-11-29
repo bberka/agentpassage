@@ -15,5 +15,7 @@ func helperPath() (string, error) {
 	return "", errors.New("the sandbox works on Linux only")
 }
 
+func bwrapScoped() bool { return false }
+
 // MaybeRunHelper does nothing outside Linux.
 func MaybeRunHelper() {}

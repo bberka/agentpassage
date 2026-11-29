@@ -61,10 +61,26 @@ func Command(mode string, pol Policy, argv []string) (wrapped []string, env []st
 		return nil, nil, fmt.Errorf("sandbox %q was asked for but cannot be used here: %w; the agent was not started", mode, err)
 	}
 	if mode == ModeBwrap {
-		return bwrapCommand(pol, argv), nil, nil
+		wrapped := bwrapCommand(pol, argv)
+		if bwrapScoped() {
+			// bwrap keeps the host's network, and with it the host's abstract
+			// unix sockets (X11, the session bus). The helper closes those and
+			// then becomes bwrap.
+			self, err := helperPath()
+			if err != nil {
+				return nil, nil, fmt.Errorf("sandbox: find the apx binary: %w", err)
+			}
+			wrapped = append([]string{self, HelperArg, scopeRule, "--"}, wrapped...)
+		}
+		return wrapped, nil, nil
 	}
 	return landlockCommand(pol, argv)
 }
+
+// scopeRule makes the helper cut the command off from abstract unix sockets
+// and signals outside it, with no file rules, and run it. bwrap makes its own
+// file view and could not do that under Landlock file rules.
+const scopeRule = "scope"
 
 // AgentCommand is Command with the policy every agent gets: its profile and
 // the account's folders writable, and its own runtime and the account's

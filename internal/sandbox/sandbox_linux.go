@@ -33,13 +33,20 @@ const (
 	// Before ABI 3 (Linux 6.2) Landlock cannot stop truncate(2), so a
 	// sandboxed process could empty files it may not open for writing.
 	minLandlockABI = 3
+
+	// From ABI 6 (Linux 6.12) Landlock can keep a process away from the
+	// signals and abstract unix sockets of processes outside it.
+	scopeLandlockABI = 6
+	landlockScopes   = unix.LANDLOCK_SCOPE_SIGNAL | unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
 )
 
 // landlockDevices are the device files programs expect to read and write.
 // /dev/tty is left out: the agent runs in its own session without a terminal.
+// /dev/pts and /dev/ptmx are left out too: every terminal the user has open
+// is a file in /dev/pts, and Landlock cannot tell the agent's own from the
+// others, so granting it would let the agent read what is typed elsewhere.
 var landlockDevices = []string{
 	"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
-	"/dev/ptmx", "/dev/pts",
 }
 
 func landlockABI() (int, error) {
@@ -83,6 +90,20 @@ func available(mode string) error {
 	return fmt.Errorf("unknown sandbox %q", mode)
 }
 
+// bwrapScoped reports whether bwrap can be started through the helper with
+// the Landlock scopes on: the kernel has them, and bwrap still starts once it
+// can no longer gain privileges, which a setuid bwrap needs to.
+func bwrapScoped() bool {
+	if abi, err := landlockABI(); err != nil || abi < scopeLandlockABI {
+		return false
+	}
+	self, err := helperPath()
+	if err != nil {
+		return false
+	}
+	return exec.Command(self, HelperArg, scopeRule, "--", "bwrap", "--unshare-pid", "--ro-bind", "/", "/", "--", "true").Run() == nil
+}
+
 // helperPath is the running binary, which still works after the file on disk
 // was replaced by an update.
 func helperPath() (string, error) {
@@ -100,13 +121,15 @@ func MaybeRunHelper() {
 	os.Exit(126)
 }
 
-// runHelper applies the rules in args ("parent=pid", "ro=path", "rw=path", then "--" and the
-// command) and replaces the process with the command. It only returns on
-// failure, and never runs the command unrestricted.
+// runHelper applies the rules in args ("parent=pid", "ro=path", "rw=path" or
+// "scope" alone, then "--" and the command) and replaces the process with the
+// command. It only returns on failure, and never runs the command
+// unrestricted.
 func runHelper(args []string) error {
 	var pol Policy
 	var argv []string
 	parent := 0
+	scopeOnly := false
 	for i, a := range args {
 		if a == "--" {
 			argv = args[i+1:]
@@ -114,6 +137,8 @@ func runHelper(args []string) error {
 		}
 		kind, path, ok := strings.Cut(a, "=")
 		switch {
+		case a == scopeRule:
+			scopeOnly = true
 		case ok && kind == "ro":
 			pol.ReadOnly = append(pol.ReadOnly, path)
 		case ok && kind == "rw":
@@ -131,6 +156,9 @@ func runHelper(args []string) error {
 	if len(argv) == 0 {
 		return errors.New("no command given")
 	}
+	if scopeOnly && (len(pol.ReadOnly) > 0 || len(pol.ReadWrite) > 0) {
+		return errors.New("scope cannot be combined with file rules")
+	}
 	// Found before the rules apply: the search may pass through folders the
 	// sandbox hides.
 	bin, err := exec.LookPath(argv[0])
@@ -139,6 +167,14 @@ func runHelper(args []string) error {
 	}
 	// Landlock applies to the calling thread and what it executes.
 	runtime.LockOSThread()
+	if scopeOnly {
+		// The command is bwrap, which starts its own session and ties itself
+		// to apx.
+		if err := restrictScope(); err != nil {
+			return err
+		}
+		return fmt.Errorf("run %s: %w", argv[0], unix.Exec(bin, argv, os.Environ()))
+	}
 	if err := leaveTerminal(parent); err != nil {
 		return err
 	}
@@ -180,16 +216,14 @@ func restrictSelf(pol Policy) error {
 	if abi >= 5 {
 		handled |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
 	}
-	if abi >= 6 {
-		// No signals to, and no abstract unix sockets of, processes outside.
-		attr.Scoped = unix.LANDLOCK_SCOPE_SIGNAL | unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+	if abi >= scopeLandlockABI {
+		attr.Scoped = landlockScopes
 	}
 	attr.Access_fs = handled
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
-	if errno != 0 {
-		return fmt.Errorf("create Landlock rules: %v", errno)
+	ruleset, err := createRuleset(attr)
+	if err != nil {
+		return err
 	}
-	ruleset := int(fd)
 	defer unix.Close(ruleset)
 
 	read := append(append([]string{"/proc"}, systemReadOnly...), pol.ReadOnly...)
@@ -203,6 +237,36 @@ func restrictSelf(pol Policy) error {
 			return err
 		}
 	}
+	return applyRuleset(ruleset)
+}
+
+// restrictScope applies the Landlock scopes and no file rules. Landlock file
+// rules forbid mounting, which bwrap has to do; the scopes alone do not.
+func restrictScope() error {
+	abi, err := landlockABI()
+	if err != nil {
+		return fmt.Errorf("the kernel refused Landlock: %v", err)
+	}
+	if abi < scopeLandlockABI {
+		return fmt.Errorf("this kernel's Landlock (version %d) cannot scope sockets and signals", abi)
+	}
+	ruleset, err := createRuleset(unix.LandlockRulesetAttr{Scoped: landlockScopes})
+	if err != nil {
+		return err
+	}
+	defer unix.Close(ruleset)
+	return applyRuleset(ruleset)
+}
+
+func createRuleset(attr unix.LandlockRulesetAttr) (int, error) {
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
+	if errno != 0 {
+		return -1, fmt.Errorf("create Landlock rules: %v", errno)
+	}
+	return int(fd), nil
+}
+
+func applyRuleset(ruleset int) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("no_new_privs: %v", err)
 	}

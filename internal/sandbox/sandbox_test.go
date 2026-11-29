@@ -13,6 +13,7 @@ import (
 func TestMain(m *testing.M) {
 	MaybeRunHelper() // the Landlock tests re-run this binary as the helper
 	maybeRunAsParent()
+	maybeRunProbe()
 	os.Exit(m.Run())
 }
 

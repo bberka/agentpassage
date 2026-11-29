@@ -3,11 +3,14 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -40,6 +43,212 @@ func maybeRunAsParent() {
 	}
 	fmt.Println(cmd.Process.Pid)
 	select {}
+}
+
+// probeArg makes the test binary try one thing from inside a sandbox and
+// print how the kernel answered, for what a shell cannot do.
+const probeArg = "__sandbox-probe"
+
+func maybeRunProbe() {
+	if len(os.Args) != 4 || os.Args[1] != probeArg {
+		return
+	}
+	switch kind, arg := os.Args[2], os.Args[3]; kind {
+	case "abstract":
+		conn, err := net.Dial("unix", "@"+arg)
+		if err == nil {
+			conn.Close()
+		}
+		fmt.Println("connect:", errnoName(err))
+	case "ptrace":
+		pid, _ := strconv.Atoi(arg)
+		runtime.LockOSThread() // the tracer is a thread
+		err := unix.PtraceSeize(pid)
+		fmt.Println("seize:", errnoName(err))
+		if err == nil {
+			break // exiting lets the process go; attaching as well would stop it
+		}
+		err = unix.PtraceAttach(pid)
+		fmt.Println("attach:", errnoName(err))
+		if err == nil {
+			var status unix.WaitStatus
+			_, _ = unix.Wait4(pid, &status, unix.WALL, nil)
+			_ = unix.PtraceDetach(pid)
+		}
+	}
+	os.Exit(0)
+}
+
+func errnoName(err error) string {
+	var errno unix.Errno
+	switch {
+	case err == nil:
+		return "OK"
+	case !errors.As(err, &errno):
+		return err.Error()
+	case unix.ErrnoName(errno) != "":
+		return unix.ErrnoName(errno)
+	}
+	return errno.Error()
+}
+
+// runProbe runs the probe under mode, or outside any sandbox when mode is "".
+func runProbe(t *testing.T, mode, kind, arg string) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, env := []string{self, probeArg, kind, arg}, []string(nil)
+	if mode != "" {
+		pol := Policy{ReadOnly: []string{self}, ReadWrite: []string{t.TempDir()}}
+		if argv, env, err = Command(mode, pol, argv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	// A binary built with the race detector otherwise waits a second on exit.
+	cmd.Env = append(append(os.Environ(), env...), "GORACE=atexit_sleep_ms=0")
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("probe %s in %q failed: %v\n%s", kind, mode, err, raw)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// requireScopes passes when mode keeps a process from abstract sockets and
+// signals outside it on this machine, and skips the test with the reason
+// when the machine cannot.
+func requireScopes(t *testing.T, mode string) {
+	t.Helper()
+	abi, err := landlockABI()
+	if err != nil || abi < scopeLandlockABI {
+		t.Skipf("abstract sockets cannot be closed off here: Landlock version %d (err %v), needs %d (Linux 6.12)", abi, err, scopeLandlockABI)
+	}
+	if mode != ModeBwrap || bwrapScoped() {
+		return
+	}
+	if bin, err := exec.LookPath("bwrap"); err == nil {
+		if st, err := os.Stat(bin); err == nil && st.Mode()&os.ModeSetuid != 0 {
+			t.Skip("bwrap is setuid here and cannot start once it may not gain privileges")
+		}
+	}
+	t.Fatalf("the kernel has Landlock version %d but bwrap does not start through the scope helper", abi)
+}
+
+// bwrap keeps the host's network, and abstract unix sockets belong to the
+// network: without the Landlock scope the agent reaches the X server and the
+// session bus, which listen on such sockets.
+func TestSandboxedProcessCannotReachAbstractSocketsOutside(t *testing.T) {
+	name := fmt.Sprintf("apx-sandbox-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	ln, err := net.Listen("unix", "@"+name)
+	if err != nil {
+		t.Skipf("cannot listen on an abstract socket here: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	if got := runProbe(t, "", "abstract", name); got != "connect: OK" {
+		t.Fatalf("without a sandbox the listener answered %q; the check below would prove nothing", got)
+	}
+	for _, mode := range []string{ModeLandlock, ModeBwrap} {
+		t.Run(mode, func(t *testing.T) {
+			if err := Available(mode); err != nil {
+				t.Skipf("%s cannot run here: %v", mode, err)
+			}
+			requireScopes(t, mode)
+			if got := runProbe(t, mode, "abstract", name); got != "connect: EPERM" {
+				t.Errorf("connecting to an abstract socket outside the sandbox: %q, want EPERM", got)
+			}
+		})
+	}
+}
+
+// The agent must not be able to trace apx or anything else outside. The test
+// process first tells Yama that anyone may trace it, so what refuses below
+// is the sandbox and not the system's ptrace_scope setting: Landlock refuses
+// a target outside the agent's domain, and under bwrap the target has no pid
+// inside.
+func TestSandboxedProcessCannotTraceItsParent(t *testing.T) {
+	// Fails without Yama, where nothing needs lifting.
+	_ = unix.Prctl(unix.PR_SET_PTRACER, ^uintptr(0) /* PR_SET_PTRACER_ANY */, 0, 0, 0)
+	t.Cleanup(func() { _ = unix.Prctl(unix.PR_SET_PTRACER, 0, 0, 0, 0) })
+	pid := strconv.Itoa(os.Getpid())
+	if got := runProbe(t, "", "ptrace", pid); got != "seize: OK" {
+		t.Skipf("tracing is refused here even without a sandbox (%q), so this cannot show what the sandbox adds", got)
+	}
+	want := map[string]string{
+		ModeLandlock: "seize: EPERM\nattach: EPERM",
+		ModeBwrap:    "seize: ESRCH\nattach: ESRCH", // no such process inside
+	}
+	for _, mode := range []string{ModeLandlock, ModeBwrap} {
+		t.Run(mode, func(t *testing.T) {
+			if err := Available(mode); err != nil {
+				t.Skipf("%s cannot run here: %v", mode, err)
+			}
+			if got := runProbe(t, mode, "ptrace", pid); got != want[mode] {
+				t.Errorf("tracing the parent from inside:\n%s\nwant:\n%s", got, want[mode])
+			}
+		})
+	}
+}
+
+// openPty makes a terminal the way a terminal window does and returns the
+// path of its slave side, which is what a shell in that window reads from.
+func openPty(t *testing.T) string {
+	t.Helper()
+	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Skipf("cannot make a terminal here: %v", err)
+	}
+	t.Cleanup(func() { unix.Close(master) })
+	if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil {
+		t.Skipf("cannot unlock the terminal: %v", err)
+	}
+	n, err := unix.IoctlGetInt(master, unix.TIOCGPTN)
+	if err != nil {
+		t.Skipf("cannot name the terminal: %v", err)
+	}
+	return "/dev/pts/" + strconv.Itoa(n)
+}
+
+// Every terminal the user has open is a file in /dev/pts. An agent that can
+// open one reads what is typed there, passwords included. bwrap gives the
+// agent a /dev/pts of its own, so only there can it make terminals.
+func TestSandboxedProcessCannotOpenAnotherTerminal(t *testing.T) {
+	other := openPty(t)
+	script := `(: <> "$1") 2>/dev/null && echo OPENED_OTHER; (: <> /dev/ptmx) 2>/dev/null && echo MADE_OWN; true`
+	if out, _ := exec.Command("sh", "-c", script, "sh", other).CombinedOutput(); !strings.Contains(string(out), "OPENED_OTHER") {
+		t.Skipf("the terminal cannot be opened here even without a sandbox (%q)", out)
+	}
+	want := map[string]string{ModeLandlock: "", ModeBwrap: "MADE_OWN"}
+	for _, mode := range []string{ModeLandlock, ModeBwrap} {
+		t.Run(mode, func(t *testing.T) {
+			if err := Available(mode); err != nil {
+				t.Skipf("%s cannot run here: %v", mode, err)
+			}
+			argv, env, err := Command(mode, Policy{ReadWrite: []string{t.TempDir()}}, []string{"sh", "-c", script, "sh", other})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = append(os.Environ(), env...)
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("sandboxed command failed: %v\n%s", err, raw)
+			}
+			if got := strings.TrimSpace(string(raw)); got != want[mode] {
+				t.Errorf("opening %s and /dev/ptmx from inside: %q, want %q", other, got, want[mode])
+			}
+		})
+	}
 }
 
 // The agent runs in a session of its own, so it has no controlling terminal
