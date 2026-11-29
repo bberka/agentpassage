@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -194,6 +195,9 @@ func cmdAccounts(args []string) error {
 		fmt.Printf("Updated account %s/%s.\n", acct.Backend, acct.Name)
 		return nil
 
+	case "start-command":
+		return cmdAccountStartCommand(args)
+
 	case "remove", "rm", "delete":
 		target := ""
 		yes := false
@@ -252,8 +256,112 @@ func cmdAccounts(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx accounts [list|add|enable|disable|edit|remove]")
+		return fmt.Errorf("usage: apx accounts [list|add|enable|disable|edit|start-command|remove]")
 	}
+}
+
+const startCommandUsage = "usage: apx accounts start-command <id|name> [--timeout seconds] -- <command> [args...]\n       apx accounts start-command <id|name> --clear"
+
+// startCommandChange is what `apx accounts start-command` was asked to do. The
+// zero value changes nothing, and the command then shows the current setting.
+type startCommandChange struct {
+	command    []string
+	timeout    int // seconds, 0 = keep
+	clear      bool
+	hasChanges bool
+}
+
+func parseStartCommandArgs(args []string) (target string, ch startCommandChange, err error) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", ch, errors.New(startCommandUsage)
+	}
+	target, args = args[0], args[1:]
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--clear":
+			ch.clear = true
+		case "--timeout":
+			i++
+			if i < len(args) {
+				ch.timeout, _ = strconv.Atoi(args[i])
+			}
+			if ch.timeout < 1 {
+				return "", ch, fmt.Errorf("--timeout needs a number of seconds")
+			}
+		case "--":
+			ch.command = args[i+1:]
+			if len(ch.command) == 0 {
+				return "", ch, errors.New(startCommandUsage)
+			}
+			i = len(args)
+		default:
+			return "", ch, errors.New(startCommandUsage)
+		}
+	}
+	if ch.clear && (len(ch.command) > 0 || ch.timeout > 0) {
+		return "", ch, errors.New(startCommandUsage)
+	}
+	ch.hasChanges = ch.clear || len(ch.command) > 0 || ch.timeout > 0
+	return target, ch, nil
+}
+
+// apply changes the account, or says why apx would refuse to run the command.
+func (ch startCommandChange) apply(acct *config.AccountConfig) error {
+	if ch.clear {
+		acct.StartCommand, acct.StartTimeoutSeconds = nil, 0
+		return nil
+	}
+	if len(ch.command) > 0 {
+		acct.StartCommand = ch.command
+	}
+	if len(acct.StartCommand) == 0 {
+		return fmt.Errorf("%s/%s has no start command to set a timeout for", acct.Backend, acct.Name)
+	}
+	if ch.timeout > 0 {
+		acct.StartTimeoutSeconds = ch.timeout
+	}
+	return acct.CheckStartCommand()
+}
+
+// cmdAccountStartCommand sets, clears or shows the command apx runs when a
+// request finds the account's local server stopped.
+func cmdAccountStartCommand(args []string) error {
+	target, change, err := parseStartCommandArgs(args)
+	if err != nil {
+		return err
+	}
+	dataDir, cfg, _, _, logs, err := loadRuntime(0, "", false)
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+	if change.hasChanges {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			acct := cfg.FindAccount(target)
+			if acct == nil {
+				return fmt.Errorf("account %q not found", target)
+			}
+			return change.apply(acct)
+		})
+		if err != nil {
+			return err
+		}
+		gateway.NotifyRunningDaemon(cfg)
+	}
+	acct := cfg.FindAccount(target)
+	if acct == nil {
+		return fmt.Errorf("account %q not found", target)
+	}
+	label := acct.Backend + "/" + acct.Name
+	if len(acct.StartCommand) == 0 {
+		fmt.Printf("%s has no start command.\n", label)
+		return nil
+	}
+	fmt.Printf("%s starts on request with: %s (waits up to %ds)\n", label, strings.Join(acct.StartCommand, " "), int(acct.StartTimeout().Seconds()))
+	if change.hasChanges {
+		fmt.Println("Any API key that can call this account's models can make apx run this command on this machine.")
+	}
+	return nil
 }
 
 func cmdRouting(args []string) error {

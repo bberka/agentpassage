@@ -150,7 +150,7 @@ Usage:
   apx service <cmd>               Manage OS background service (install|uninstall|start|stop|restart|status|logs)
   apx acp                         Run apx as an ACP stdio bridge (for T3 Code, Zed, JetBrains...)
   apx mcp                         Run apx as an MCP stdio server with the generate_image tool
-  apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|remove)
+  apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|start-command|remove)
   apx models <cmd>                Manage models (list|fetch|enable|disable)
   apx routing <cmd>               Manage routing, project rules & model fallbacks (list|add|edit|remove|explain)
   apx privacy <cmd>               Configure & test reversible privacy filter (status|enable|disable|config|test)
@@ -403,6 +403,7 @@ func cmdACPBridge() error {
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
 	defer srv.ACP().Close()
+	defer srv.StopStartCommands()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -421,6 +422,7 @@ func cmdMCP() error {
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
 	defer srv.ACP().Close()
+	defer srv.StopStartCommands()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1097,6 +1099,9 @@ func cmdHealth(args []string) error {
 		errMsg := r.Error
 		if errMsg == "" && r.Status == health.StatusUnknown {
 			errMsg = "(disabled / not checked)"
+		}
+		if r.Status == health.StatusStopped {
+			errMsg = health.StoppedNote
 		}
 		fmt.Printf("  %-22s %-8s %-10s %-8s %-7d %s\n", r.AccountName, r.Kind, r.Status, lat, r.ModelsFound, errMsg)
 	}
