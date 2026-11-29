@@ -71,7 +71,7 @@ func TestAddPickerMarksFreeTierRowsAndWarnsOnTraining(t *testing.T) {
 			t.Fatalf("%s: no picker row visible", p.ID)
 		}
 		if p.FreeTier == nil {
-			if strings.Contains(row, "Free tier") || strings.Contains(row, "Warning:") {
+			if strings.Contains(row, "Free tier") || strings.Contains(row, "Warning:") != p.Subscription {
 				t.Errorf("%s: paid row marked free: %q", p.ID, row)
 			}
 			continue
@@ -204,5 +204,40 @@ func TestCloudflareAccountIDInBaseURL(t *testing.T) {
 	}
 	if app.modelPicker == nil || len(app.modelPicker.models) != 1 {
 		t.Fatalf("expected the fake model list to load")
+	}
+}
+
+// OpenCode Go's row is one line: its name, the Subscription tag, and the
+// warning, both when it is selected and when it is not. A rule that would
+// spread traffic over its accounts gets the subscription warning.
+func TestAddPickerOpenCodeGoRow(t *testing.T) {
+	app := newFreeTierApp(t)
+	p, _ := app.srv.Registry().GetPreset("opencode-go")
+	const want = "OpenCode Go             Subscription  Warning: monitored; keep failover"
+	for _, cursor := range []int{presetIndex(t, app, "opencode-go"), presetIndex(t, app, "opencode-go") - 1} {
+		app.addListCur = cursor
+		view := app.viewAddAccountModal()
+		row := findRow(view, p.Name)
+		if !strings.Contains(row, want) {
+			t.Errorf("cursor %d: row = %q, want it to hold %q", cursor, row, want)
+		}
+		if n := strings.Count(view, "monitored; keep failover"); n != 1 {
+			t.Errorf("cursor %d: warning shown on %d lines, want one", cursor, n)
+		}
+	}
+
+	app.addSearch.SetValue("subscription")
+	if got := app.filteredAddPresets(); len(got) != 1 || got[0].ID != "opencode-go" {
+		t.Errorf("search for subscription = %v", got)
+	}
+
+	cfg := app.srv.Config()
+	cfg.Accounts = append(cfg.Accounts, config.AccountConfig{ID: "opencode-go-main", Name: "main",
+		Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, Models: []string{"kimi-k3"}})
+	if err := app.srv.ReloadConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !app.ruleHasSubscriptionAccounts(config.RoutingRule{Pattern: "opencode-go/*"}) {
+		t.Errorf("a rule over OpenCode Go accounts is not treated as a subscription rule")
 	}
 }

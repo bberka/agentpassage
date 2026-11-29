@@ -15,6 +15,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/privacy"
 	"github.com/bberka/agentpassage/internal/router"
@@ -370,7 +371,7 @@ func cmdRouting(args []string) error {
 			if rule.Strategy == config.StrategyRoundRobin || rule.Strategy == config.StrategyLeastBusy {
 				if routingRuleTouchesSub(cfg, rule) {
 					if !acceptSubRisk {
-						return fmt.Errorf("refusing to enable %q on subscription (ACP/CLI) accounts without --accept-sub-risk (spreading subscription traffic can cause provider bans; use --strategy failover instead)", rule.Strategy)
+						return fmt.Errorf("refusing to enable %q on subscription accounts without --accept-sub-risk (spreading subscription traffic can cause provider bans; use --strategy failover instead)", rule.Strategy)
 					}
 					rule.SubscriptionWarningAcked = true
 				}
@@ -442,7 +443,7 @@ func cmdRouting(args []string) error {
 }
 
 func routingRuleTouchesSub(cfg *config.Config, rule config.RoutingRule) bool {
-	isSub := func(a config.AccountConfig) bool { return a.Kind == config.KindACP || a.Kind == config.KindCLI }
+	isSub := descriptors.IsSubscription
 	if len(rule.Accounts) > 0 {
 		for _, id := range rule.Accounts {
 			if a := cfg.FindAccount(id); a != nil && isSub(*a) {

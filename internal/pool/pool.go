@@ -10,6 +10,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/quota"
 )
 
@@ -467,13 +468,14 @@ func (m *Manager) Preview(req SelectRequest) (config.AccountConfig, bool) {
 }
 
 // optInCheckLocked enforces the explicit ban-risk opt-in for round-robin and
-// least-busy when subscription (ACP / CLI) accounts are candidates.
+// least-busy when subscription accounts (agents, or an API key on a flat-rate
+// plan) are candidates.
 func (m *Manager) optInCheckLocked(strategy string, req SelectRequest) error {
 	if strategy != config.StrategyRoundRobin && strategy != config.StrategyLeastBusy {
 		return nil
 	}
 	for _, id := range req.CandidateIDs {
-		if a, ok := m.accounts[id]; ok && (a.Kind == config.KindACP || a.Kind == config.KindCLI) {
+		if a, ok := m.accounts[id]; ok && descriptors.IsSubscription(*a) {
 			if !req.SubscriptionWarningAcked {
 				return ErrStrategyOptInNeeded
 			}

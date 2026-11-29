@@ -259,3 +259,35 @@ func TestFastestStrategy(t *testing.T) {
 		t.Fatalf("expected b after a slowed down, got %s", got)
 	}
 }
+
+// OpenCode Go is an API key on a flat-rate plan whose traffic is watched, so it
+// gets the subscription rules: primary-first by default, and no spreading
+// across accounts without the user's opt-in.
+func TestFlatRateAPIKeyAccountsNeedOptInToSpread(t *testing.T) {
+	ids := []string{"go-a", "go-b"}
+	m := NewManager([]config.AccountConfig{
+		{ID: "go-a", Name: "a", Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, MaxConcurrency: 4},
+		{ID: "go-b", Name: "b", Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, MaxConcurrency: 4},
+	})
+	for i := 0; i < 3; i++ {
+		l, err := m.Acquire(SelectRequest{CandidateIDs: ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Account.ID != "go-a" {
+			t.Fatalf("default strategy picked %s, want the primary go-a every time", l.Account.ID)
+		}
+		l.Release()
+	}
+	for _, strat := range []string{config.StrategyRoundRobin, config.StrategyLeastBusy} {
+		if _, err := m.Acquire(SelectRequest{Strategy: strat, CandidateIDs: ids}); !errors.Is(err, ErrStrategyOptInNeeded) {
+			t.Errorf("%s without opt-in: err = %v, want ErrStrategyOptInNeeded", strat, err)
+		}
+		l, err := m.Acquire(SelectRequest{Strategy: strat, CandidateIDs: ids, SubscriptionWarningAcked: true})
+		if err != nil {
+			t.Errorf("%s with opt-in: %v", strat, err)
+			continue
+		}
+		l.Release()
+	}
+}

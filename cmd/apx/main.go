@@ -481,7 +481,7 @@ func cmdAdd(args []string) error {
 
 	if *backendID == "" {
 		if *kind == config.KindAPIKey {
-			*backendID = prompt("Provider preset (deepseek, openrouter, openai, anthropic, google, groq, ollama, custom)", "deepseek")
+			*backendID = prompt("Provider preset (deepseek, openrouter, openai, anthropic, google, groq, opencode-go, ollama, custom)", "deepseek")
 		} else if *kind == config.KindCLI {
 			*backendID = prompt("Direct CLI (claude, codex, agy, opencode, gemini, grok, cursor, custom-cli)", "claude")
 		} else {
@@ -533,6 +533,9 @@ func cmdAdd(args []string) error {
 		}
 		if len(models) == 0 {
 			models = append([]string(nil), preset.DefaultModels...)
+		}
+		if preset.Warning != "" {
+			fmt.Printf("Warning: %s: %s.\n", preset.Name, preset.Warning)
 		}
 		acct = config.AccountConfig{
 			ID:             id,
