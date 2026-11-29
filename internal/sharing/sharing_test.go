@@ -50,7 +50,7 @@ func TestExistingServersStayOnAndNewOrChangedOnesWait(t *testing.T) {
 		return items
 	}
 	got := states(list())
-	if got["browse node"] != On || got["db db.example"] != On {
+	if got["browse node"] != On || got["db db.example"] != On || got["apx apx mcp"] != Off {
 		t.Fatalf("existing servers: %v", got)
 	}
 

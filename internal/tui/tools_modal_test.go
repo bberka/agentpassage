@@ -44,7 +44,9 @@ func TestNewMCPServerIsReviewedOnStart(t *testing.T) {
 	app.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})
 	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	_, items, err := app.srv.SharedTools("")
-	if err != nil || app.modal != modalNone || len(items) != 1 || items[0].State != sharing.On {
+	if err != nil || app.modal != modalNone || len(items) != 2 ||
+		items[0].Name != "browse" || items[0].State != sharing.On ||
+		items[1].Name != "apx" || items[1].State != sharing.Off {
 		t.Fatalf("modal %v, items %+v, %v", app.modal, items, err)
 	}
 }

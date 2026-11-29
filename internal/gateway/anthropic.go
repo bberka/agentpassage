@@ -111,6 +111,11 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		writeAnthropicError(w, http.StatusForbidden, "permission_error", accessErr.Error())
 		return
 	}
+	if imageErr := chatModelError(plan); imageErr != nil {
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, imageErr)
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", imageErr.Error())
+		return
+	}
 	chatReq.UpstreamModel = plan.UpstreamModel
 
 	privSess := s.newPrivacySession()

@@ -15,6 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
@@ -280,6 +281,62 @@ func TestHostMCPServersOnlyForHostRequests(t *testing.T) {
 		if strings.Contains(resp.Content, "added") {
 			t.Fatalf("a server that wasn't approved was shared: %q", resp.Content)
 		}
+	}
+}
+
+// apx's own MCP server is in no agent config, so only the user's choice in
+// tools.json gives it to an agent, and never to an API request or to an
+// account that uses the user's own agent setup.
+func TestBuiltInMCPServerNeedsApproval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dataDir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dataDir)
+	mgr := NewManager(dataDir, reg, nil, config.ToolActivityDrop)
+	defer mgr.Close()
+	account := func(id string, hostProfile bool) config.AccountConfig {
+		return config.AccountConfig{
+			ID: id, Name: id, Kind: config.KindACP, Backend: "claude", Enabled: true, UseHostProfile: hostProfile,
+			CustomCommand: []string{os.Args[0], "-test.run=TestHelperACPProcess"},
+			CustomEnv:     map[string]string{"APX_TEST_ACP_HELPER": "1"},
+		}
+	}
+	isolated, hostProfile := account("isolated", false), account("own-setup", true)
+	given := func(acct config.AccountConfig, host bool) bool {
+		t.Helper()
+		resp, err := mgr.Complete(t.Context(), acct, backend.ChatRequest{
+			Messages:  []backend.Message{{Role: "user", Content: "SHOW_MCP"}},
+			HostTools: host,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(resp.Content, "mcp=apx;")
+	}
+
+	// The first run approves what the accounts already had. That is not this server.
+	choices, err := sharing.Open(dataDir, home, []config.AccountConfig{isolated, hostProfile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if given(isolated, true) {
+		t.Fatal("the built-in server was given before the user approved it")
+	}
+
+	own := hostmcp.BuiltIn()
+	choices.Set(sharing.Item{Kind: sharing.KindMCP, Name: own.Name, Fingerprint: own.Fingerprint}, true)
+	if err := sharing.Save(dataDir, choices); err != nil {
+		t.Fatal(err)
+	}
+	if !given(isolated, true) {
+		t.Error("an approved built-in server was not given to a host request")
+	}
+	if given(isolated, false) {
+		t.Error("an API request got the built-in server")
+	}
+	if given(hostProfile, true) {
+		t.Error("an account on the user's own agent setup got the built-in server")
 	}
 }
 

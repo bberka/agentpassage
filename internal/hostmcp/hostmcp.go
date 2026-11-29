@@ -166,7 +166,10 @@ func Merge(sent []any, servers map[string]server, caps Capabilities) []any {
 			continue
 		}
 		command := s.Command
-		if path, err := exec.LookPath(command); err == nil {
+		if exe, err := os.Executable(); err == nil && isBuiltIn(name, s) {
+			// This binary, not whichever apx comes first on the agent's PATH.
+			command = exe
+		} else if path, err := exec.LookPath(command); err == nil {
 			command = path
 		}
 		args := s.Args

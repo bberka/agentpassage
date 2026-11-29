@@ -193,6 +193,17 @@ func List(c Choices, home, cwd string, agents []string) ([]Item, error) {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Item) int { return cmp.Compare(a.Name, b.Name) })
+	// apx's own server is in no agent's config. It is listed for every agent
+	// and is off until the user turns it on, so it never waits for review.
+	if b := hostmcp.BuiltIn(); len(agents) > 0 {
+		if _, listed := index[b.Name+"\x00"+b.Fingerprint]; !listed {
+			state := Off
+			if c.Allows(b.Name, b.Fingerprint) {
+				state = On
+			}
+			out = append(out, Item{Kind: KindMCP, Name: b.Name, State: state, Agents: slices.Clone(agents), Detail: b.Summary, Fingerprint: b.Fingerprint})
+		}
+	}
 	for _, s := range skills.Discover(home, cwd) {
 		item := Item{Kind: KindSkill, Name: s.Name, State: On, Project: inProject(s.Path, cwd)}
 		if !item.Project && slices.Contains(c.SkillsOff, s.Name) {

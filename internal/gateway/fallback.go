@@ -77,7 +77,8 @@ func (s *Server) buildModelChain(primary *router.Plan, project string, principal
 			continue
 		}
 		fbPlan, err := s.router.ResolveForProject(fbModel, project)
-		if err != nil || fbPlan == nil {
+		// A chat model never falls over to an image model, nor the reverse.
+		if err != nil || fbPlan == nil || fbPlan.IsImage() != primary.IsImage() {
 			continue
 		}
 		if visited[fbPlan.CanonicalModel] || s.agentAccessError(principal, fbPlan) != nil {

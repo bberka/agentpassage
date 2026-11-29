@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/router"
 )
@@ -37,4 +38,15 @@ func sessionScope(p *authPrincipal, session string) string {
 		return session
 	}
 	return "key:" + p.Client.ID + ":" + session
+}
+
+// chatModelError refuses a chat with a model that only makes images. It goes
+// by the plan's upstream model, so a prefixed ID or an alias is refused like
+// the pooled ID, and it runs before any account is tried, so an agent account
+// is never started for one. The message names the model the client asked for.
+func chatModelError(plan *router.Plan) error {
+	if !plan.IsImage() {
+		return nil
+	}
+	return backend.ImageChatRefusal(plan.RequestedModel)
 }

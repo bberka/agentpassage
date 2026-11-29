@@ -19,6 +19,9 @@ func (s *Server) PrepareAgentSession(ctx context.Context, req backend.ChatReques
 		if err != nil {
 			return err
 		}
+		if err := chatModelError(plan); err != nil {
+			return err
+		}
 		acct, ok := s.pool.Preview(s.buildPoolSelectRequest(ctx, plan, req.SessionKey, nil))
 		if ok && acct.Kind == config.KindACP {
 			// Redacted as a turn's messages are, because a stored session's

@@ -304,3 +304,14 @@ func parseLeadingDuration(s string) int {
 
 // StreamCallback receives streaming deltas. Returning an error stops streaming.
 type StreamCallback func(StreamChunk) error
+
+// ImageChatRefusal is the error for a chat sent to a model that only makes
+// images. model is the ID the client asked for.
+func ImageChatRefusal(model string) error {
+	return &BackendError{
+		Kind:       ErrKindClient,
+		StatusCode: 400,
+		Message:    fmt.Sprintf("%s is an image model and can't chat. Send the prompt to /v1/images/generations, or pick a text model.", model),
+		Plain:      true,
+	}
+}

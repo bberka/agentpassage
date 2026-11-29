@@ -11,6 +11,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
@@ -56,6 +57,11 @@ printf '%s %s' "$out" "$OPENCODE_CONFIG_CONTENT" | tr '\n' ' ' > "` + bin + `/se
 	write(filepath.Join(home, ".claude.json"), `{"mcpServers": {"mine": {"command": "/bin/claude-mcp", "env": {"TOKEN": "s3cret"}}, "added": {"command": "/bin/added-mcp"}}}`, 0o600)
 	reg, _ := descriptors.LoadRegistry(data)
 	m := NewManager(data, reg, nil)
+	// The built-in server runs this binary, which here is the test binary.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, agent := range []string{"claude", "codex", "opencode"} {
 		for _, host := range []bool{true, false} {
 			acct := config.AccountConfig{ID: agent + "/a", Backend: agent, Name: "a"}
@@ -75,6 +81,33 @@ printf '%s %s' "$out" "$OPENCODE_CONFIG_CONTENT" | tr '\n' ' ' > "` + bin + `/se
 			}
 			if args, _, _ := strings.Cut(string(seen), "{"); strings.Contains(args, "s3cret") {
 				t.Errorf("%s put a secret in its arguments", agent)
+			}
+			if strings.Contains(string(seen), self) {
+				t.Errorf("%s host=%v got apx's own MCP server before it was approved: %s", agent, host, seen)
+			}
+		}
+	}
+
+	// apx's own server is given once the user turns it on, and only to host runs.
+	choices, err := sharing.Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := hostmcp.BuiltIn()
+	choices.Set(sharing.Item{Kind: sharing.KindMCP, Name: own.Name, Fingerprint: own.Fingerprint}, true)
+	if err := sharing.Save(data, choices); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "codex", "opencode"} {
+		for _, host := range []bool{true, false} {
+			acct := config.AccountConfig{ID: agent + "/a", Backend: agent, Name: "a"}
+			req := backend.ChatRequest{Messages: []backend.Message{{Role: "user", Content: "hi"}}, HostTools: host, Cwd: home}
+			if err := m.Stream(context.Background(), acct, req, func(backend.StreamChunk) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			seen, _ := os.ReadFile(filepath.Join(bin, "seen"))
+			if got := strings.Contains(string(seen), self) && strings.Contains(string(seen), "mcp"); got != host {
+				t.Errorf("%s host=%v after approval: apx's own MCP server given = %v: %s", agent, host, got, seen)
 			}
 		}
 	}

@@ -310,8 +310,24 @@ func (a *App) editModelAlias(sel router.ModelEntry) tea.Cmd {
 
 func (a *App) viewModels(bodyHeight int) string {
 	models := a.filteredModels()
-	allTotal := len(a.filterModelList(a.srv.Router().ListModels(true)))
-	enabledTotal := len(a.filterModelList(a.srv.Router().ListModels(false)))
+	allFiltered := a.filterModelList(a.srv.Router().ListModels(true))
+	enabledFiltered := a.filterModelList(a.srv.Router().ListModels(false))
+	chatTotal, chatEnabled, imgTotal, imgEnabled := 0, 0, 0, 0
+	for _, m := range allFiltered {
+		if m.IsImage() {
+			imgTotal++
+		} else {
+			chatTotal++
+		}
+	}
+	for _, m := range enabledFiltered {
+		if m.IsImage() {
+			imgEnabled++
+		} else {
+			chatEnabled++
+		}
+	}
+	allTotal := len(allFiltered)
 	fullW := max(a.width-2, 40)
 	innerW := fullW - 4
 
@@ -320,7 +336,11 @@ func (a *App) viewModels(bodyHeight int) string {
 	if cfg.Catalog.ShowEffortVariants {
 		thinkLabel = "Thinking: expanded"
 	}
-	header := a.styles.Title.Render(fmt.Sprintf("Models (%d enabled / %d total)", enabledTotal, allTotal)) +
+	titleText := fmt.Sprintf("Models (%d enabled / %d total)", chatEnabled, chatTotal)
+	if imgTotal > 0 {
+		titleText = fmt.Sprintf("Models (%d enabled / %d total, %d image)", chatEnabled, chatTotal, imgEnabled)
+	}
+	header := a.styles.Title.Render(titleText) +
 		"   " + a.styles.Highlight.Render("["+modelNamingLabel(cfg)+" · "+thinkLabel+"]")
 	if a.showHidden {
 		header += "   " + a.styles.Muted.Render("(showing disabled)")
@@ -371,6 +391,9 @@ func (a *App) viewModels(bodyHeight int) string {
 		}
 		dispName := router.Label(m)
 		var flags []string
+		if m.IsImage() {
+			flags = append(flags, "image model")
+		}
 		if m.CustomName {
 			flags = append(flags, "renamed")
 		}

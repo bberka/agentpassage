@@ -1187,7 +1187,7 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		"secrets_backend": s.secrets.Backend(),
 		"accounts":        s.pool.Snapshots(),
 		"banners":         s.pool.Banners(),
-		"models_count":    len(s.router.ListModels(false)),
+		"models_count":    len(s.router.ListChatModels(false)),
 	})
 }
 
@@ -1257,6 +1257,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			"owned_by": owner,
 		}
 		entry["display_name"] = router.Label(m)
+		if m.IsImage() {
+			entry["model_type"] = m.ModelType
+		}
 		if len(m.Efforts) > 0 {
 			entry["reasoning_efforts"] = m.Efforts
 		}
@@ -1387,6 +1390,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if accessErr := s.agentAccessError(principal, plan); accessErr != nil {
 		s.logRequest(r, req.Model, "", http.StatusForbidden, start, accessErr)
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
+		return
+	}
+	if imageErr := chatModelError(plan); imageErr != nil {
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, imageErr)
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", imageErr.Error())
 		return
 	}
 	chatReq.UpstreamModel = plan.UpstreamModel

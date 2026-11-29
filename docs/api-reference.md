@@ -40,6 +40,18 @@ ComfyUI has no OpenAI API of its own. With an add-on that serves `/v1/models` an
 apx accounts add -kind api_key -backend comfyui -name local
 ```
 
+Image models are not chat models. Every model of a ComfyUI account is one, and so are `dall-e-*`, `gpt-image-*` and `imagen-*` on any account. `GET /v1/models` lists them with `"model_type": "image"`, a field chat models don't have, so a client that builds a chat model list can leave them out. A chat request to one (`/v1/chat/completions`, `/v1/responses`, `/v1/messages` or through `apx acp`) fails with `400` and a message that names `/v1/images/generations`, whether it is asked for by its pooled ID, a prefixed ID or an alias, and no account is tried. A routing rule's fallback models never switch a request between a chat model and an image model.
+
+### `generate_image` for agents
+
+`apx mcp` is an MCP server over stdio with one tool, `generate_image`. Its arguments are `prompt` and `model`, and optionally `size`, `negative_prompt`, `seed` and `n` (up to 10). It sends the same request as `/v1/images/generations`, saves each image as `image-<time>-<random>.png` (or `.jpg`, `.webp`, `.gif`, `.bmp`) in the `images` folder of the apx data directory, readable only by you, and returns the file paths. apx never deletes these files. The tool's description lists the image models.
+
+A call fails, and leaves no file behind, when any image of the answer is larger than 32 MB or is not a PNG, JPEG, WebP, GIF or BMP image. When the backend answers with a link, apx downloads it and follows redirects only within the same host. The link is not checked otherwise: the image backend you configured is trusted to name it.
+
+Closing the server's input, or a `notifications/cancelled` for a call, stops that call's request to the backend, and a cancelled call gets no answer. A message longer than 4 MB is skipped and answered with a JSON-RPC error; the server keeps running.
+
+The server is in the shared MCP list as `apx` and is off. Turn it on with `apx tools on apx` or on the TUI Accounts screen (`s`); see [Choosing what is shared](acp-backends.md#choosing-what-is-shared). To use it from an agent that apx doesn't run, add the command `apx mcp` to that agent's MCP servers yourself.
+
 ### Tool calls
 
 `/v1/chat/completions` and `/v1/messages` pass tool definitions, tool choice, tool calls and tool results between the client and API-key or local accounts, converting between the two formats when needed. The client runs the tools. `/v1/responses` returns text only. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).
@@ -87,7 +99,7 @@ Web apps on any origin can call paths under `/v1/`. apx answers the browser's `O
 
 - `GET /healthz`: lightweight liveness and account health summary (unauthenticated).
 - `GET /usage`: local web Usage Report Hub (unlocks with admin key).
-- `GET /admin/state`: accounts, banners, exposed model count, secrets backend.
+- `GET /admin/state`: accounts, banners, exposed model count (`models_count`, chat models only), secrets backend.
 - `GET /admin/usage?period=1h|24h|7d|30d|all`: requests, tokens, latency, estimated costs, and breakdowns by account, model, API key, and project.
 - `GET /admin/quota` & `POST /admin/quota/refresh`: live subscription limits, API balances, and rolling 5h/7d counts.
 - `GET /admin/health` & `POST /admin/health/check`: live account health probes.

@@ -143,6 +143,9 @@ func (s *Server) StreamDirect(ctx context.Context, req backend.ChatRequest, cb b
 	if err != nil {
 		return "", err
 	}
+	if err := chatModelError(primaryPlan); err != nil {
+		return "", err
+	}
 	start := time.Now()
 	res, err := s.streamPlan(ctx, primaryPlan, "", req, cb)
 	if res.account != "" && (err == nil || res.emitted) {
