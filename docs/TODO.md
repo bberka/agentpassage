@@ -45,6 +45,12 @@
 - Give up on a silent ACP or CLI agent. Only HTTP providers have a silence limit, since an agent turn can wait long on tools or permission.
 - Stop `agy`'s internal 429 retries early, if they can be seen. Its local logs showed quota errors but no retry loop to act on.
 
+## Local servers
+
+- Stop a local server that apx started after it has been idle (`stop_command` and an idle time per account). Today apx only starts them.
+- Set an account's start command from the TUI's account menu. Today it is `apx accounts start-command` or `config.toml`; the account editor has no field for a list of arguments.
+- Share one start between apx processes. The service and each `apx acp` process run a start command on their own, so two of them can run it at the same moment.
+
 ## Agent profiles
 
 - Share Claude and Codex plugins.

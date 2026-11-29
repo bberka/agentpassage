@@ -19,6 +19,7 @@ apx add --kind api_key --backend deepseek --name main --api-key "$DEEPSEEK_API_K
 apx accounts enable deepseek/main
 apx accounts disable deepseek/main
 apx accounts edit agy/bb --expose pool --hourly-limit 50 --weekly-limit 500
+apx accounts start-command llamacpp/local -- systemctl --user start inkling.service   # start a stopped local server on request
 apx accounts remove deepseek/main --yes
 
 apx models list --json
