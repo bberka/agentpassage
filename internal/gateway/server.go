@@ -245,6 +245,10 @@ func (s *Server) ReloadConfig(cfg *config.Config) error {
 	}
 	s.mu.Unlock()
 
+	// Another process may have replaced an account's key along with the config.
+	if s.secrets != nil {
+		s.secrets.Reload()
+	}
 	s.router.UpdateConfig(cfg)
 	s.pool.SyncAccounts(cfg.Accounts)
 	s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
