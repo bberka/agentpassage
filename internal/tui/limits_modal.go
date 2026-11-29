@@ -20,7 +20,7 @@ type limitsEditorState struct {
 	used      []string
 }
 
-var limitPeriods = []string{"1d", "2d", "3d", "4d", "5d", "6d", "7d", "14d", "30d"}
+var limitPeriods = []string{"1d", "2d", "3d", "4d", "5d", "6d", "7d", "14d", "30d", "pace"}
 
 // openLimitsModal edits the usage limits of one account, or the default ones
 // when acct is nil.
@@ -81,15 +81,35 @@ func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			ed.inputs[ed.focus-1].Focus()
 		}
 	}
+	choose := func(delta int) {
+		choices := ed.periods()
+		i := slices.Index(choices, ed.every)
+		ed.every = choices[(i+delta+len(choices))%len(choices)]
+	}
 	switch msg.String() {
 	case "esc":
 		a.modal, a.limitsEditor = modalNone, nil
 		return a, nil
-	case "tab", "down":
+	case "tab":
 		move(1)
 		return a, nil
-	case "shift+tab", "up":
+	case "shift+tab":
 		move(-1)
+		return a, nil
+	case "down", "up":
+		if ed.focus == 0 {
+			if msg.String() == "down" {
+				choose(1)
+			} else {
+				choose(-1)
+			}
+			return a, nil
+		}
+		if msg.String() == "down" {
+			move(1)
+		} else {
+			move(-1)
+		}
 		return a, nil
 	case "ctrl+a":
 		if ed.accountID == "" {
@@ -115,13 +135,11 @@ func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	if ed.focus == 0 {
-		choices := ed.periods()
-		i := slices.Index(choices, ed.every)
 		switch msg.String() {
 		case "right", " ":
-			ed.every = choices[(i+1)%len(choices)]
+			choose(1)
 		case "left":
-			ed.every = choices[(i+len(choices)-1)%len(choices)]
+			choose(-1)
 		}
 		return a, nil
 	}
@@ -168,6 +186,12 @@ func limitsSummary(c config.LimitsConfig) string {
 			parts = append(parts, field+" "+v)
 		}
 	}
+	if c.Every == "pace" {
+		if len(parts) == 0 {
+			return "pace"
+		}
+		return strings.Join(parts, ", ") + ", pace"
+	}
 	if len(parts) == 0 {
 		return "off"
 	}
@@ -184,25 +208,52 @@ func (a *App) viewLimitsModal() string {
 	innerW := cardW - 6
 	lines := []string{
 		a.styles.Title.Render("◆ Usage limits: " + ed.title),
-		a.styles.Muted.Render("How much of a long limit may be used per period. Blank keeps the default; off removes."),
+		a.styles.Muted.Render("How much of a long limit may be used per period. pace shares what's left until the reset."),
 		a.styles.Divider.Render(strings.Repeat("─", innerW)),
 	}
-	every := ed.every
-	if every == "" {
-		every = "default (1d)"
-		if d := a.srv.Config().Limits.Every; ed.accountID != "" && d != "" {
-			every = "default (" + d + ")"
+	def := a.srv.Config().Limits.Every
+	label := func(every string) string {
+		if every != "" {
+			return every
+		}
+		shown := def
+		if shown == "" {
+			shown = "1d"
+		}
+		if ed.accountID == "" && def == "" {
+			return "default (1d)"
+		}
+		if ed.accountID != "" {
+			return "default (" + shown + ")"
+		}
+		return shown
+	}
+	if ed.focus == 0 {
+		choices := ed.periods()
+		lines = append(lines, a.styles.Muted.Render("Period"))
+		rows := clamp(a.height-16, 4, len(choices))
+		cur := slices.Index(choices, ed.every)
+		first := clamp(cur-rows/2, 0, max(len(choices)-rows, 0))
+		for i := first; i < min(first+rows, len(choices)); i++ {
+			row := "  " + label(choices[i])
+			if i == cur {
+				row = "> " + label(choices[i])
+			}
+			lines = append(lines, truncate(row, innerW))
 		}
 	}
-	rows := []struct{ label, value string }{
-		{"Period", "‹ " + every + " ›"},
+	type field struct{ label, value string }
+	rows := []field{
 		{"Weekly %", ed.inputs[0].View()},
 		{"Monthly %", ed.inputs[1].View()},
 		{"Balance amount", ed.inputs[2].View()},
 	}
+	if ed.focus != 0 {
+		rows = append([]field{{"Period", label(ed.every)}}, rows...)
+	}
 	for i, r := range rows {
 		mark := "  "
-		if i == ed.focus {
+		if ed.focus != 0 && i == ed.focus {
 			mark = "> "
 		}
 		lines = append(lines, mark+a.styles.PadCell(r.label, 18)+r.value)

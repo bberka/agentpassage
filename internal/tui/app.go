@@ -849,8 +849,8 @@ func (a *App) renderFooter() string {
 		switch a.modal {
 		case modalLimits:
 			hints = []string{
+				a.styles.KeyHint("↑/↓", "period"),
 				a.styles.KeyHint("tab", "next"),
-				a.styles.KeyHint("←/→", "period"),
 				a.styles.KeyHint("enter", "save"),
 				a.styles.KeyHint("ctrl+a", "allow more"),
 				a.styles.KeyHint("esc", "cancel"),

@@ -88,11 +88,13 @@ Ration a weekly or monthly limit, or a prepaid balance, over days. For example, 
 ```toml
 # default for every account
 [limits]
-every = "1d"    # "1d" to "30d", counted from local midnight
+every = "1d"    # "1d" to "30d", counted from local midnight, or "pace"
 weekly = 20     # percentage points of the whole window
 monthly = 5
 balance = 1.50  # in the balance's currency
 ```
+
+`every = "pace"` spreads what is left of a weekly or monthly window evenly over the days until it resets: 60% left and 3 days means about 20% today, and a lighter day leaves more for tomorrow. Under a day left, the rest may be used. If the reset time is unknown, the fixed allowance above stays in force and the status line says so.
 
 An account's `[accounts.limits]` replaces the values it sets, and `-1` removes one. Edit them with `L` on the TUI Accounts screen, the Usage Limits row in Settings, or `apx limits`.
 
