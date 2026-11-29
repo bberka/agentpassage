@@ -895,11 +895,11 @@ func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(st
 	}
 }
 
-func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode string) ([]map[string]any, []map[string]string, string, string) {
+func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode string) ([]map[string]any, []map[string]any, string, string) {
 	selectedModel = s.gw.Router().ListedModelID(selectedModel)
 	models := s.gw.Router().ListModels(false)
 	opts := make([]map[string]string, 0, len(models)+1)
-	availModels := make([]map[string]string, 0, len(models)+1)
+	availModels := make([]map[string]any, 0, len(models)+1)
 	defaultModel := ""
 	hasSelected := false
 	var selectedEfforts []string
@@ -917,7 +917,7 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 		}
 		label := router.Label(m)
 		opts = append(opts, map[string]string{"value": m.ID, "name": label})
-		availModels = append(availModels, map[string]string{"modelId": m.ID, "name": label})
+		availModels = append(availModels, modelInfo(m.ID, label, m.Efforts))
 	}
 	cur := selectedModel
 	if cur == "" {
@@ -936,7 +936,7 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 			}
 		}
 		opts = append(opts, map[string]string{"value": cur, "name": cur})
-		availModels = append(availModels, map[string]string{"modelId": cur, "name": cur})
+		availModels = append(availModels, modelInfo(cur, cur, selectedEfforts))
 	} else if !hasSelected {
 		cur = defaultModel
 	}
@@ -997,6 +997,27 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 	return configOpts, availModels, cur, resolvedEffort
 }
 
+// modelInfo is one availableModels entry. ACP sends the thought_level option
+// for the selected model only, so `_meta` carries each model's own levels for
+// hosts that list them before a model is selected (T3 Code reads these keys).
+func modelInfo(id, name string, efforts []string) map[string]any {
+	info := map[string]any{"modelId": id, "name": name}
+	if len(efforts) == 0 {
+		info["_meta"] = map[string]any{"supportsReasoningEffort": false}
+		return info
+	}
+	levels := make([]map[string]string, 0, len(efforts))
+	for _, eff := range efforts {
+		levels = append(levels, map[string]string{"value": eff, "label": formatEffortLabel(eff)})
+	}
+	info["_meta"] = map[string]any{
+		"supportsReasoningEffort": true,
+		"reasoningEfforts":        levels,
+		"reasoningEffort":         pickDefaultEffort(efforts),
+	}
+	return info
+}
+
 func isImageGenerationModel(models []router.ModelEntry, id string) bool {
 	for _, m := range models {
 		if m.ID == id && m.IsImage() {
@@ -1046,7 +1067,7 @@ func (s *Server) defaultMode() string {
 }
 
 // sessionReply is the result of session/new, load, resume and fork.
-func (s *Server) sessionReply(sessionID, model string, configOpts []map[string]any, availModels []map[string]string, mode string) map[string]any {
+func (s *Server) sessionReply(sessionID, model string, configOpts []map[string]any, availModels []map[string]any, mode string) map[string]any {
 	return s.withModes(map[string]any{
 		"sessionId":     sessionID,
 		"configOptions": configOpts,
