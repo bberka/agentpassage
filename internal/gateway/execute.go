@@ -217,7 +217,7 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 				if ch.Usage != nil {
 					reported = ch.Usage
 				}
-				if ch.Delta == "" && ch.Reasoning == "" && len(ch.RawACPUpdate) == 0 && ch.FinishReason == "" && ch.Usage == nil {
+				if ch.Delta == "" && ch.Reasoning == "" && len(ch.RawACPUpdate) == 0 && len(ch.ToolCalls) == 0 && ch.FinishReason == "" && ch.Usage == nil {
 					return nil
 				}
 				return cb(ch)

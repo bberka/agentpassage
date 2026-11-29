@@ -21,7 +21,9 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/router"
+	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
 )
 
@@ -56,10 +58,11 @@ type bridgeSession struct {
 	cancel   context.CancelFunc
 	turnDone chan struct{} // closed when the newest turn has ended
 
-	cmdMu    sync.Mutex
-	commands []map[string]any // the agent's own slash commands
-	cmdModel int              // counts model switches, to drop a left model's list
-	prepared chan struct{}    // closed when the upstream session is ready; guarded by sessMu
+	cmdMu       sync.Mutex
+	commands    []map[string]any // the agent's own slash commands
+	cmdModel    int              // counts model switches, to drop a left model's list
+	prepared    chan struct{}    // closed when the upstream session is ready; guarded by sessMu
+	allowAlways map[string]bool  // tools approved with allow_always for API-key turns
 }
 
 type persistedSession struct {
@@ -88,6 +91,7 @@ type Server struct {
 	nextID     atomic.Int64
 	nextCallID atomic.Int64
 	sess       map[string]*bridgeSession
+	caps       clientCaps
 
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcMsg
@@ -214,6 +218,21 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 		switch msg.Method {
 		case "initialize":
+			var initP struct {
+				ClientCapabilities struct {
+					FS struct {
+						ReadTextFile  bool `json:"readTextFile"`
+						WriteTextFile bool `json:"writeTextFile"`
+					} `json:"fs"`
+					Terminal bool `json:"terminal"`
+				} `json:"clientCapabilities"`
+			}
+			_ = json.Unmarshal(msg.Params, &initP)
+			s.caps = clientCaps{
+				ReadTextFile:  initP.ClientCapabilities.FS.ReadTextFile,
+				WriteTextFile: initP.ClientCapabilities.FS.WriteTextFile,
+				Terminal:      initP.ClientCapabilities.Terminal,
+			}
 			replyOK(msg.ID, map[string]any{
 				"protocolVersion": 1,
 				"agentInfo": map[string]string{
@@ -677,7 +696,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				s.sessMu.Unlock()
 
 				var replySB strings.Builder
-				gate := newMarkupGate(s.apiKeyOnly(reqModel))
 				emitText := func(text string) {
 					if text == "" {
 						return
@@ -694,56 +712,152 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						},
 					})
 				}
+
 				var kept *backend.AgentSession // the agent session this turn left usable
-				_, err := s.gw.StreamDirect(promptCtx, backend.ChatRequest{
-					Model:             reqModel,
-					ReasoningEffort:   reqEffort,
-					PermissionMode:    permMode,
-					ACPMode:           upstreamACPMode,
-					PermissionHandler: permHandler,
-					MCPServers:        reqMCP,
-					HostTools:         s.hostTools(),
-					OnCommands:        onCommands,
-					ResumeSession:     resume,
-					OnSession: func(as backend.AgentSession) {
-						s.sessMu.Lock()
-						kept = &as
-						s.sessMu.Unlock()
-					},
-					Messages:     histSnap,
-					Stream:       true,
-					SessionKey:   bs.id,
-					Conversation: bs.id,
-					Cwd:          reqCwd,
-				}, func(ch backend.StreamChunk) error {
-					if len(ch.RawACPUpdate) > 0 {
-						notify("session/update", map[string]any{
-							"sessionId": bs.id,
-							"update":    ch.RawACPUpdate,
-						})
-						return nil
+				var err error
+				if s.apiKeyOnly(reqModel) {
+					s.sessMu.Lock()
+					if bs.allowAlways == nil {
+						bs.allowAlways = make(map[string]bool)
 					}
-					if ch.Reasoning != "" {
-						notify("session/update", map[string]any{
-							"sessionId": bs.id,
-							"update": map[string]any{
-								"sessionUpdate": "agent_thought_chunk",
-								"content": map[string]any{
-									"type": "text",
-									"text": ch.Reasoning,
-								},
-							},
+					allowAlways := bs.allowAlways
+					s.sessMu.Unlock()
+
+					rt := newToolRuntime(
+						promptCtx, bs.id, reqCwd, s.caps, callHost, notify,
+						s.apiKeyPermMode(reqModel, permMode), permHandler, allowAlways,
+						s.apiKeyMCPServers(reqMCP),
+					)
+					defer rt.close()
+
+					workMsgs := append([]backend.Message(nil), histSnap...)
+					tools := rt.tools()
+					for round := 0; round < maxToolRounds; round++ {
+						var roundSB strings.Builder
+						var acc toolCallAcc
+						gate := newMarkupGate(true)
+						_, err = s.gw.StreamDirect(promptCtx, backend.ChatRequest{
+							Model:           reqModel,
+							ReasoningEffort: reqEffort,
+							Messages:        workMsgs,
+							Stream:          true,
+							SessionKey:      bs.id,
+							Conversation:    bs.id,
+							Cwd:             reqCwd,
+							Tools:           tools,
+							ToolChoice:      backend.ToolChoice{Mode: backend.ToolChoiceAuto},
+						}, func(ch backend.StreamChunk) error {
+							if ch.Reasoning != "" {
+								notify("session/update", map[string]any{
+									"sessionId": bs.id,
+									"update": map[string]any{
+										"sessionUpdate": "agent_thought_chunk",
+										"content": map[string]any{
+											"type": "text",
+											"text": ch.Reasoning,
+										},
+									},
+								})
+							}
+							if len(ch.ToolCalls) > 0 {
+								acc.push(ch.ToolCalls)
+							}
+							if ch.Delta != "" {
+								emit, bad := gate.push(ch.Delta)
+								roundSB.WriteString(emit)
+								emitText(emit)
+								if bad {
+									return errToolMarkup
+								}
+							}
+							return nil
 						})
-					}
-					if ch.Delta != "" {
-						emit, bad := gate.push(ch.Delta)
-						emitText(emit)
-						if bad {
-							return errToolMarkup
+						if err != nil {
+							break
+						}
+						calls := acc.finish()
+						if len(calls) == 0 {
+							tail, bad := gate.finish()
+							if bad {
+								err = errToolMarkup
+							} else {
+								emitText(tail)
+							}
+							break
+						}
+						// Ignore any trailing held text before tool calls, or flush if safe.
+						if tail, bad := gate.finish(); !bad && tail != "" {
+							roundSB.WriteString(tail)
+							emitText(tail)
+						}
+						workMsgs = append(workMsgs, backend.Message{
+							Role:      "assistant",
+							Content:   roundSB.String(),
+							ToolCalls: calls,
+						})
+						for _, tc := range calls {
+							if promptCtx.Err() != nil {
+								err = promptCtx.Err()
+								break
+							}
+							res := rt.execute(promptCtx, tc)
+							workMsgs = append(workMsgs, backend.Message{
+								Role:       "tool",
+								ToolCallID: tc.ID,
+								Content:    res,
+							})
+						}
+						if err != nil {
+							break
 						}
 					}
-					return nil
-				})
+				} else {
+					_, err = s.gw.StreamDirect(promptCtx, backend.ChatRequest{
+						Model:             reqModel,
+						ReasoningEffort:   reqEffort,
+						PermissionMode:    permMode,
+						ACPMode:           upstreamACPMode,
+						PermissionHandler: permHandler,
+						MCPServers:        reqMCP,
+						HostTools:         s.hostTools(),
+						OnCommands:        onCommands,
+						ResumeSession:     resume,
+						OnSession: func(as backend.AgentSession) {
+							s.sessMu.Lock()
+							kept = &as
+							s.sessMu.Unlock()
+						},
+						Messages:     histSnap,
+						Stream:       true,
+						SessionKey:   bs.id,
+						Conversation: bs.id,
+						Cwd:          reqCwd,
+					}, func(ch backend.StreamChunk) error {
+						if len(ch.RawACPUpdate) > 0 {
+							notify("session/update", map[string]any{
+								"sessionId": bs.id,
+								"update":    ch.RawACPUpdate,
+							})
+							return nil
+						}
+						if ch.Reasoning != "" {
+							notify("session/update", map[string]any{
+								"sessionId": bs.id,
+								"update": map[string]any{
+									"sessionUpdate": "agent_thought_chunk",
+									"content": map[string]any{
+										"type": "text",
+										"text": ch.Reasoning,
+									},
+								},
+							})
+						}
+						if ch.Delta != "" {
+							emitText(ch.Delta)
+						}
+						return nil
+					})
+				}
 				// A turn that left no usable agent session ends the stored one too:
 				// it failed, another kind of account answered, or the agent did
 				// not confirm a cancel.
@@ -764,13 +878,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					}
 					replyErr(msgID, -32000, err.Error())
 					return
-				}
-				if tail, bad := gate.finish(); bad {
-					s.saveSession(bs)
-					replyErr(msgID, -32000, toolMarkupMessage)
-					return
-				} else {
-					emitText(tail)
 				}
 
 				s.sessMu.Lock()
@@ -840,6 +947,42 @@ func (s *Server) apiKeyOnly(model string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Server) apiKeyPermMode(model, hostPermMode string) string {
+	if hostPermMode != "" {
+		return hostPermMode
+	}
+	plan, err := s.gw.Router().Resolve(model)
+	if err == nil && plan != nil {
+		if cfg := s.gw.Config(); cfg != nil {
+			byID := make(map[string]config.AccountConfig, len(cfg.Accounts))
+			for _, acct := range cfg.Accounts {
+				byID[acct.ID] = acct
+			}
+			for _, id := range plan.CandidateIDs {
+				if acct, ok := byID[id]; ok && acct.PermissionMode != "" {
+					return acct.PermissionMode
+				}
+			}
+		}
+	}
+	return config.PermAutoApprove
+}
+
+func (s *Server) apiKeyMCPServers(sent []any) []any {
+	if !s.hostTools() || s.gw == nil || s.gw.DataDir() == "" {
+		return sent
+	}
+	choices, err := sharing.Load(s.gw.DataDir())
+	if err != nil {
+		return sent
+	}
+	servers := hostmcp.Keep(hostmcp.WithBuiltIn(nil), choices.Allows)
+	if len(servers) == 0 {
+		return sent
+	}
+	return hostmcp.Merge(sent, servers, hostmcp.Capabilities{})
 }
 
 func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(string, any)) {
