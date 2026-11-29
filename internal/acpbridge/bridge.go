@@ -643,6 +643,23 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				}
 
 				var replySB strings.Builder
+				gate := newMarkupGate(s.apiKeyOnly(reqModel))
+				emitText := func(text string) {
+					if text == "" {
+						return
+					}
+					replySB.WriteString(text)
+					notify("session/update", map[string]any{
+						"sessionId": bs.id,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content": map[string]any{
+								"type": "text",
+								"text": text,
+							},
+						},
+					})
+				}
 				_, err := s.gw.StreamDirect(promptCtx, backend.ChatRequest{
 					Model:             reqModel,
 					ReasoningEffort:   reqEffort,
@@ -677,17 +694,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						})
 					}
 					if ch.Delta != "" {
-						replySB.WriteString(ch.Delta)
-						notify("session/update", map[string]any{
-							"sessionId": bs.id,
-							"update": map[string]any{
-								"sessionUpdate": "agent_message_chunk",
-								"content": map[string]any{
-									"type": "text",
-									"text": ch.Delta,
-								},
-							},
-						})
+						emit, bad := gate.push(ch.Delta)
+						emitText(emit)
+						if bad {
+							return errToolMarkup
+						}
 					}
 					return nil
 				})
@@ -696,8 +707,18 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						replyOK(msgID, map[string]any{"stopReason": "cancelled"})
 						return
 					}
+					if errors.Is(err, errToolMarkup) {
+						replyErr(msgID, -32000, toolMarkupMessage)
+						return
+					}
 					replyErr(msgID, -32000, err.Error())
 					return
+				}
+				if tail, bad := gate.finish(); bad {
+					replyErr(msgID, -32000, toolMarkupMessage)
+					return
+				} else {
+					emitText(tail)
 				}
 
 				s.sessMu.Lock()
@@ -743,6 +764,30 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	serveCancel()
 	prepareWG.Wait()
 	return scanner.Err()
+}
+
+// apiKeyOnly reports whether every account that can serve model is an
+// API-key account. Agent backends keep their own tools, so their text is
+// left unchanged. A mixed pool is left unchanged too.
+func (s *Server) apiKeyOnly(model string) bool {
+	plan, err := s.gw.Router().Resolve(model)
+	if err != nil || plan == nil || len(plan.CandidateIDs) == 0 {
+		return false
+	}
+	cfg := s.gw.Config()
+	if cfg == nil {
+		return false
+	}
+	kind := make(map[string]string, len(cfg.Accounts))
+	for _, acct := range cfg.Accounts {
+		kind[acct.ID] = acct.Kind
+	}
+	for _, id := range plan.CandidateIDs {
+		if kind[id] != config.KindAPIKey {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(string, any)) {
