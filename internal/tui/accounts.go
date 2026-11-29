@@ -106,11 +106,11 @@ func (a *App) updateAccounts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a *App) accountMenu(id string) menuBuilder {
 	return func() (row, screen []menuItem) {
 		screen = []menuItem{
-			{label: "Add account", run: func() tea.Cmd { a.openAddAccount(); return nil }},
-			{label: "Install tools", run: func() tea.Cmd { a.openWelcome(); return nil }},
-			{label: "Find host logins", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
-			{label: "Check health of all", run: a.healthCheckAll},
-			{label: "Connect apps", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+			{label: "Add account", key: "a", run: func() tea.Cmd { a.openAddAccount(); return nil }},
+			{label: "Install tools", key: "i", run: func() tea.Cmd { a.openWelcome(); return nil }},
+			{label: "Find host logins", key: "c", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
+			{label: "Check health of all", key: "T", run: a.healthCheckAll},
+			{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},
 		}
 		found := a.srv.Config().FindAccount(id)
 		if found == nil {
@@ -127,15 +127,15 @@ func (a *App) accountMenu(id string) menuBuilder {
 			toggle = "Enable"
 		}
 		row = []menuItem{
-			{label: "Models", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
-			{label: "Edit", run: func() tea.Cmd { return a.openAccountEditor(acct) }},
-			{label: "Test", run: func() tea.Cmd { return a.testAccount(acct) }},
-			{label: signIn, run: func() tea.Cmd { return a.signInAccount(acct) }},
-			{label: "Tools and skills", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
-			{label: "Usage limits", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
-			{label: toggle, run: func() tea.Cmd { a.toggleAccount(id); return nil }},
+			{label: "Models", key: "M", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
+			{label: "Edit", key: "e", run: func() tea.Cmd { return a.openAccountEditor(acct) }},
+			{label: "Test", key: "t", run: func() tea.Cmd { return a.testAccount(acct) }},
+			{label: signIn, key: "l", run: func() tea.Cmd { return a.signInAccount(acct) }},
+			{label: "Tools and skills", key: "s", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
+			{label: "Usage limits", key: "L", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
+			{label: toggle, key: "d", run: func() tea.Cmd { a.toggleAccount(id); return nil }},
 			{label: "More…", sub: func() []menuItem { return a.accountMoreItems(id) }},
-			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
+			{label: "Delete", key: "x", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
 		}
 		return row, screen
 	}
@@ -152,8 +152,8 @@ func (a *App) accountMoreItems(id string) []menuItem {
 		expose = config.ExposePool
 	}
 	items := []menuItem{
-		{label: "Model names", value: expose, stay: true, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
-		{label: "Prefix", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
+		{label: "Model names", key: "m", value: expose, stay: true, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
+		{label: "Prefix", key: "P", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
 	}
 	if isSubscription(acct) {
 		profile := "isolated"
@@ -161,11 +161,11 @@ func (a *App) accountMoreItems(id string) []menuItem {
 			profile = "host login"
 		}
 		items = append(items,
-			menuItem{label: "Permissions", value: acct.PermissionMode, stay: true, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
-			menuItem{label: "Host profile", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
+			menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, stay: true, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
+			menuItem{label: "Host profile", key: "H", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
 		)
 	}
-	return append(items, menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }})
+	return append(items, menuItem{label: "Rename", key: "r", run: func() tea.Cmd { return a.editAccountName(acct) }})
 }
 
 func (a *App) toggleAccount(id string) {

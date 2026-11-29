@@ -154,12 +154,12 @@ func (a *App) modelMenu(id string) menuBuilder {
 			thinking = "expanded"
 		}
 		screen = []menuItem{
-			{label: "Enable all", run: func() tea.Cmd { a.enableAllModels(); return nil }},
-			{label: "Disable all", run: func() tea.Cmd { a.confirmDisableAllModels(); return nil }},
-			{label: showOff, run: func() tea.Cmd { a.toggleShowHidden(); return nil }},
-			{label: "Names", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), stay: true, run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
-			{label: "Thinking levels", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
-			{label: "Fetch models", run: a.fetchAllModels},
+			{label: "Enable all", key: "E", run: func() tea.Cmd { a.enableAllModels(); return nil }},
+			{label: "Disable all", key: "X", run: func() tea.Cmd { a.confirmDisableAllModels(); return nil }},
+			{label: showOff, key: "H", run: func() tea.Cmd { a.toggleShowHidden(); return nil }},
+			{label: "Names", key: "v", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), stay: true, run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
+			{label: "Thinking levels", key: "t", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
+			{label: "Fetch models", key: "f", run: a.fetchAllModels},
 		}
 		for _, m := range a.srv.Router().ListModels(true) {
 			if m.ID != id {
@@ -170,9 +170,9 @@ func (a *App) modelMenu(id string) menuBuilder {
 				toggle = "Enable"
 			}
 			row = []menuItem{
-				{label: toggle, run: func() tea.Cmd { a.toggleModel(m); return nil }},
-				{label: "Rename", value: router.Label(m), run: func() tea.Cmd { return a.editModelName(m) }},
-				{label: "Alias", value: m.Alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
+				{label: toggle, key: "space", run: func() tea.Cmd { a.toggleModel(m); return nil }},
+				{label: "Rename", key: "r", value: router.Label(m), run: func() tea.Cmd { return a.editModelName(m) }},
+				{label: "Alias", key: "a", value: m.Alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
 			}
 			break
 		}

@@ -12,6 +12,7 @@ import (
 type menuItem struct {
 	label string
 	value string            // current setting, shown after the label
+	key   string            // old shortcut, shown dimmed at the right edge; "" for none
 	run   func() tea.Cmd    // nil when sub is set
 	sub   func() []menuItem // opens a second list instead of running
 	stay  bool              // the value cycles, so the menu stays open to show it
@@ -103,9 +104,10 @@ func (a *App) viewMenu() string {
 	}
 	cardW := clamp(a.width-16, 36, 52)
 	innerW := cardW - 4
-	labelW := 0
+	labelW, keyW := 0, 0
 	for _, it := range m.items {
 		labelW = max(labelW, len([]rune(it.label)))
+		keyW = max(keyW, lipgloss.Width(it.key))
 	}
 
 	var rows []string
@@ -116,15 +118,8 @@ func (a *App) viewMenu() string {
 		}
 		if i == m.cursor {
 			cursorRow = len(rows)
-			line := fmt.Sprintf("> %-*s  %s", labelW, it.label, it.value)
-			rows = append(rows, a.styles.Selected.Width(innerW).Render(truncate(strings.TrimRight(line, " "), innerW)))
-			continue
 		}
-		line := fmt.Sprintf("  %-*s", labelW, it.label)
-		if it.value != "" {
-			line += "  " + a.styles.Muted.Render(truncate(it.value, max(innerW-labelW-4, 4)))
-		}
-		rows = append(rows, line)
+		rows = append(rows, a.menuRow(it, i == m.cursor, labelW, keyW, innerW))
 	}
 
 	// Short terminals show a window of the list around the cursor.
@@ -137,6 +132,39 @@ func (a *App) viewMenu() string {
 
 	lines := append([]string{title, a.styles.Divider.Render(strings.Repeat("─", innerW))}, rows...)
 	return a.styles.Modal.Width(cardW).Render(strings.Join(lines, "\n"))
+}
+
+// menuRow lays out one item on one line: the label and value on the left, cut
+// with an ellipsis before the key, and the key right-aligned to innerW. labelW
+// and keyW are the widest label and key in the menu, so the values and keys
+// line up.
+func (a *App) menuRow(it menuItem, selected bool, labelW, keyW, innerW int) string {
+	textW := innerW
+	if keyW > 0 {
+		textW = innerW - keyW - 2
+	}
+	prefix := "  "
+	base, value, key := lipgloss.NewStyle(), a.styles.Muted, a.styles.KeyDesc
+	if selected {
+		prefix = "> "
+		base, value = a.styles.Selected, a.styles.Selected
+		key = a.styles.Selected.Bold(false).Faint(true)
+	}
+
+	var b strings.Builder
+	head := truncate(prefix+fmt.Sprintf("%-*s", labelW, it.label), textW)
+	b.WriteString(base.Render(head))
+	used := lipgloss.Width(head)
+	if rest := textW - used - 2; it.value != "" && rest > 0 {
+		v := truncate(it.value, rest)
+		b.WriteString(base.Render("  ") + value.Render(v))
+		used += 2 + lipgloss.Width(v)
+	}
+	b.WriteString(base.Render(strings.Repeat(" ", textW-used)))
+	if keyW > 0 {
+		b.WriteString(base.Render("  ") + key.Render(fmt.Sprintf("%*s", keyW, it.key)))
+	}
+	return b.String()
 }
 
 // askConfirm shows a yes/no window and runs fn on yes.
