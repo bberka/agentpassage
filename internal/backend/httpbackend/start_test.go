@@ -17,6 +17,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/testaddr"
 )
 
 // The test binary doubles as the start command. APX_START_HELPER is set only
@@ -71,12 +72,7 @@ func fakeModelServer() http.Handler {
 func stoppedAccount(t *testing.T, mode string) (acct config.AccountConfig, addr, runs string) {
 	t.Helper()
 	t.Setenv("APX_START_HELPER", "1")
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr = l.Addr().String()
-	l.Close()
+	addr = testaddr.Free(t)
 	runs = filepath.Join(t.TempDir(), "runs")
 	return config.AccountConfig{
 		ID: "ollama-local", Backend: "ollama", Name: "local", Kind: config.KindAPIKey,

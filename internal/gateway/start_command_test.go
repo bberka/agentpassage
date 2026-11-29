@@ -18,6 +18,7 @@ import (
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/testaddr"
 )
 
 func fakeLocalModels() http.Handler {
@@ -78,17 +79,6 @@ func postJSON(t *testing.T, url, body string) (int, string) {
 	return resp.StatusCode, string(out)
 }
 
-// freeAddr is a local address nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
 // startCommand is a command for an account's start_command: this test binary,
 // which TestMain turns into a helper that adds a line to the returned file and
 // exits with the given status.
@@ -127,7 +117,7 @@ func TestRequestStartsAStoppedLocalServer(t *testing.T) {
 		{"image", "comfyui", "/v1/images/generations", `{"model":"comfyui/m","prompt":"a lake"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			addr := freeAddr(t)
+			addr := testaddr.Free(t)
 			command, runs := startCommand(t, "0")
 			id := tc.backend + "-local"
 			srv, _, url := startGateway(t, config.AccountConfig{
@@ -192,7 +182,7 @@ func TestFailedStartFailsOverToTheNextAccount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			command, runs := startCommand(t, tc.exit)
 			first := config.AccountConfig{
-				ID: "ollama-first", Name: "first", Backend: "ollama", BaseURL: "http://" + freeAddr(t) + "/v1",
+				ID: "ollama-first", Name: "first", Backend: "ollama", BaseURL: "http://" + testaddr.Free(t) + "/v1",
 				StartCommand: command, StartTimeoutSeconds: 1,
 			}
 			_, logs, url := startGateway(t, first, config.AccountConfig{ID: "ollama-second", Name: "second", Backend: "ollama", BaseURL: second.URL + "/v1"})
@@ -231,7 +221,7 @@ func TestFailedStartFailsOverToTheNextAccount(t *testing.T) {
 // Without a start command nothing changes: the request fails as unreachable,
 // and health counts the account as failing.
 func TestStoppedServerWithoutStartCommandIsUnchanged(t *testing.T) {
-	addr := freeAddr(t)
+	addr := testaddr.Free(t)
 	srv, _, url := startGateway(t, config.AccountConfig{ID: "ollama-local", Name: "local", Backend: "ollama", BaseURL: "http://" + addr + "/v1"})
 	status, body := postJSON(t, url+"/v1/chat/completions", `{"model":"ollama/m","messages":[{"role":"user","content":"hi"}]}`)
 	if status < 500 || !strings.Contains(body, "Can't reach ollama/local at "+addr) {
