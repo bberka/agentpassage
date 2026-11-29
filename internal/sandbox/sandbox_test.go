@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,7 @@ import (
 func TestMain(m *testing.M) {
 	MaybeRunHelper() // the Landlock tests re-run this binary as the helper
 	maybeRunAsParent()
+	maybeRunProbe()
 	os.Exit(m.Run())
 }
 
@@ -239,7 +241,7 @@ func TestCheckFoldersRefusesFoldersThatDefeatTheSandbox(t *testing.T) {
 			}
 		}
 	}
-	if err := CheckFolders(data, []string{project, "~/src"}, []string{"~/go", "/opt/tools"}); err != nil {
+	if err := CheckFolders(data, []string{project, "~/src"}, []string{"~/go", "/opt/tools", "/run/media/user/disk/project"}); err != nil {
 		t.Errorf("ordinary folders were refused: %v", err)
 	}
 
@@ -250,6 +252,70 @@ func TestCheckFoldersRefusesFoldersThatDefeatTheSandbox(t *testing.T) {
 	profile := filepath.Join(data, "profiles", "claude", "work")
 	if argv, _, err := AgentCommand(ModeLandlock, data, profile, []string{"~"}, nil, []string{"agent"}); err == nil || argv != nil {
 		t.Errorf("AgentCommand with the home folder allowed = %v, %v; want a refusal", argv, err)
+	}
+}
+
+// Folders where sockets and devices live: the session bus, the SSH agent, a
+// container daemon and other terminals are all files there, and an agent
+// that can open them acts outside the sandbox.
+func TestCheckFoldersRefusesFoldersThatHoldSockets(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home", "user")
+	project := filepath.Join(home, "src", "project")
+	runtime := filepath.Join(t.TempDir(), "runtime", "user")
+	for _, d := range []string{project, filepath.Join(runtime, "app")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	data := filepath.Join(t.TempDir(), "apx-data")
+	uidRuntime := filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+
+	// folder -> the folder the error must name
+	refused := map[string]string{
+		runtime:                            runtime,
+		filepath.Join(runtime, "app"):      runtime,
+		filepath.Dir(runtime):              runtime, // holds it
+		uidRuntime:                         uidRuntime,
+		filepath.Join(uidRuntime, "gnupg"): uidRuntime,
+		"/run/user":                        uidRuntime,
+		"/run":                             uidRuntime,
+		"/run/docker":                      "/run",
+		"/var/run":                         "/run",
+		"/dev":                             "/dev",
+		"/dev/pts":                         "/dev",
+		"/dev/shm/build":                   "/dev",
+		"/proc":                            "/proc",
+		"/proc/self":                       "/proc",
+		"/sys":                             "/sys",
+		"/sys/fs/cgroup":                   "/sys",
+	}
+	if Resolve("/var/run") != "/run" {
+		refused["/var/run"] = Resolve("/var/run")
+	}
+	for folder, names := range refused {
+		for _, setting := range []string{"sandbox_folders", "sandbox_read_folders"} {
+			write, read := []string{project, folder}, []string(nil)
+			if setting == "sandbox_read_folders" {
+				write, read = []string{project}, []string{folder}
+			}
+			err := CheckFolders(data, write, read)
+			if err == nil {
+				t.Errorf("%s = %q was accepted", setting, folder)
+				continue
+			}
+			// Links are followed first, so /var/run is reported as /run.
+			for _, want := range []string{setting, " " + Resolve(folder) + ",", " " + names + ",", "sockets"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s = %q: error %q does not contain %q", setting, folder, err, want)
+				}
+			}
+		}
+	}
+	allowed := []string{project, "/opt/tools", "/srv/project", "/mnt/disk", "/run/media/user/disk/project", "/running", "/devel/project"}
+	if err := CheckFolders(data, allowed, allowed); err != nil {
+		t.Errorf("ordinary folders were refused: %v", err)
 	}
 }
 

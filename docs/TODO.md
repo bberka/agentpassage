@@ -25,6 +25,7 @@
 - Check whether `apx acp` should forward permission requests to the host when the host sets no mode.
 
 - Agent sandbox: support more agents than Claude ACP (Codex needs its sibling npm package readable; agy, Grok and CLI accounts are unmapped).
+- Agent sandbox: with `landlock`, block connections to socket files outside the allowed folders (Landlock version 9, `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`). Today the X server and session bus sockets stay reachable in that mode.
 - Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
 - Agent sandbox: a toggle and folder list on the Accounts screen. Today it is `config.toml` only.
 - Agent sandbox: check a signed-in Claude account running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).

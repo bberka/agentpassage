@@ -61,10 +61,26 @@ func Command(mode string, pol Policy, argv []string) (wrapped []string, env []st
 		return nil, nil, fmt.Errorf("sandbox %q was asked for but cannot be used here: %w; the agent was not started", mode, err)
 	}
 	if mode == ModeBwrap {
-		return bwrapCommand(pol, argv), nil, nil
+		wrapped := bwrapCommand(pol, argv)
+		if bwrapScoped() {
+			// bwrap keeps the host's network, and with it the host's abstract
+			// unix sockets (X11, the session bus). The helper closes those and
+			// then becomes bwrap.
+			self, err := helperPath()
+			if err != nil {
+				return nil, nil, fmt.Errorf("sandbox: find the apx binary: %w", err)
+			}
+			wrapped = append([]string{self, HelperArg, scopeRule, "--"}, wrapped...)
+		}
+		return wrapped, nil, nil
 	}
 	return landlockCommand(pol, argv)
 }
+
+// scopeRule makes the helper cut the command off from abstract unix sockets
+// and signals outside it, with no file rules, and run it. bwrap makes its own
+// file view and could not do that under Landlock file rules.
+const scopeRule = "scope"
 
 // AgentCommand is Command with the policy every agent gets: its profile and
 // the account's folders writable, and its own runtime and the account's
@@ -85,9 +101,49 @@ func AgentCommand(mode, dataDir, profileDir string, folders, readFolders, argv [
 	return Command(mode, pol, argv)
 }
 
+// socketFolders are where the system keeps sockets and devices. An agent that
+// can open them can talk to the session bus, the SSH agent, a container
+// daemon or another terminal, and so act outside the sandbox.
+var socketFolders = []string{"/run", "/var/run", "/dev", "/proc", "/sys"}
+
+// mountFolders are inside a socket folder but hold only mounted disks, where
+// a project may live.
+var mountFolders = []string{"/run/media", "/run/mount"}
+
+// runtimeFolders are the user's own socket folders: the session bus, the SSH
+// and GPG agents, the Wayland and PipeWire sockets.
+func runtimeFolders() []string {
+	out := []string{Resolve(filepath.Join("/run/user", strconv.Itoa(os.Getuid())))}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" && filepath.IsAbs(dir) {
+		out = append(out, Resolve(dir))
+	}
+	return out
+}
+
+// socketFolder returns the system or runtime folder that f is, holds or is
+// inside, or "" when f is clear of them.
+func socketFolder(f string) string {
+	for _, dir := range runtimeFolders() {
+		if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
+			return dir
+		}
+	}
+	if Inside(f, mountFolders) {
+		return ""
+	}
+	for _, dir := range socketFolders {
+		dir = Resolve(dir) // /var/run is a link to /run
+		if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
+			return dir
+		}
+	}
+	return ""
+}
+
 // CheckFolders refuses allowed folders that would undo the sandbox: the home
-// folder or anything above it, and any folder that holds, or is inside, the
-// apx storage folder, where every account's keys and profiles live.
+// folder or anything above it, any folder that holds, or is inside, the apx
+// storage folder, where every account's keys and profiles live, and the
+// folders where sockets and devices live (see socketFolders).
 func CheckFolders(dataDir string, folders, readFolders []string) error {
 	home, _ := os.UserHomeDir()
 	var protected []string
@@ -109,6 +165,9 @@ func CheckFolders(dataDir string, folders, readFolders []string) error {
 				if Inside(dir, []string{f}) || Inside(f, []string{dir}) {
 					return fmt.Errorf("%s lists %s, which holds or is inside the apx folder %s where every account's keys are kept; list another folder", list.setting, f, dir)
 				}
+			}
+			if dir := socketFolder(f); dir != "" {
+				return fmt.Errorf("%s lists %s, which is, holds or is inside %s, where sockets and devices live (the session bus, the SSH agent, other terminals); an agent that can open them can act outside the sandbox, so list the project folders instead", list.setting, f, dir)
 			}
 		}
 	}
