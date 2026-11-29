@@ -1,5 +1,14 @@
 # Open work
 
+## Free-tier presets
+
+- Check each free provider's terms for use through a proxy or gateway. The terms pages read on 2026-11-29 did not say (Google, OpenRouter, Groq, Cloudflare).
+- Add a Z.AI preset once its OpenAI-compatible base URL and free model list are on its own pages. Its free prices are "Limited-time Free" and it has no published daily limit, and the legal terms page returned 404.
+- Add a Cohere preset only if its trial keys may be used through apx. The trial page says they are for evaluation, and the base URL was not confirmed.
+- Add NVIDIA build.nvidia.com only when its limits are published. The page says free inference, with no limits.
+- Re-check OpenRouter's free daily cap and its default models. Its limits table and models page are rendered in the browser, so their values were not readable on 2026-11-29.
+- Check whether Groq and OpenRouter use free-tier prompts for training. The pages read did not say.
+
 ## Security
 
 - Check whether `apx acp` should forward permission requests to the host when the host sets no mode.

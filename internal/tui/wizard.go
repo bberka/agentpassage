@@ -849,6 +849,9 @@ func (a *App) filteredAddPresets() []descriptors.ProviderPreset {
 	var out []descriptors.ProviderPreset
 	for _, p := range all {
 		hay := strings.ToLower(p.ID + " " + p.Name + " " + p.BaseURL)
+		if p.FreeTier != nil {
+			hay += " free tier"
+		}
 		if strings.Contains(hay, q) {
 			out = append(out, p)
 		}
@@ -945,15 +948,22 @@ func (a *App) buildDraftAccount() (config.AccountConfig, string, error) {
 		if baseURL == "" {
 			return config.AccountConfig{}, "", fmt.Errorf("base URL is required")
 		}
-		preset, _ := a.srv.Registry().GetPreset(a.addBackend)
+		if strings.Contains(baseURL, descriptors.AccountIDPlaceholder) {
+			return config.AccountConfig{}, "", fmt.Errorf("replace %s in the base URL with your account ID", descriptors.AccountIDPlaceholder)
+		}
+		preset, known := a.srv.Registry().GetPreset(a.addBackend)
 		if !preset.KeyOptional && apiKey == "" {
 			return config.AccountConfig{}, "", fmt.Errorf("API key is required for %s", preset.Name)
+		}
+		backend := a.addBackend
+		if known {
+			backend = preset.BackendID()
 		}
 		return config.AccountConfig{
 			ID:             id,
 			Name:           name,
 			Kind:           config.KindAPIKey,
-			Backend:        a.addBackend,
+			Backend:        backend,
 			Enabled:        true,
 			BaseURL:        baseURL,
 			AuthStyle:      a.addAuthStyle,
@@ -1021,6 +1031,9 @@ func (a *App) enterAddStep4Models() (tea.Model, tea.Cmd) {
 	}
 	a.modelPicker = newModelPicker("", "Select Models — "+acct.Backend+"/"+acct.Name, acct.Models, acct.Models)
 	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
+	if preset, ok := a.srv.Registry().GetPreset(a.addBackend); ok && acct.Kind == config.KindAPIKey {
+		a.modelPicker.preselectSuffix = preset.ModelSuffix
+	}
 	a.addStep = 3
 	// For API-key accounts (or Direct CLI accounts with a models command), immediately load models!
 	if acct.Kind == config.KindAPIKey {
@@ -1468,14 +1481,37 @@ func (a *App) viewAddAccountModal() string {
 			for i := start; i < min(start+maxRows, len(presets)); i++ {
 				p := presets[i]
 				nStr := truncate(p.Name, nameW)
-				uStr := truncate(p.BaseURL, urlW)
+				if p.FreeTier == nil {
+					uStr := truncate(p.BaseURL, urlW)
+					if i == a.addListCur {
+						plain := fmt.Sprintf("> %-*s  %s", nameW, nStr, uStr)
+						lines = append(lines, a.styles.Selected.Width(innerW).MaxWidth(innerW).Render(truncate(plain, innerW)))
+					} else {
+						lines = append(lines, a.styles.JoinRow(2,
+							a.styles.PadCell(a.surfaceText("  "+nStr), nameW+2),
+							a.styles.Muted.Render(uStr),
+						))
+					}
+					continue
+				}
+				// Free-tier row: "Free tier" tag, then the catch. A provider that trains on prompts gets a warning.
+				tag := "Free tier"
+				catch := p.FreeTier.Catch
+				if p.FreeTier.TrainsOnPrompts {
+					catch = "Warning: " + catch
+				}
 				if i == a.addListCur {
-					plain := fmt.Sprintf("> %-*s  %s", nameW, nStr, uStr)
+					plain := fmt.Sprintf("> %-*s  %s  %s", nameW, nStr, tag, catch)
 					lines = append(lines, a.styles.Selected.Width(innerW).MaxWidth(innerW).Render(truncate(plain, innerW)))
 				} else {
+					catchStyle := a.styles.Muted
+					if p.FreeTier.TrainsOnPrompts {
+						catchStyle = a.styles.StateWarn
+					}
 					lines = append(lines, a.styles.JoinRow(2,
 						a.styles.PadCell(a.surfaceText("  "+nStr), nameW+2),
-						a.styles.Muted.Render(uStr),
+						a.styles.Highlight.Render(tag),
+						catchStyle.Render(truncate(catch, max(innerW-(nameW+2)-2-len(tag)-2, 10))),
 					))
 				}
 			}

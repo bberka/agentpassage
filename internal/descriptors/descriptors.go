@@ -226,21 +226,23 @@ func (r *Registry) GetPreset(id string) (ProviderPreset, bool) {
 
 func (r *Registry) ListPresets() []ProviderPreset {
 	order := map[string]int{
-		"deepseek":   1,
-		"openrouter": 2,
-		"openai":     3,
-		"anthropic":  4,
-		"google":     5,
-		"groq":       6,
-		"together":   7,
-		"mistral":    8,
-		"xai":        9,
-		"ollama":     10,
-		"lmstudio":   11,
-		"llamacpp":   12,
-		"vllm":       13,
-		"comfyui":    14,
-		"custom":     99,
+		"deepseek":        1,
+		"openrouter":      2,
+		"openrouter-free": 3,
+		"openai":          4,
+		"anthropic":       5,
+		"google":          6,
+		"groq":            7,
+		"cloudflare":      8,
+		"together":        9,
+		"mistral":         10,
+		"xai":             11,
+		"ollama":          12,
+		"lmstudio":        13,
+		"llamacpp":        14,
+		"vllm":            15,
+		"comfyui":         16,
+		"custom":          99,
 	}
 	out := make([]ProviderPreset, 0, len(r.presets))
 	for _, p := range r.presets {

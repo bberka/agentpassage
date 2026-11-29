@@ -18,6 +18,8 @@ Configured per model pattern (`agy/*`, `deepseek/deepseek-chat`, or `*`) on the 
 | `sticky` | Keeps a session (`X-Apx-Session` or `user`) pinned to one account; new sessions start on the primary account (never alternating/rotating). | Enabled by default |
 | `manual` | Routes to the exact account named in `<backend>/<account>/<model>` or `<prefix><model>`. | Enabled by default |
 | `most-quota` | Picks the eligible account with the lowest quota use for the requested model. Ties keep account order. | No opt-in required |
+
+**Free-first OpenRouter route:** add the free-only OpenRouter account first and the paid OpenRouter account second. Both use the `openrouter` backend, so `openrouter/<model>:free` goes to the free account, and `failover` moves it to the paid account when the free daily cap returns 429. The paid account then spends credits, so skip that second account if you want free calls only. Providers with different free models (Google, Groq, Cloudflare) do not share model IDs, so they do not fail over to each other.
 | `fastest` | Picks the eligible account with the lowest recent average latency. An account with no measurement yet goes first. | No opt-in required |
 | `round-robin` | Rotates new threads/requests across eligible accounts. Intended for API-key pools. | **Blocked unless explicitly opted in** (ban-risk confirmation required) |
 | `least-busy` | Picks the eligible account with the fewest in-flight requests. Intended for API-key pools. | **Blocked unless explicitly opted in** (ban-risk confirmation required) |
