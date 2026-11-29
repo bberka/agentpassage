@@ -87,6 +87,13 @@ func TestHelperGatewayACPProcess(t *testing.T) {
 		case "session/new":
 			var payload map[string]any
 			switch mode {
+			case "opencode_catalog":
+				payload = map[string]any{
+					"sessionId": "gw-sess-opencode",
+					"configOptions": []map[string]any{
+						modelOpt("opencode/beam-free", "opencode/beam-free", "opencode/big-pickle", "ollama/dolphin-llama3:8b"),
+					},
+				}
 			case "account_wide":
 				payload = map[string]any{
 					"sessionId": "gw-sess-wide",

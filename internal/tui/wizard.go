@@ -1020,6 +1020,7 @@ func (a *App) enterAddStep4Models() (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	a.modelPicker = newModelPicker("", "Select Models — "+acct.Backend+"/"+acct.Name, acct.Models, acct.Models)
+	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
 	a.addStep = 3
 	// For API-key accounts (or Direct CLI accounts with a models command), immediately load models!
 	if acct.Kind == config.KindAPIKey {
