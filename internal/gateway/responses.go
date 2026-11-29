@@ -53,19 +53,24 @@ func (rs *responsesStore) put(id string, h storedResponse) {
 }
 
 type openAIResponsesRequest struct {
-	Model              string          `json:"model"`
-	Input              json.RawMessage `json:"input"`
-	Instructions       string          `json:"instructions,omitempty"`
-	PreviousResponseID string          `json:"previous_response_id,omitempty"`
-	Stream             bool            `json:"stream,omitempty"`
-	Temperature        *float64        `json:"temperature,omitempty"`
-	MaxOutputTokens    int             `json:"max_output_tokens,omitempty"`
-	User               string          `json:"user,omitempty"`
+	Model              string            `json:"model"`
+	Input              json.RawMessage   `json:"input"`
+	Instructions       string            `json:"instructions,omitempty"`
+	PreviousResponseID string            `json:"previous_response_id,omitempty"`
+	Stream             bool              `json:"stream,omitempty"`
+	Temperature        *float64          `json:"temperature,omitempty"`
+	MaxOutputTokens    int               `json:"max_output_tokens,omitempty"`
+	User               string            `json:"user,omitempty"`
+	Tools              []json.RawMessage `json:"tools,omitempty"`
+	ToolChoice         json.RawMessage   `json:"tool_choice,omitempty"`
 	Reasoning          *struct {
 		Effort string `json:"effort,omitempty"`
 	} `json:"reasoning,omitempty"`
 }
 
+// parseResponsesInput turns Responses API input items into apx messages. Tool
+// call items become assistant tool calls and function_call_output items become
+// "tool" messages, which is what OpenAI-compatible backends understand.
 func parseResponsesInput(raw json.RawMessage) []backend.Message {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -76,15 +81,49 @@ func parseResponsesInput(raw json.RawMessage) []backend.Message {
 		return []backend.Message{{Role: "user", Content: asStr}}
 	}
 	var items []struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-		Text    string          `json:"text"`
+		Type      string          `json:"type"`
+		Role      string          `json:"role"`
+		Content   json.RawMessage `json:"content"`
+		Text      string          `json:"text"`
+		ID        string          `json:"id"`
+		CallID    string          `json:"call_id"`
+		Name      string          `json:"name"`
+		Arguments string          `json:"arguments"`
+		Output    json.RawMessage `json:"output"`
 	}
 	if json.Unmarshal(raw, &items) != nil {
 		return nil
 	}
 	out := make([]backend.Message, 0, len(items))
+	var calls []backend.ToolCall
+	flushCalls := func() {
+		if len(calls) > 0 {
+			out = append(out, backend.Message{Role: "assistant", ToolCalls: calls})
+			calls = nil
+		}
+	}
 	for _, it := range items {
+		switch it.Type {
+		case "function_call":
+			// The call_id is what a function_call_output answers; the item id
+			// is only this response's handle for the same call.
+			id := it.CallID
+			if id == "" {
+				id = it.ID
+			}
+			calls = append(calls, backend.ToolCall{ID: id, Name: it.Name, Arguments: it.Arguments})
+			continue
+		case "function_call_output":
+			flushCalls()
+			text, atts := parseContent(it.Output, "\n")
+			out = append(out, backend.Message{Role: "tool", ToolCallID: it.CallID, Content: text, Attachments: atts})
+			continue
+		case "reasoning", "item_reference":
+			// Reasoning items are opaque server state and references point at
+			// items the model already saw.
+			continue
+		}
+		flushCalls()
 		role := it.Role
 		switch role {
 		case "":
@@ -101,7 +140,43 @@ func parseResponsesInput(raw json.RawMessage) []backend.Message {
 			out = append(out, backend.Message{Role: role, Content: text, Attachments: atts})
 		}
 	}
+	flushCalls()
 	return out
+}
+
+// parseResponsesTools reads the Responses API's flat function tool format and
+// its tool_choice value.
+func parseResponsesTools(tools []json.RawMessage, choice json.RawMessage) ([]backend.Tool, backend.ToolChoice) {
+	var out []backend.Tool
+	for _, raw := range tools {
+		var t struct {
+			Type        string          `json:"type"`
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+		}
+		if json.Unmarshal(raw, &t) != nil || t.Name == "" {
+			continue
+		}
+		// Built-in provider tools (web_search, file_search and the like) have
+		// no schema another provider could run.
+		if t.Type != "" && t.Type != "function" {
+			continue
+		}
+		out = append(out, backend.Tool{Name: t.Name, Description: t.Description, Schema: t.Parameters})
+	}
+	var mode string
+	if json.Unmarshal(choice, &mode) == nil {
+		return out, backend.ToolChoice{Mode: mode}
+	}
+	var named struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(choice, &named) == nil && named.Name != "" && (named.Type == "" || named.Type == "function") {
+		return out, backend.ToolChoice{Mode: backend.ToolChoiceNamed, Name: named.Name}
+	}
+	return out, backend.ToolChoice{}
 }
 
 // handleOpenAIResponses implements OpenAI's Responses API (`POST /v1/responses`),
@@ -152,6 +227,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		effort = router.NormalizeEffort(req.Reasoning.Effort)
 	}
 	project := projectFromRequest(r)
+	tools, toolChoice := parseResponsesTools(req.Tools, req.ToolChoice)
 
 	respID := fmt.Sprintf("resp_%d", time.Now().UnixNano())
 	msgID := fmt.Sprintf("msg_%d", time.Now().UnixNano())
@@ -182,6 +258,9 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		SessionKey:      session,
 		SharedSession:   shared,
 		Cwd:             headerFirst(r, "X-Apx-Cwd", "X-Acpx-Cwd"),
+		HasTools:        len(req.Tools) > 0,
+		Tools:           tools,
+		ToolChoice:      toolChoice,
 	}
 	setConversation(&chatReq, r)
 	chatReq.Conversation = named
@@ -204,9 +283,8 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
 		return
 	}
-	if imageErr := chatModelError(plan); imageErr != nil {
-		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, imageErr)
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", imageErr.Error())
+	if plan.IsImage() {
+		s.handleImageChatResponses(w, r, plan, project, principal, chatReq, respID, msgID, createdAt, start)
 		return
 	}
 
@@ -239,32 +317,111 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 				"output":     []any{},
 			},
 		})
-		// Clients such as Codex ignore text deltas until the item they belong to is open.
+	}
+
+	nextOutputIndex := 0
+	msgOpened := false
+	msgOutputIndex := 0
+	// Clients such as Codex ignore text deltas until the item they belong to is open.
+	openMessage := func() {
+		if msgOpened {
+			return
+		}
+		msgOpened = true
+		msgOutputIndex = nextOutputIndex
+		nextOutputIndex++
 		writeRespSSE("response.output_item.added", map[string]any{
 			"type":         "response.output_item.added",
-			"output_index": 0,
+			"output_index": msgOutputIndex,
 			"item": map[string]any{
 				"id": msgID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{},
 			},
 		})
 		writeRespSSE("response.content_part.added", map[string]any{
-			"type": "response.content_part.added", "item_id": msgID, "output_index": 0, "content_index": 0,
+			"type": "response.content_part.added", "item_id": msgID, "output_index": msgOutputIndex, "content_index": 0,
 			"part": map[string]any{"type": "output_text", "text": ""},
+		})
+	}
+
+	type toolItem struct {
+		index       int
+		outputIndex int
+		itemID      string
+		callID      string
+		name        strings.Builder
+		args        strings.Builder
+		opened      bool
+	}
+	toolItems := map[int]*toolItem{}
+	var toolOrder []*toolItem
+	var calls []backend.ToolCall
+	openTool := func(it *toolItem) {
+		if it.opened {
+			return
+		}
+		it.opened = true
+		writeRespSSE("response.output_item.added", map[string]any{
+			"type":         "response.output_item.added",
+			"output_index": it.outputIndex,
+			"item": map[string]any{
+				"id": it.itemID, "type": "function_call", "status": "in_progress",
+				"call_id": toolCallID(it.callID, it.index), "name": it.name.String(), "arguments": "",
+			},
+		})
+	}
+	writeArgsDelta := func(it *toolItem, delta string) {
+		if delta == "" {
+			return
+		}
+		writeRespSSE("response.function_call_arguments.delta", map[string]any{
+			"type": "response.function_call_arguments.delta", "item_id": it.itemID,
+			"output_index": it.outputIndex, "delta": delta,
 		})
 	}
 
 	var textSB strings.Builder
 	res, err := s.streamPlan(r.Context(), plan, project, chatReq, func(ch backend.StreamChunk) error {
 		if ch.Delta != "" {
+			if req.Stream {
+				openMessage()
+			}
 			textSB.WriteString(ch.Delta)
 			if req.Stream {
 				writeRespSSE("response.output_text.delta", map[string]any{
 					"type":          "response.output_text.delta",
 					"item_id":       msgID,
-					"output_index":  0,
+					"output_index":  msgOutputIndex,
 					"content_index": 0,
 					"delta":         ch.Delta,
 				})
+			}
+		}
+		for _, d := range ch.ToolCalls {
+			calls = backend.MergeToolCall(calls, d)
+			it := toolItems[d.Index]
+			if it == nil {
+				it = &toolItem{index: d.Index, outputIndex: nextOutputIndex, itemID: responseFunctionItemID(respID, d.Index)}
+				nextOutputIndex++
+				toolItems[d.Index] = it
+				toolOrder = append(toolOrder, it)
+			}
+			if d.ID != "" {
+				it.callID = d.ID
+			}
+			if d.Name != "" {
+				it.name.WriteString(d.Name)
+			}
+			it.args.WriteString(d.Arguments)
+			if !req.Stream {
+				continue
+			}
+			// Open the item once its name is known, then stream the arguments.
+			// Arguments that arrived before the name go out in the first delta.
+			if !it.opened && it.name.Len() > 0 {
+				openTool(it)
+				writeArgsDelta(it, it.args.String())
+			} else if it.opened && d.Arguments != "" {
+				writeArgsDelta(it, d.Arguments)
 			}
 		}
 		return nil
@@ -282,7 +439,11 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 			estimated = true
 		}
 		if u.CompletionTokens == 0 {
-			u.CompletionTokens = usage.EstimateTokens(replyText)
+			completionText := replyText
+			for _, c := range calls {
+				completionText += c.Arguments
+			}
+			u.CompletionTokens = usage.EstimateTokens(completionText)
 			estimated = true
 		}
 		if u.TotalTokens == 0 {
@@ -333,31 +494,93 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	globalRespStore.put(sessionScope(principal, respID), storedResponse{
-		messages: append(history, backend.Message{Role: "assistant", Content: replyText}),
+		messages: append(history, backend.Message{Role: "assistant", Content: replyText, ToolCalls: calls}),
 		session:  session,
 	})
-	obj := buildOpenAIResponseObj(respID, msgID, req.Model, replyText, createdAt, u)
+	obj := buildOpenAIResponseObj(respID, msgID, req.Model, replyText, createdAt, u, calls)
 	if !req.Stream {
 		writeJSON(w, http.StatusOK, obj)
 		return
 	}
-	writeRespSSE("response.output_text.done", map[string]any{
-		"type": "response.output_text.done", "item_id": msgID, "output_index": 0, "content_index": 0, "text": replyText,
-	})
-	writeRespSSE("response.content_part.done", map[string]any{
-		"type": "response.content_part.done", "item_id": msgID, "output_index": 0, "content_index": 0,
-		"part": map[string]any{"type": "output_text", "text": replyText},
-	})
-	writeRespSSE("response.output_item.done", map[string]any{
-		"type": "response.output_item.done", "output_index": 0,
-		"item": obj["output"].([]map[string]any)[0],
-	})
+	if msgOpened {
+		writeRespSSE("response.output_text.done", map[string]any{
+			"type": "response.output_text.done", "item_id": msgID, "output_index": msgOutputIndex, "content_index": 0, "text": replyText,
+		})
+		writeRespSSE("response.content_part.done", map[string]any{
+			"type": "response.content_part.done", "item_id": msgID, "output_index": msgOutputIndex, "content_index": 0,
+			"part": map[string]any{"type": "output_text", "text": replyText},
+		})
+		writeRespSSE("response.output_item.done", map[string]any{
+			"type": "response.output_item.done", "output_index": msgOutputIndex,
+			"item": responseMessageItem(msgID, replyText),
+		})
+	}
+	for _, it := range toolOrder {
+		if !it.opened {
+			openTool(it)
+			writeArgsDelta(it, it.args.String())
+		}
+		args := normalizeToolArguments(it.args.String())
+		writeRespSSE("response.function_call_arguments.done", map[string]any{
+			"type": "response.function_call_arguments.done", "item_id": it.itemID,
+			"output_index": it.outputIndex, "arguments": args,
+		})
+		writeRespSSE("response.output_item.done", map[string]any{
+			"type": "response.output_item.done", "output_index": it.outputIndex,
+			"item": functionCallItem(it.itemID, it.callID, it.name.String(), args, "completed", it.index),
+		})
+	}
 	writeRespSSE("response.completed", map[string]any{"type": "response.completed", "response": obj})
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
-func buildOpenAIResponseObj(respID, msgID, model, text string, createdAt int64, u backend.Usage) map[string]any {
+func responseMessageItem(msgID, text string) map[string]any {
+	return map[string]any{
+		"id":     msgID,
+		"type":   "message",
+		"role":   "assistant",
+		"status": "completed",
+		"content": []map[string]any{
+			{
+				"type": "output_text",
+				"text": text,
+			},
+		},
+	}
+}
+
+func responseFunctionItemID(respID string, index int) string {
+	return fmt.Sprintf("fc_%s_%d", respID, index)
+}
+
+func normalizeToolArguments(arguments string) string {
+	if strings.TrimSpace(arguments) == "" || !json.Valid([]byte(arguments)) {
+		return "{}"
+	}
+	return arguments
+}
+
+func functionCallItem(itemID, callID, name, arguments, status string, index int) map[string]any {
+	return map[string]any{
+		"id":        itemID,
+		"type":      "function_call",
+		"status":    status,
+		"call_id":   toolCallID(callID, index),
+		"name":      name,
+		"arguments": arguments,
+	}
+}
+
+func buildOpenAIResponseObj(respID, msgID, model, text string, createdAt int64, u backend.Usage, calls []backend.ToolCall) map[string]any {
+	output := make([]map[string]any, 0, 1+len(calls))
+	if text != "" || len(calls) == 0 {
+		output = append(output, responseMessageItem(msgID, text))
+	}
+	for i, c := range calls {
+		output = append(output, functionCallItem(
+			responseFunctionItemID(respID, i), c.ID, c.Name, normalizeToolArguments(c.Arguments), "completed", i))
+	}
 	return map[string]any{
 		"id":          respID,
 		"object":      "response",
@@ -365,20 +588,7 @@ func buildOpenAIResponseObj(respID, msgID, model, text string, createdAt int64, 
 		"status":      "completed",
 		"model":       model,
 		"output_text": text,
-		"output": []map[string]any{
-			{
-				"id":     msgID,
-				"type":   "message",
-				"role":   "assistant",
-				"status": "completed",
-				"content": []map[string]any{
-					{
-						"type": "output_text",
-						"text": text,
-					},
-				},
-			},
-		},
+		"output":      output,
 		"usage": map[string]int{
 			"input_tokens":  u.PromptTokens,
 			"output_tokens": u.CompletionTokens,

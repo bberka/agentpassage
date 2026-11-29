@@ -127,6 +127,12 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			logs.Warn("tools", err.Error())
 		}
 	}
+	// Local server starts and stops are shared with other apx processes
+	// through files in the data dir.
+	if err := s.httpBE.SetStateDir(dataDir); err != nil && logs != nil {
+		logs.Warn("system", err.Error())
+	}
+	s.httpBE.SetIdleAccounts(cfg.Accounts)
 	s.health = health.New(
 		func() []config.AccountConfig {
 			s.mu.RLock()
@@ -144,8 +150,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 					s.recordEffortProbe(acct.ID)
 				}
 				replaceEfforts := acct.Kind == config.KindACP && res.EffortsComplete
-				if len(res.Models) > 0 || len(res.Labels) > 0 || len(res.Efforts) > 0 || replaceEfforts {
-					s.persistAccountMetadata(acct.ID, res.Models, res.Labels, res.Efforts, replaceEfforts)
+				if len(res.Models) > 0 || len(res.Labels) > 0 || len(res.Efforts) > 0 || len(res.ModelMeta) > 0 || replaceEfforts {
+					s.persistAccountMetadata(acct.ID, res.Models, res.Labels, res.Efforts, replaceEfforts, res.ModelMeta)
 				}
 			}
 			return res.Models, err
@@ -190,8 +196,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	}
 	s.httpBE.SetHeaderHook(s.quota.RecordHTTPHeaders)
 	if logs != nil {
-		s.httpBE.SetStartLog(func(acct config.AccountConfig, message string, err error) {
-			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "start", Account: acct.Backend + "/" + acct.Name, Message: message}
+		s.httpBE.SetServerLog(func(acct config.AccountConfig, message string, err error) {
+			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "server", Account: acct.Backend + "/" + acct.Name, Message: message}
 			if err != nil {
 				e.Level, e.Error = logbuf.LevelWarn, err.Error()
 			}
@@ -368,6 +374,7 @@ func (s *Server) installConfig(cfg *config.Config) {
 	}
 	s.router.UpdateConfig(fresh)
 	s.pool.SyncAccounts(fresh.Accounts)
+	s.httpBE.SetIdleAccounts(fresh.Accounts)
 	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
 	if s.health != nil {
 		s.health.UpdateConfig(fresh.Health)
@@ -955,7 +962,7 @@ func sameModelSet(a, b []string) bool {
 	return true
 }
 
-func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string, replaceEfforts bool) {
+func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string, replaceEfforts bool, meta map[string]config.ModelMeta) {
 	s.mu.Lock()
 	idx := -1
 	for i := range s.cfg.Accounts {
@@ -973,6 +980,13 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	acct.Models = append([]string(nil), acct.Models...)
 	acct.AvailableModels = append([]string(nil), acct.AvailableModels...)
 	acct.DisabledModels = append([]string(nil), acct.DisabledModels...)
+	if acct.ModelMeta != nil {
+		cp := make(map[string]config.ModelMeta, len(acct.ModelMeta))
+		for k, v := range acct.ModelMeta {
+			cp[k] = v
+		}
+		acct.ModelMeta = cp
+	}
 	if acct.ModelLabels != nil {
 		cp := make(map[string]string, len(acct.ModelLabels))
 		for k, v := range acct.ModelLabels {
@@ -997,6 +1011,9 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 			strings.Join(acct.Models, "\x00") != prevModels {
 			changed = true
 		}
+	}
+	if acct.MergeModelMeta(meta) {
+		changed = true
 	}
 	if acct.MergeModelLabels(labels) {
 		changed = true
@@ -1042,6 +1059,7 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 			if len(models) > 0 {
 				disk.Accounts[i].MergeDiscoveredModels(models, disk.Accounts...)
 			}
+			disk.Accounts[i].MergeModelMeta(meta)
 			disk.Accounts[i].MergeModelLabels(labels)
 			if replaceEfforts {
 				disk.Accounts[i].ReplaceModelEfforts(efforts)
@@ -1054,18 +1072,22 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	})
 }
 
-// FetchModelsWithKey fetches all available models from an API-key, ACP, or direct CLI backend.
-func (s *Server) FetchModelsWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) ([]string, error) {
+// DiscoverAccountWithKey is DiscoverAccount for a draft account whose key is
+// not stored yet. It lists models only; agent accounts keep the old no-probe
+// path.
+func (s *Server) DiscoverAccountWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
 	switch acct.Kind {
 	case config.KindACP:
-		return s.acpBE.TestAccount(ctx, acct)
+		models, err := s.acpBE.TestAccount(ctx, acct)
+		return backend.DiscoveryResult{Models: models}, err
 	case config.KindCLI:
-		return s.cliBE.TestAccount(ctx, acct)
+		models, err := s.cliBE.TestAccount(ctx, acct)
+		return backend.DiscoveryResult{Models: models}, err
 	default:
 		if apiKey == "" {
 			apiKey, _ = s.secrets.Get(acct.ID)
 		}
-		return s.httpBE.TestAccount(ctx, acct, apiKey)
+		return s.httpBE.DiscoverAccount(ctx, acct, apiKey)
 	}
 }
 
@@ -1407,9 +1429,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
 		return
 	}
-	if imageErr := chatModelError(plan); imageErr != nil {
-		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, imageErr)
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", imageErr.Error())
+	if plan.IsImage() {
+		s.handleImageChatCompletion(w, r, plan, project, principal, chatReq, start)
 		return
 	}
 	chatReq.UpstreamModel = plan.UpstreamModel
@@ -1822,9 +1843,15 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		return
 	}
 	keyName := "local-admin"
+	keyID := ""
 	if r != nil {
-		if p := principalFromContext(r.Context()); p != nil && p.KeyName != "" {
-			keyName = p.KeyName
+		if p := principalFromContext(r.Context()); p != nil {
+			if p.KeyName != "" {
+				keyName = p.KeyName
+			}
+			if p.Client != nil {
+				keyID = p.Client.ID
+			}
 		}
 	}
 	endpoint := ""
@@ -1838,6 +1865,7 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		Model:            model,
 		Endpoint:         endpoint,
 		APIKey:           keyName,
+		APIKeyID:         keyID,
 		Project:          projectFromRequest(r),
 		Status:           status,
 		DurationMs:       time.Since(start).Milliseconds(),
@@ -1848,6 +1876,12 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		CacheWriteTokens: u.CacheWriteTokens,
 		Estimated:        estimated,
 	})
+}
+
+// recordMediaUsage records a successful image or audio request. Media requests
+// carry no tokens, so the cost comes from the model's flat per-request price.
+func (s *Server) recordMediaUsage(r *http.Request, model, acct, backendID string, status int, start time.Time) {
+	s.recordUsageForRequest(r, model, acct, backendID, status, start, backend.Usage{}, true)
 }
 
 func estimateMessagesTokens(msgs []backend.Message) int {

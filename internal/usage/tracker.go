@@ -18,6 +18,7 @@ type Record struct {
 	Model            string    `json:"model"`
 	Endpoint         string    `json:"endpoint"`
 	APIKey           string    `json:"api_key,omitempty"`
+	APIKeyID         string    `json:"api_key_id,omitempty"`
 	Project          string    `json:"project,omitempty"`
 	Status           int       `json:"status"`
 	DurationMs       int64     `json:"duration_ms"`
@@ -128,6 +129,11 @@ type Tracker struct {
 	version uint64
 	cache   map[string]cachedSummary
 	offset  int64 // bytes of the usage file already loaded
+	// keyDay and keyMonth keep per-key spend per calendar day and month. They
+	// are separate from records so the in-memory ring buffer (maxInMemoryRecords)
+	// cannot drop older spend and undercount a busy month.
+	keyDay   map[string]float64 // "keyID\x00YYYY-MM-DD" -> USD
+	keyMonth map[string]float64 // "keyID\x00YYYY-MM"   -> USD
 }
 
 func New(dataDir string) *Tracker {
@@ -174,6 +180,7 @@ func (t *Tracker) syncLocked() {
 		return
 	} else if info.Size() < t.offset {
 		t.offset, t.records = 0, t.records[:0] // truncated or replaced
+		t.keyDay, t.keyMonth = nil, nil
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
 		return
@@ -187,8 +194,7 @@ func (t *Tracker) syncLocked() {
 		t.offset += int64(len(line))
 		var rec Record
 		if json.Unmarshal(line, &rec) == nil && !rec.Time.IsZero() {
-			t.records = append(t.records, rec)
-			t.version++
+			t.addRecordLocked(rec)
 		}
 	}
 	t.trimLocked()
@@ -198,6 +204,47 @@ func (t *Tracker) trimLocked() {
 	if len(t.records) > maxInMemoryRecords {
 		t.records = t.records[len(t.records)-maxInMemoryRecords:]
 	}
+}
+
+// spendKeyID is the key a record is charged to: the stable key ID when known,
+// else the key name (legacy records written before IDs were recorded).
+func spendKeyID(rec Record) string {
+	if rec.APIKeyID != "" {
+		return rec.APIKeyID
+	}
+	return rec.APIKey
+}
+
+// spendBucket joins a key and a calendar period ("2006-01" or "2006-01-02")
+// into one map key. The \x00 separator cannot appear in a key ID or a period.
+func spendBucket(key, period string) string {
+	return key + "\x00" + period
+}
+
+// addRecordLocked appends a record and folds its cost into the per-key day and
+// month aggregates, which the ring-buffer trim never touches.
+func (t *Tracker) addRecordLocked(rec Record) {
+	t.records = append(t.records, rec)
+	t.version++
+	key := spendKeyID(rec)
+	if key == "" {
+		return
+	}
+	usd, ok := rec.cost()
+	if !ok {
+		return
+	}
+	loc := rec.Time.Location()
+	day := time.Date(rec.Time.Year(), rec.Time.Month(), rec.Time.Day(), 0, 0, 0, 0, loc).Format("2006-01-02")
+	month := time.Date(rec.Time.Year(), rec.Time.Month(), 1, 0, 0, 0, 0, loc).Format("2006-01")
+	if t.keyDay == nil {
+		t.keyDay = make(map[string]float64)
+	}
+	if t.keyMonth == nil {
+		t.keyMonth = make(map[string]float64)
+	}
+	t.keyDay[spendBucket(key, day)] += usd
+	t.keyMonth[spendBucket(key, month)] += usd
 }
 
 // Refresh picks up records other processes have written.
@@ -228,42 +275,40 @@ func (t *Tracker) Record(rec Record) {
 			}
 		}
 	}
-	t.records = append(t.records, rec)
+	t.addRecordLocked(rec)
 	t.trimLocked()
-	t.version++
 }
 
 // KeySpend returns what an API key has spent since dayStart and since
-// monthStart, priced the way summaries price it.
-func (t *Tracker) KeySpend(key string, dayStart, monthStart time.Time) (day, month float64) {
+// monthStart, priced the way summaries price it. Spend is matched by the
+// key's stable ID so a rename keeps it; legacy records without an ID still
+// match by the key's current name.
+func (t *Tracker) KeySpend(keyID, keyName string, dayStart, monthStart time.Time) (day, month float64) {
 	t.Refresh()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	for i := range t.records {
-		r := &t.records[i]
-		if r.APIKey != key || r.Time.Before(monthStart) {
-			continue
-		}
-		usd, _ := r.cost()
-		month += usd
-		if !r.Time.Before(dayStart) {
-			day += usd
-		}
+	day = t.keyDay[spendBucket(keyID, dayStart.Format("2006-01-02"))]
+	month = t.keyMonth[spendBucket(keyID, monthStart.Format("2006-01"))]
+	if keyName != "" && keyName != keyID {
+		day += t.keyDay[spendBucket(keyName, dayStart.Format("2006-01-02"))]
+		month += t.keyMonth[spendBucket(keyName, monthStart.Format("2006-01"))]
 	}
 	return day, month
 }
 
 // cost prices a record from its token counts with the current price table.
+// Image and audio requests carry no tokens, so they fall back to a flat
+// per-request reference price.
 func (r Record) cost() (float64, bool) {
-	if r.TotalTokens == 0 {
-		return 0, false
+	if r.TotalTokens > 0 {
+		return EstimateCostUSD(r.Model, Tokens{
+			Prompt:     r.PromptTokens,
+			CacheRead:  r.CacheReadTokens,
+			CacheWrite: r.CacheWriteTokens,
+			Completion: r.CompletionTokens,
+		}, r.Time)
 	}
-	return EstimateCostUSD(r.Model, Tokens{
-		Prompt:     r.PromptTokens,
-		CacheRead:  r.CacheReadTokens,
-		CacheWrite: r.CacheWriteTokens,
-		Completion: r.CompletionTokens,
-	}, r.Time)
+	return requestPrice(r.Model)
 }
 
 // EstimateTokens provides a lightweight ~4 chars/token estimate when streaming ACP/CLI backends omit usage counts.

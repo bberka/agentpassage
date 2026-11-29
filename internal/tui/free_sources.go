@@ -105,6 +105,13 @@ func (a *App) viewFreeSourcesModal() string {
 		} else {
 			lines = append(lines, "  "+row)
 		}
+		for _, m := range r.Models {
+			note := m.State
+			if m.Note != "" {
+				note += ": " + m.Note
+			}
+			lines = append(lines, a.styles.Muted.Render(truncate("    "+m.ID+"  "+note, innerW)))
+		}
 	}
 	if a.freeConfirm && a.freeCursor < len(a.freeRows) {
 		if d := a.freeRows[a.freeCursor].Install; d != nil {

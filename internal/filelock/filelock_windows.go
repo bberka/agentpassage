@@ -1,6 +1,6 @@
 //go:build windows
 
-package config
+package filelock
 
 import (
 	"errors"
@@ -27,7 +27,7 @@ func lockFile(f *os.File) error {
 	err := callLock(procLockFileEx, f, true)
 	var errno syscall.Errno
 	if errors.As(err, &errno) && errno == errorLockViolation {
-		return errLockBusy
+		return ErrBusy
 	}
 	return err
 }
@@ -55,15 +55,16 @@ func callLock(proc *syscall.LazyProc, f *os.File, lock bool) error {
 			0,
 			1,
 			0,
+			0,
 			uintptr(unsafe.Pointer(&ol)),
 		)
 	}
 	runtime.KeepAlive(&ol)
 	if r == 0 {
 		if err == nil || err == syscall.Errno(0) {
-			return fmt.Errorf("lock config")
+			return fmt.Errorf("lock file")
 		}
-		return fmt.Errorf("lock config: %w", err)
+		return fmt.Errorf("lock file: %w", err)
 	}
 	return nil
 }

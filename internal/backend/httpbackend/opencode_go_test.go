@@ -20,18 +20,33 @@ import (
 const goModelList = `{"object":"list","data":[
  {"id":"kimi-k3","object":"model","name":"Kimi K3","type":"chat",
   "capabilities":{"reasoning":{"supported":true,"effort":["max"]}},"limit":{"context":262144},
+  "cost":{"text":{"input":{"price":3},"output":{"price":15}}},
   "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},
  {"id":"claude-haiku-5-5","object":"model","name":"Claude Haiku 5.5","type":"chat",
   "capabilities":{"reasoning":{"supported":true,"toggle":true,"effort":["low","medium","high","xhigh","max"]}},
+  "cost":{"text":{"input":{"price":0.1},"output":{"price":0.5}}},
   "api":{"messages":{"base_url":"https://opencode.ai/inference/go/anthropic/v1"}}},
  {"id":"kimi-k2.7-code","object":"model","name":"Kimi K2.7 Code","type":"chat",
   "capabilities":{"reasoning":{"supported":true}},
+  "cost":{"text":{"input":{"price":0.95},"output":{"price":4}}},
+  "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},
+ {"id":"beam-free","object":"model","name":"Beam Free","type":"chat",
+  "capabilities":{"reasoning":{"supported":true}},
+  "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+  "go":{"training":false},
+  "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},
+ {"id":"iceman-contributor-free","object":"model","name":"Iceman Contributor Free","type":"chat",
+  "capabilities":{"reasoning":{"supported":true}},
+  "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+  "go":{"training":true},
   "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},
  {"id":"jev-1.14","object":"model","name":"Jev 1.14","type":"decision",
   "capabilities":{"reasoning":{"supported":false}},
+  "cost":{"text":{"input":{"price":0.042},"output":{"price":0}}},
   "api":{"systemone":{"base_url":"https://opencode.ai/inference/go/systemone/v1"}}},
  {"id":"text-embedding-3-small","object":"model","name":"text-embedding-3-small","type":"embedding",
   "capabilities":{"reasoning":{"supported":false}},
+  "cost":{"text":{"input":{"price":0.02},"output":{"price":0}}},
   "api":{"embeddings":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}
 ]}`
 
@@ -115,15 +130,24 @@ func TestOpenCodeGoModelListURLAndChatOnly(t *testing.T) {
 	if got := up.reqs[0].Header.Get("User-Agent"); got != userAgent {
 		t.Errorf("model list User-Agent = %q, want %q", got, userAgent)
 	}
-	if want := []string{"claude-haiku-5-5", "kimi-k2.7-code", "kimi-k3"}; !reflect.DeepEqual(res.Models, want) {
+	if want := []string{"beam-free", "claude-haiku-5-5", "iceman-contributor-free", "kimi-k2.7-code", "kimi-k3"}; !reflect.DeepEqual(res.Models, want) {
 		t.Errorf("models = %v, want only the chat models %v", res.Models, want)
 	}
-	if want := map[string]string{"kimi-k3": "Kimi K3", "claude-haiku-5-5": "Claude Haiku 5.5", "kimi-k2.7-code": "Kimi K2.7 Code"}; !reflect.DeepEqual(res.Labels, want) {
+	if want := map[string]string{"kimi-k3": "Kimi K3", "claude-haiku-5-5": "Claude Haiku 5.5", "kimi-k2.7-code": "Kimi K2.7 Code", "beam-free": "Beam Free", "iceman-contributor-free": "Iceman Contributor Free"}; !reflect.DeepEqual(res.Labels, want) {
 		t.Errorf("labels = %v, want %v", res.Labels, want)
 	}
 	want := map[string][]string{"kimi-k3": {"max"}, "claude-haiku-5-5": {"low", "medium", "high", "xhigh", "max"}}
 	if !reflect.DeepEqual(res.Efforts, want) {
 		t.Errorf("efforts = %v, want %v", res.Efforts, want)
+	}
+	if !res.ModelMeta["beam-free"].Free || res.ModelMeta["beam-free"].TrainsOnPrompts {
+		t.Errorf("beam-free meta = %+v, want free without training", res.ModelMeta["beam-free"])
+	}
+	if !res.ModelMeta["iceman-contributor-free"].Free || !res.ModelMeta["iceman-contributor-free"].TrainsOnPrompts {
+		t.Errorf("iceman meta = %+v, want free with training", res.ModelMeta["iceman-contributor-free"])
+	}
+	if res.ModelMeta["kimi-k3"].Free {
+		t.Errorf("paid model meta = %+v, want not free", res.ModelMeta["kimi-k3"])
 	}
 }
 

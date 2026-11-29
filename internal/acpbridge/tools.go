@@ -1,0 +1,678 @@
+package acpbridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/bberka/agentpassage/internal/backend"
+	"github.com/bberka/agentpassage/internal/config"
+)
+
+const (
+	maxToolRounds   = 32
+	maxToolOutBytes = 64 * 1024
+)
+
+type clientCaps struct {
+	ReadTextFile  bool
+	WriteTextFile bool
+	Terminal      bool
+}
+
+type hostCallFunc func(ctx context.Context, method string, params any) (json.RawMessage, error)
+type notifyFunc func(method string, params any)
+
+type toolRuntime struct {
+	sessionID   string
+	cwd         string
+	caps        clientCaps
+	callHost    hostCallFunc
+	notify      notifyFunc
+	permMode    string
+	permHandler func(context.Context, backend.PermissionRequest) backend.PermissionDecision
+	allowAlways map[string]bool
+
+	mcpClients []*mcpClient
+	mcpTools   map[string]mcpToolRef
+}
+
+func newToolRuntime(
+	ctx context.Context,
+	sessionID, cwd string,
+	caps clientCaps,
+	callHost hostCallFunc,
+	notify notifyFunc,
+	permMode string,
+	permHandler func(context.Context, backend.PermissionRequest) backend.PermissionDecision,
+	allowAlways map[string]bool,
+	mcpServers []any,
+) *toolRuntime {
+	if allowAlways == nil {
+		allowAlways = make(map[string]bool)
+	}
+	rt := &toolRuntime{
+		sessionID:   sessionID,
+		cwd:         cwd,
+		caps:        caps,
+		callHost:    callHost,
+		notify:      notify,
+		permMode:    permMode,
+		permHandler: permHandler,
+		allowAlways: allowAlways,
+		mcpTools:    make(map[string]mcpToolRef),
+	}
+	used := make(map[string]bool)
+	for _, t := range rt.builtinTools() {
+		used[t.Name] = true
+	}
+	for _, spec := range parseMCPSpecs(mcpServers) {
+		client, tools, err := startMCPClient(ctx, spec, cwd)
+		if err != nil {
+			continue
+		}
+		rt.mcpClients = append(rt.mcpClients, client)
+		for _, t := range tools {
+			exposed := sanitizeToolName(spec.Name, t.Name, used)
+			orig := t.Name
+			t.Name = exposed
+			rt.mcpTools[exposed] = mcpToolRef{client: client, origName: orig, tool: t}
+		}
+	}
+	return rt
+}
+
+func (rt *toolRuntime) close() {
+	for _, c := range rt.mcpClients {
+		c.close()
+	}
+}
+
+func (rt *toolRuntime) builtinTools() []backend.Tool {
+	return []backend.Tool{
+		{
+			Name:        "read_file",
+			Description: "Read the contents of a file. Use offset (1-based line number) and limit to read a slice of large files.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"File path (absolute or relative to the working directory)"},"offset":{"type":"integer","description":"1-based starting line number"},"limit":{"type":"integer","description":"Maximum number of lines to return"}},"required":["path"]}`),
+		},
+		{
+			Name:        "write_file",
+			Description: "Create or overwrite a file with the given content.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"File path (absolute or relative to the working directory)"},"content":{"type":"string","description":"Full file content to write"}},"required":["path","content"]}`),
+		},
+		{
+			Name:        "edit_file",
+			Description: "Replace an exact text block in an existing file.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"File path (absolute or relative to the working directory)"},"old_string":{"type":"string","description":"Exact text to replace"},"new_string":{"type":"string","description":"Replacement text"},"replace_all":{"type":"boolean","description":"Replace every occurrence instead of requiring a single match"}},"required":["path","old_string","new_string"]}`),
+		},
+		{
+			Name:        "list_dir",
+			Description: "List files and subdirectories in a directory.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Directory path (defaults to the working directory)"}}}`),
+		},
+		{
+			Name:        "search_files",
+			Description: "Search for a text substring across files in a directory.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string","description":"Text substring to search for"},"path":{"type":"string","description":"Directory or file path (defaults to the working directory)"}},"required":["pattern"]}`),
+		},
+		{
+			Name:        "run_command",
+			Description: "Run a shell command in the working directory and return its output and exit status.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"cwd":{"type":"string","description":"Working directory (defaults to the session working directory)"}},"required":["command"]}`),
+		},
+	}
+}
+
+func (rt *toolRuntime) tools() []backend.Tool {
+	out := rt.builtinTools()
+	for _, ref := range rt.mcpTools {
+		out = append(out, ref.tool)
+	}
+	return out
+}
+
+func (rt *toolRuntime) execute(ctx context.Context, tc backend.ToolCall) string {
+	kind, title := rt.describeCall(tc)
+	var rawInput any
+	if json.Valid([]byte(tc.Arguments)) {
+		rawInput = json.RawMessage(tc.Arguments)
+	}
+	rt.notify("session/update", map[string]any{
+		"sessionId": rt.sessionID,
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    tc.ID,
+			"title":         title,
+			"kind":          kind,
+			"status":        "in_progress",
+			"rawInput":      rawInput,
+		},
+	})
+
+	if !rt.authorize(ctx, tc, kind, title) {
+		msg := "Permission denied."
+		rt.finishUpdate(tc.ID, "failed", msg)
+		return msg
+	}
+
+	out, err := rt.runTool(ctx, tc)
+	status := "completed"
+	if err != nil {
+		status = "failed"
+		if out == "" {
+			out = "Error: " + err.Error()
+		} else {
+			out = out + "\nError: " + err.Error()
+		}
+	}
+	out = truncateToolOutput(out)
+	rt.finishUpdate(tc.ID, status, out)
+	return out
+}
+
+func (rt *toolRuntime) finishUpdate(toolCallID, status, text string) {
+	rt.notify("session/update", map[string]any{
+		"sessionId": rt.sessionID,
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    toolCallID,
+			"status":        status,
+			"content": []map[string]any{{
+				"type":    "content",
+				"content": map[string]any{"type": "text", "text": text},
+			}},
+		},
+	})
+}
+
+func (rt *toolRuntime) describeCall(tc backend.ToolCall) (kind, title string) {
+	switch tc.Name {
+	case "read_file":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return "read", "Read " + p.Path
+	case "list_dir":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		if p.Path == "" {
+			return "read", "List directory"
+		}
+		return "read", "List " + p.Path
+	case "search_files":
+		var p struct {
+			Pattern string `json:"pattern"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return "search", "Search " + p.Pattern
+	case "write_file":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return "edit", "Write " + p.Path
+	case "edit_file":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return "edit", "Edit " + p.Path
+	case "run_command":
+		var p struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return "execute", "Run " + p.Command
+	default:
+		return "other", tc.Name
+	}
+}
+
+func (rt *toolRuntime) authorize(ctx context.Context, tc backend.ToolCall, kind, title string) bool {
+	if kind == "read" || kind == "search" {
+		return true
+	}
+	switch rt.permMode {
+	case config.PermAutoApprove:
+		return true
+	case config.PermDeny:
+		return false
+	}
+	if rt.allowAlways[tc.Name] {
+		return true
+	}
+	if rt.permHandler == nil {
+		return false
+	}
+	dec := rt.permHandler(ctx, backend.PermissionRequest{
+		SessionID:  rt.sessionID,
+		ToolCallID: tc.ID,
+		Kind:       kind,
+		Title:      title,
+		ToolName:   tc.Name,
+		Arguments:  tc.Arguments,
+		Options: []backend.PermissionOption{
+			{ID: "allow_once", Name: "Allow once", Kind: "allow_once"},
+			{ID: "allow_always", Name: "Allow always", Kind: "allow_always"},
+			{ID: "reject_once", Name: "Reject", Kind: "reject_once"},
+		},
+	})
+	if dec.Approved && dec.OptionID == "allow_always" {
+		rt.allowAlways[tc.Name] = true
+	}
+	return dec.Approved
+}
+
+func (rt *toolRuntime) resolvePath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		if rt.cwd != "" {
+			return rt.cwd, nil
+		}
+		return os.Getwd()
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p), nil
+	}
+	base := rt.cwd
+	if base == "" {
+		var err error
+		base, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Clean(filepath.Join(base, p)), nil
+}
+
+func (rt *toolRuntime) runTool(ctx context.Context, tc backend.ToolCall) (string, error) {
+	if ref, ok := rt.mcpTools[tc.Name]; ok {
+		return ref.client.callTool(ctx, ref.origName, json.RawMessage(tc.Arguments))
+	}
+	switch tc.Name {
+	case "read_file":
+		var p struct {
+			Path   string `json:"path"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
+		}
+		if err := json.Unmarshal([]byte(tc.Arguments), &p); err != nil {
+			return "", err
+		}
+		return rt.readFile(ctx, p.Path, p.Offset, p.Limit)
+	case "write_file":
+		var p struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(tc.Arguments), &p); err != nil {
+			return "", err
+		}
+		return rt.writeFile(ctx, p.Path, p.Content)
+	case "edit_file":
+		var p struct {
+			Path       string `json:"path"`
+			OldString  string `json:"old_string"`
+			NewString  string `json:"new_string"`
+			ReplaceAll bool   `json:"replace_all"`
+		}
+		if err := json.Unmarshal([]byte(tc.Arguments), &p); err != nil {
+			return "", err
+		}
+		return rt.editFile(ctx, p.Path, p.OldString, p.NewString, p.ReplaceAll)
+	case "list_dir":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(tc.Arguments), &p)
+		return rt.listDir(p.Path)
+	case "search_files":
+		var p struct {
+			Pattern string `json:"pattern"`
+			Path    string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(tc.Arguments), &p); err != nil {
+			return "", err
+		}
+		return rt.searchFiles(p.Pattern, p.Path)
+	case "run_command":
+		var p struct {
+			Command string `json:"command"`
+			Cwd     string `json:"cwd"`
+		}
+		if err := json.Unmarshal([]byte(tc.Arguments), &p); err != nil {
+			return "", err
+		}
+		return rt.runCommand(ctx, p.Command, p.Cwd)
+	default:
+		return "", fmt.Errorf("unknown tool: %s", tc.Name)
+	}
+}
+
+func (rt *toolRuntime) readFile(ctx context.Context, path string, offset, limit int) (string, error) {
+	if path == "" {
+		return "", errors.New("path is required")
+	}
+	abs, err := rt.resolvePath(path)
+	if err != nil {
+		return "", err
+	}
+	if rt.caps.ReadTextFile && rt.callHost != nil {
+		params := map[string]any{"sessionId": rt.sessionID, "path": abs}
+		if offset > 0 {
+			params["line"] = offset
+		}
+		if limit > 0 {
+			params["limit"] = limit
+		}
+		res, err := rt.callHost(ctx, "fs/read_text_file", params)
+		if err != nil {
+			return "", err
+		}
+		var out struct {
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			return "", err
+		}
+		return out.Content, nil
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return "", err
+	}
+	text := string(data)
+	if offset > 0 || limit > 0 {
+		lines := strings.Split(text, "\n")
+		start := 0
+		if offset > 1 {
+			start = min(offset-1, len(lines))
+		}
+		end := len(lines)
+		if limit > 0 && start+limit < end {
+			end = start + limit
+		}
+		text = strings.Join(lines[start:end], "\n")
+	}
+	return text, nil
+}
+
+func (rt *toolRuntime) writeFile(ctx context.Context, path, content string) (string, error) {
+	if path == "" {
+		return "", errors.New("path is required")
+	}
+	abs, err := rt.resolvePath(path)
+	if err != nil {
+		return "", err
+	}
+	if rt.caps.WriteTextFile && rt.callHost != nil {
+		if _, err := rt.callHost(ctx, "fs/write_text_file", map[string]any{
+			"sessionId": rt.sessionID,
+			"path":      abs,
+			"content":   content,
+		}); err != nil {
+			return "", err
+		}
+		return "Wrote " + abs, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return "Wrote " + abs, nil
+}
+
+func (rt *toolRuntime) editFile(ctx context.Context, path, oldStr, newStr string, replaceAll bool) (string, error) {
+	if oldStr == "" {
+		return "", errors.New("old_string is required")
+	}
+	content, err := rt.readFile(ctx, path, 0, 0)
+	if err != nil {
+		return "", err
+	}
+	count := strings.Count(content, oldStr)
+	if count == 0 {
+		return "", errors.New("old_string not found in file")
+	}
+	if count > 1 && !replaceAll {
+		return "", fmt.Errorf("old_string matched %d times; provide more context or set replace_all=true", count)
+	}
+	updated := strings.Replace(content, oldStr, newStr, 1)
+	if replaceAll {
+		updated = strings.ReplaceAll(content, oldStr, newStr)
+	}
+	return rt.writeFile(ctx, path, updated)
+}
+
+func (rt *toolRuntime) listDir(path string) (string, error) {
+	abs, err := rt.resolvePath(path)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for i, e := range entries {
+		if i >= 200 {
+			lines = append(lines, fmt.Sprintf("... (%d more entries)", len(entries)-200))
+			break
+		}
+		name := e.Name()
+		if e.IsDir() {
+			name += "/"
+		}
+		lines = append(lines, name)
+	}
+	if len(lines) == 0 {
+		return "(empty directory)", nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func (rt *toolRuntime) searchFiles(pattern, path string) (string, error) {
+	if pattern == "" {
+		return "", errors.New("pattern is required")
+	}
+	root, err := rt.resolvePath(path)
+	if err != nil {
+		return "", err
+	}
+	var matches []string
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > 1024*1024 {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || bytes.IndexByte(data, 0) >= 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = p
+		}
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(make([]byte, 4096), 512*1024)
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			line := sc.Text()
+			if strings.Contains(line, pattern) {
+				matches = append(matches, fmt.Sprintf("%s:%d: %s", rel, lineNo, line))
+				if len(matches) >= 100 {
+					return fs.SkipAll
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.SkipAll) {
+		return "", err
+	}
+	if len(matches) == 0 {
+		return "No matches found.", nil
+	}
+	return strings.Join(matches, "\n"), nil
+}
+
+func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (string, error) {
+	if strings.TrimSpace(command) == "" {
+		return "", errors.New("command is required")
+	}
+	workDir, err := rt.resolvePath(cwd)
+	if err != nil {
+		return "", err
+	}
+	if rt.caps.Terminal && rt.callHost != nil {
+		return rt.runHostTerminal(ctx, command, workDir)
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = workDir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err = cmd.Run()
+	text := out.String()
+	if err != nil {
+		return text, err
+	}
+	if text == "" {
+		return "(no output)", nil
+	}
+	return text, nil
+}
+
+func (rt *toolRuntime) runHostTerminal(ctx context.Context, command, workDir string) (string, error) {
+	res, err := rt.callHost(ctx, "terminal/create", map[string]any{
+		"sessionId":       rt.sessionID,
+		"command":         "sh",
+		"args":            []string{"-c", command},
+		"cwd":             workDir,
+		"outputByteLimit": maxToolOutBytes,
+	})
+	if err != nil {
+		return "", err
+	}
+	var created struct {
+		TerminalID string `json:"terminalId"`
+	}
+	if err := json.Unmarshal(res, &created); err != nil || created.TerminalID == "" {
+		return "", errors.New("host terminal/create returned no terminalId")
+	}
+	defer func() {
+		relCtx := context.WithoutCancel(ctx)
+		_, _ = rt.callHost(relCtx, "terminal/release", map[string]any{
+			"sessionId":  rt.sessionID,
+			"terminalId": created.TerminalID,
+		})
+	}()
+
+	waitRes, waitErr := rt.callHost(ctx, "terminal/wait_for_exit", map[string]any{
+		"sessionId":  rt.sessionID,
+		"terminalId": created.TerminalID,
+	})
+	if waitErr != nil && ctx.Err() != nil {
+		_, _ = rt.callHost(context.WithoutCancel(ctx), "terminal/kill", map[string]any{
+			"sessionId":  rt.sessionID,
+			"terminalId": created.TerminalID,
+		})
+	}
+	outRes, _ := rt.callHost(context.WithoutCancel(ctx), "terminal/output", map[string]any{
+		"sessionId":  rt.sessionID,
+		"terminalId": created.TerminalID,
+	})
+	var output struct {
+		Output string `json:"output"`
+	}
+	_ = json.Unmarshal(outRes, &output)
+	if waitErr != nil {
+		return output.Output, waitErr
+	}
+	var exited struct {
+		ExitCode *int   `json:"exitCode"`
+		Signal   string `json:"signal"`
+	}
+	_ = json.Unmarshal(waitRes, &exited)
+	if exited.ExitCode != nil && *exited.ExitCode != 0 {
+		return output.Output, fmt.Errorf("exit status %d", *exited.ExitCode)
+	}
+	if exited.Signal != "" {
+		return output.Output, fmt.Errorf("killed by signal %s", exited.Signal)
+	}
+	if output.Output == "" {
+		return "(no output)", nil
+	}
+	return output.Output, nil
+}
+
+func truncateToolOutput(s string) string {
+	if len(s) <= maxToolOutBytes {
+		return s
+	}
+	return s[:maxToolOutBytes] + "\n... (output truncated)"
+}
+
+type toolCallAcc struct {
+	calls []*backend.ToolCall
+}
+
+func (a *toolCallAcc) push(deltas []backend.ToolCallDelta) {
+	for _, d := range deltas {
+		idx := max(d.Index, 0)
+		for len(a.calls) <= idx {
+			a.calls = append(a.calls, &backend.ToolCall{})
+		}
+		c := a.calls[idx]
+		if d.ID != "" {
+			c.ID = d.ID
+		}
+		if d.Name != "" {
+			c.Name = d.Name
+		}
+		if d.Arguments != "" {
+			c.Arguments += d.Arguments
+		}
+	}
+}
+
+func (a *toolCallAcc) finish() []backend.ToolCall {
+	out := make([]backend.ToolCall, 0, len(a.calls))
+	for i, c := range a.calls {
+		if c.Name == "" && c.ID == "" {
+			continue
+		}
+		if c.ID == "" {
+			c.ID = fmt.Sprintf("call_%d", i+1)
+		}
+		if strings.TrimSpace(c.Arguments) == "" {
+			c.Arguments = "{}"
+		}
+		out = append(out, *c)
+	}
+	return out
+}

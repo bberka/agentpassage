@@ -28,6 +28,6 @@ Set `APX_PUBLIC_URL=https://your.domain make deploy` to also check a public addr
 | `internal/backend` | Talking to accounts: ACP, CLI and HTTP, plus attachments |
 | `internal/pool`, `internal/router` | Account selection and model resolution |
 | `internal/quota`, `internal/usage`, `internal/health` | Provider limits, local usage, health probes |
-| `internal/config`, `internal/secrets`, `internal/descriptors` | `config.toml`, keys, agent and provider presets |
+| `internal/config`, `internal/secrets`, `internal/descriptors`, `internal/filelock` | `config.toml`, keys, agent and provider presets, cross-process locks |
 | `internal/connect` | Writing other tools' configs |
 | `internal/tui`, `internal/service` | Terminal UI and background service |

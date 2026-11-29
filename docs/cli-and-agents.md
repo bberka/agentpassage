@@ -26,6 +26,7 @@ apx models list --json
 apx models fetch deepseek/main
 apx models enable deepseek/main all
 apx models disable deepseek/main deepseek-reasoner
+apx models duplicates --yes   # switch off agent models a direct account already serves
 ```
 
 ## Routing, Project Scoping & Model Fallback

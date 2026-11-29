@@ -42,12 +42,10 @@ var renderScreens = []renderScreen{
 	{
 		name: "Dashboard", key: "1", heading: "Gateway Endpoint",
 		footerFirst: "enter actions", footerLast: "q quit", rowTail: "req:",
-		skip: map[renderSize]string{{80, 24}: "dashboard cards are not clipped to the body: 26 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Accounts", key: "2", heading: "Accounts (",
 		footerFirst: "enter actions", footerLast: "q back", rowTail: "perm=",
-		skip: map[renderSize]string{{80, 24}: "account rows wrap: fixed columns are wider than the 72-cell card; 25 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Models", key: "3", heading: "Models (",
@@ -64,7 +62,6 @@ var renderScreens = []renderScreen{
 	{
 		name: "Usage", key: "6", heading: "◆ Usage Report Hub",
 		footerFirst: "enter actions", footerLast: "q back", rowTail: "reqs",
-		skip: map[renderSize]string{{80, 24}: "usage rows and header wrap, and the body is not clipped: 36 rows in 24 (follow-up)"},
 	},
 	{
 		name: "Settings", key: "7", heading: "Settings",

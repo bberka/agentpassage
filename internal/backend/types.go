@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/config"
 )
 
 // MaxAgentSessionAge is how long a stored agent session stays usable. Agents
@@ -44,6 +46,9 @@ type DiscoveryResult struct {
 	Labels          map[string]string
 	Efforts         map[string][]string
 	EffortsComplete bool
+	// ModelMeta is the model list's cost and training fields, keyed by upstream
+	// model ID. A nil map means the list gave none, so nothing is known.
+	ModelMeta map[string]config.ModelMeta
 }
 
 type Message struct {

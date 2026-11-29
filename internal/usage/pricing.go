@@ -27,7 +27,11 @@ type Tokens struct {
 //   - ai.google.dev/gemini-api/docs/pricing (paid tier, text)
 //   - api-docs.deepseek.com/quick_start/pricing
 //   - docs.x.ai/docs/models
-const PricesChecked = "2026-11-27"
+//
+// Image and audio models are billed per image, per minute or per 1,000
+// characters rather than per token; requestPrice below carries their flat
+// reference prices.
+const PricesChecked = "2026-11-29"
 
 func flat(in, cacheRead, cacheWrite, out float64) Rate {
 	return Rate{Input: in, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: out}
@@ -220,4 +224,45 @@ func EstimateCostUSD(model string, t Tokens, at time.Time) (float64, bool) {
 		usd *= 2
 	}
 	return usd, true
+}
+
+// requestPrice returns a flat reference price in USD for one image or audio
+// request. Providers bill images per image and audio per minute or per 1,000
+// characters, so apx prices each by a single representative request rather than
+// tokens. Prices follow the providers' own pages as of PricesChecked; a model
+// family not listed (for example a local ComfyUI model) has no estimate.
+func requestPrice(model string) (float64, bool) {
+	id := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	id = snapshotSuffix.ReplaceAllString(id, "")
+	switch {
+	// Image generation, per standard-quality 1024x1024 image.
+	case strings.HasPrefix(id, "dall-e-3"):
+		return 0.04, true
+	case strings.HasPrefix(id, "dall-e-2"):
+		return 0.02, true
+	case strings.HasPrefix(id, "gpt-image-1"):
+		return 0.07, true
+	case strings.HasPrefix(id, "imagen-4"):
+		return 0.04, true
+	case strings.HasPrefix(id, "imagen-3"):
+		return 0.03, true
+	// Text-to-speech, per ~1,000 characters.
+	case strings.HasPrefix(id, "tts-1-hd"):
+		return 0.03, true
+	case strings.HasPrefix(id, "tts-1"):
+		return 0.015, true
+	case strings.HasPrefix(id, "gpt-4o-mini-tts"):
+		return 0.015, true
+	// Speech-to-text, per ~1 minute.
+	case strings.HasPrefix(id, "whisper-1"):
+		return 0.006, true
+	case strings.HasPrefix(id, "gpt-4o-mini-transcribe"):
+		return 0.003, true
+	case strings.HasPrefix(id, "gpt-4o-transcribe"):
+		return 0.006, true
+	}
+	return 0, false
 }

@@ -91,6 +91,51 @@ func TestExistingCatalogEntriesAreNotChangedByDuplicateRule(t *testing.T) {
 	}
 }
 
+func TestFindDirectDuplicates(t *testing.T) {
+	accounts := []AccountConfig{
+		{ID: "opencode-main", Name: "main", Kind: KindACP, Backend: "opencode", Enabled: true,
+			Models: []string{"opencode/beam-free", "ollama/dolphin-llama3:8b"}},
+		{ID: "codex-work", Name: "work", Kind: KindACP, Backend: "codex", Enabled: true,
+			Models: []string{"codex/gpt-5"}},
+		{ID: "ollama-local", Name: "local", Kind: KindAPIKey, Backend: "ollama", Enabled: true,
+			Models: []string{"dolphin-llama3:8b"}},
+		{ID: "ollama-off", Name: "off", Kind: KindAPIKey, Backend: "ollama", Enabled: false,
+			Models: []string{"beam-free"}},
+	}
+	dups := FindDirectDuplicates(accounts)
+	if len(dups) != 1 {
+		t.Fatalf("FindDirectDuplicates = %+v, want exactly the ollama duplicate", dups)
+	}
+	d := dups[0]
+	if d.AccountID != "opencode-main" || d.AccountName != "main" || d.Backend != "opencode" {
+		t.Errorf("agent fields = %+v, want opencode-main/main/opencode", d)
+	}
+	if d.Model != "ollama/dolphin-llama3:8b" {
+		t.Errorf("Model = %q, want ollama/dolphin-llama3:8b", d.Model)
+	}
+	if d.DirectID != "ollama-local" || d.DirectName != "local" || d.DirectBackend != "ollama" {
+		t.Errorf("direct fields = %+v, want ollama-local/local/ollama", d)
+	}
+}
+
+func TestFindDirectDuplicatesSkipsDisabledAgentsAndSwitchedOffModels(t *testing.T) {
+	accounts := []AccountConfig{
+		{ID: "agent-off", Name: "off", Kind: KindACP, Backend: "ollama", Enabled: false,
+			Models: []string{"ollama/dolphin-llama3:8b"}},
+		{ID: "agent-switched-off", Name: "decided", Kind: KindACP, Backend: "ollama", Enabled: true,
+			Models:          []string{"opencode/beam-free"},
+			AvailableModels: []string{"opencode/beam-free", "ollama/dolphin-llama3:8b"},
+			DisabledModels:  []string{"ollama/dolphin-llama3:8b"}},
+		{ID: "api-agent", Name: "api", Kind: KindAPIKey, Backend: "ollama", Enabled: true,
+			Models: []string{"ollama/dolphin-llama3:8b"}},
+		{ID: "ollama-local", Name: "local", Kind: KindAPIKey, Backend: "ollama", Enabled: true,
+			Models: []string{"dolphin-llama3:8b"}},
+	}
+	if dups := FindDirectDuplicates(accounts); len(dups) != 0 {
+		t.Fatalf("FindDirectDuplicates = %+v, want none (agent off, model switched off, api-key kind)", dups)
+	}
+}
+
 func sortedCopy(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)

@@ -155,7 +155,7 @@ func (a *App) updateHostAuthModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			PermissionMode: config.PermAutoApprove,
 			ExposeMode:     config.ExposePool,
 			Models:         models,
-			MaxConcurrency: 1,
+			MaxConcurrency: 8,
 		})
 		return &cfg.Accounts[len(cfg.Accounts)-1], true
 	}
@@ -458,7 +458,7 @@ func (a *App) updateWelcomeModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				PermissionMode: config.PermAutoApprove,
 				ExposeMode:     config.ExposePool,
 				Models:         append([]string(nil), d.Descriptor.DefaultModels...),
-				MaxConcurrency: 1,
+				MaxConcurrency: 8,
 			})
 			added++
 			if hl, ok := hostauth.Detect(d.Descriptor.ID, ""); ok {
@@ -1035,7 +1035,7 @@ func (a *App) buildDraftAccount() (config.AccountConfig, string, error) {
 		ExposeMode:     expose,
 		ModelPrefix:    prefix,
 		Models:         append([]string(nil), desc.DefaultModels...),
-		MaxConcurrency: 1,
+		MaxConcurrency: 8,
 	}, "", nil
 }
 
@@ -1378,6 +1378,7 @@ func (a *App) submitAddAccount() (tea.Model, tea.Cmd) {
 		acct.AvailableModels = catalog
 		acct.Models = enabled
 		acct.DisabledModels = disabled
+		acct.MergeModelMeta(a.modelPicker.modelMeta)
 	}
 
 	cfg := a.srv.Config()

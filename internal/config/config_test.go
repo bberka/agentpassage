@@ -41,7 +41,7 @@ func TestLoadSaveAndProfileIsolation(t *testing.T) {
 	if created2 {
 		t.Fatalf("expected created=false on second load")
 	}
-	if len(loaded.Accounts) != 1 || loaded.Accounts[0].PermissionMode != PermAutoApprove || loaded.Accounts[0].MaxConcurrency != 1 {
+	if len(loaded.Accounts) != 1 || loaded.Accounts[0].PermissionMode != PermAutoApprove || loaded.Accounts[0].MaxConcurrency != 8 {
 		t.Fatalf("unexpected normalized account: %+v", loaded.Accounts)
 	}
 
@@ -124,6 +124,60 @@ func TestAccountModelCatalogEnableDisableAndMerge(t *testing.T) {
 	}
 }
 
+func TestMergeModelMetaKeepsFreeAndTrainingFlags(t *testing.T) {
+	acct := AccountConfig{ID: "go", Kind: KindAPIKey, Backend: "opencode-go"}
+	if !acct.MergeModelMeta(map[string]ModelMeta{
+		"beam-free":               {Free: true},
+		"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		"kimi-k3":                 {},
+	}) {
+		t.Fatal("first merge should report a change")
+	}
+	if acct.MergeModelMeta(map[string]ModelMeta{
+		"beam-free":               {Free: true},
+		"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		"kimi-k3":                 {},
+	}) {
+		t.Fatal("an identical merge should report no change")
+	}
+	if !acct.ModelMeta["iceman-contributor-free"].Free || !acct.ModelMeta["iceman-contributor-free"].TrainsOnPrompts {
+		t.Fatalf("iceman meta = %+v", acct.ModelMeta["iceman-contributor-free"])
+	}
+	if acct.ModelMeta["kimi-k3"].Free {
+		t.Fatalf("paid model marked free: %+v", acct.ModelMeta["kimi-k3"])
+	}
+}
+
+func TestModelMetaAndExtraUsageRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	cfg.Accounts = []AccountConfig{{
+		ID: "go", Name: "default", Kind: KindAPIKey, Backend: "opencode-go", Enabled: true,
+		ExtraUsage: true,
+		ModelMeta: map[string]ModelMeta{
+			"beam-free":               {Free: true},
+			"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		},
+	}}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.Accounts[0]
+	if !got.ExtraUsage {
+		t.Error("extra usage was not saved")
+	}
+	if !got.ModelMeta["beam-free"].Free || got.ModelMeta["beam-free"].TrainsOnPrompts {
+		t.Errorf("beam-free meta = %+v", got.ModelMeta["beam-free"])
+	}
+	if m := got.ModelMeta["iceman-contributor-free"]; !m.Free || !m.TrainsOnPrompts {
+		t.Errorf("iceman meta = %+v", m)
+	}
+}
+
 func TestReplaceModelEffortsClearsStaleEntries(t *testing.T) {
 	acct := AccountConfig{
 		ID:      "claude-main",
@@ -161,5 +215,24 @@ func TestReplaceModelEffortsClearsStaleEntries(t *testing.T) {
 	}
 	if acct.ReplaceModelEfforts(nil) {
 		t.Fatal("expected clearing already-empty ModelEfforts to report no change")
+	}
+}
+
+func TestImagePromptWriterRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	if cfg.Images.PromptWriter != "" {
+		t.Fatalf("image prompt writer must default to empty, got %q", cfg.Images.PromptWriter)
+	}
+	cfg.Images.PromptWriter = "openai/gpt-4o"
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Images.PromptWriter != "openai/gpt-4o" {
+		t.Fatalf("image prompt writer = %q, want openai/gpt-4o", loaded.Images.PromptWriter)
 	}
 }

@@ -62,9 +62,18 @@ type Config struct {
 	Decision DecisionConfig  `toml:"decision"`
 	Sessions SessionsConfig  `toml:"sessions"`
 	Limits   LimitsConfig    `toml:"limits"`
+	Images   ImagesConfig    `toml:"images"`
 	Accounts []AccountConfig `toml:"accounts"`
 	Models   []ModelOverride `toml:"models"`
 	Routing  []RoutingRule   `toml:"routing"`
+}
+
+// ImagesConfig sets how chat requests to an image model are answered.
+type ImagesConfig struct {
+	// PromptWriter names a text model that writes the prompt for an image
+	// model when a chat request names one. Empty (the default) sends the last
+	// user message straight to the image model as the prompt.
+	PromptWriter string `toml:"prompt_writer,omitempty" json:"prompt_writer,omitempty"`
 }
 
 // SessionsConfig controls how a conversation (requests sharing a session key)
@@ -247,35 +256,45 @@ type LimitsConfig struct {
 	Balance float64 `toml:"balance,omitempty" json:"balance,omitempty"` // in the balance's currency
 }
 
+// ModelMeta is what a provider's model list said about one model. Free models
+// cost nothing, and TrainsOnPrompts marks a free model whose use needs the
+// provider's training opt-in.
+type ModelMeta struct {
+	Free            bool `toml:"free,omitempty" json:"free,omitempty"`
+	TrainsOnPrompts bool `toml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
+}
+
 type AccountConfig struct {
-	ID               string              `toml:"id"`
-	Name             string              `toml:"name"`
-	Kind             string              `toml:"kind"`    // "acp" or "api_key"
-	Backend          string              `toml:"backend"` // descriptor id or preset id
-	Enabled          bool                `toml:"enabled"`
-	DisabledReason   string              `toml:"disabled_reason,omitempty"`
-	BaseURL          string              `toml:"base_url,omitempty"`
-	AuthStyle        string              `toml:"auth_style,omitempty"` // bearer, anthropic, none
-	DefaultCwd       string              `toml:"default_cwd,omitempty"`
-	PermissionMode   string              `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
-	UseHostProfile   bool                `toml:"use_host_profile,omitempty"`
-	CustomCommand    []string            `toml:"custom_command,omitempty"`
-	CustomLogin      []string            `toml:"custom_login,omitempty"`
-	CustomEnv        map[string]string   `toml:"custom_env,omitempty"`
-	Models           []string            `toml:"models,omitempty"`           // enabled models served by this account
-	AvailableModels  []string            `toml:"available_models,omitempty"` // full discovered catalog for enable/disable toggling
-	DisabledModels   []string            `toml:"disabled_models,omitempty"`  // explicitly disabled models from the catalog
-	ModelLabels      map[string]string   `toml:"model_labels,omitempty"`     // upstream model id -> human display name (e.g. "fable" -> "Fable 5.2")
-	ModelEfforts     map[string][]string `toml:"model_efforts,omitempty"`    // upstream model id (or "*" default) -> ACP thought_level options (e.g. ["low","medium","high"])
-	ExposeMode       string              `toml:"expose_mode,omitempty"`      // "pool" (default), "prefix", "both"
-	ModelPrefix      string              `toml:"model_prefix,omitempty"`     // e.g. "a-", "b-" (defaults to "<name>-")
-	MaxConcurrency   int                 `toml:"max_concurrency"`
-	HourlyLimit      int                 `toml:"hourly_limit,omitempty"`
-	DailyLimit       int                 `toml:"daily_limit,omitempty"`
-	WeeklyLimit      int                 `toml:"weekly_limit,omitempty"`
-	DailyBudgetUSD   float64             `toml:"daily_budget_usd,omitempty"`
-	MonthlyBudgetUSD float64             `toml:"monthly_budget_usd,omitempty"`
-	Limits           *LimitsConfig       `toml:"limits,omitempty"`
+	ID               string               `toml:"id"`
+	Name             string               `toml:"name"`
+	Kind             string               `toml:"kind"`    // "acp" or "api_key"
+	Backend          string               `toml:"backend"` // descriptor id or preset id
+	Enabled          bool                 `toml:"enabled"`
+	DisabledReason   string               `toml:"disabled_reason,omitempty"`
+	BaseURL          string               `toml:"base_url,omitempty"`
+	AuthStyle        string               `toml:"auth_style,omitempty"` // bearer, anthropic, none
+	DefaultCwd       string               `toml:"default_cwd,omitempty"`
+	PermissionMode   string               `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
+	UseHostProfile   bool                 `toml:"use_host_profile,omitempty"`
+	CustomCommand    []string             `toml:"custom_command,omitempty"`
+	CustomLogin      []string             `toml:"custom_login,omitempty"`
+	CustomEnv        map[string]string    `toml:"custom_env,omitempty"`
+	Models           []string             `toml:"models,omitempty"`           // enabled models served by this account
+	AvailableModels  []string             `toml:"available_models,omitempty"` // full discovered catalog for enable/disable toggling
+	DisabledModels   []string             `toml:"disabled_models,omitempty"`  // explicitly disabled models from the catalog
+	ModelMeta        map[string]ModelMeta `toml:"model_meta,omitempty"`       // upstream model id -> what its provider's model list said
+	ModelLabels      map[string]string    `toml:"model_labels,omitempty"`     // upstream model id -> human display name (e.g. "fable" -> "Fable 5.2")
+	ModelEfforts     map[string][]string  `toml:"model_efforts,omitempty"`    // upstream model id (or "*" default) -> ACP thought_level options (e.g. ["low","medium","high"])
+	ExposeMode       string               `toml:"expose_mode,omitempty"`      // "pool" (default), "prefix", "both"
+	ModelPrefix      string               `toml:"model_prefix,omitempty"`     // e.g. "a-", "b-" (defaults to "<name>-")
+	MaxConcurrency   int                  `toml:"max_concurrency"`
+	HourlyLimit      int                  `toml:"hourly_limit,omitempty"`
+	DailyLimit       int                  `toml:"daily_limit,omitempty"`
+	WeeklyLimit      int                  `toml:"weekly_limit,omitempty"`
+	ExtraUsage       bool                 `toml:"extra_usage,omitempty"` // OpenCode Go pays past its meters with Console credit
+	DailyBudgetUSD   float64              `toml:"daily_budget_usd,omitempty"`
+	MonthlyBudgetUSD float64              `toml:"monthly_budget_usd,omitempty"`
+	Limits           *LimitsConfig        `toml:"limits,omitempty"`
 
 	// Sandbox limits the files the agent process can reach (Linux only, off
 	// by default). SandboxFolders are the folders sessions may work in;
@@ -289,6 +308,13 @@ type AccountConfig struct {
 	// the server may take to answer after that (0 = 60, at most 600).
 	StartCommand        []string `toml:"start_command,omitempty"`
 	StartTimeoutSeconds int      `toml:"start_timeout_seconds,omitzero"`
+
+	// StopCommand is run, without a shell, when a server apx started has
+	// had no requests for StopAfterIdleSeconds. apx stops only a server it
+	// started itself, and the idle time counts requests through any apx
+	// process. Zero seconds never stops it.
+	StopCommand          []string `toml:"stop_command,omitempty"`
+	StopAfterIdleSeconds int      `toml:"stop_after_idle_seconds,omitzero"`
 }
 
 const (
@@ -310,18 +336,57 @@ func (a AccountConfig) StartTimeout() time.Duration {
 	return min(d, maxStartTimeout)
 }
 
-// CheckStartCommand says why this account's start command must not run. A
-// command is only allowed for an HTTP account on this machine or network: its
-// base URL has to name localhost or a loopback or private IP address. Other
-// host names are refused without a DNS lookup.
+// StopAfterIdle is how long a server apx started may go without a request
+// before apx runs the account's stop command. Zero never stops it.
+func (a AccountConfig) StopAfterIdle() time.Duration {
+	if a.StopAfterIdleSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(a.StopAfterIdleSeconds) * time.Second
+}
+
+// StopsWhenIdle reports whether apx may stop this account's server once it
+// has been idle after apx started it.
+func (a AccountConfig) StopsWhenIdle() bool {
+	return len(a.StopCommand) > 0 && a.StopAfterIdle() > 0 && a.CheckStopCommand() == nil
+}
+
+// CheckStartCommand says why this account's start command must not run.
 func (a AccountConfig) CheckStartCommand() error {
+	return a.checkLocalCommand("start", a.StartCommand)
+}
+
+// CheckStopCommand says why this account's stop command must not run. apx
+// stops only a server it started, so a stop command needs the start
+// command and an idle time to go with it.
+func (a AccountConfig) CheckStopCommand() error {
+	if len(a.StopCommand) == 0 {
+		return nil
+	}
+	if err := a.checkLocalCommand("stop", a.StopCommand); err != nil {
+		return err
+	}
 	if len(a.StartCommand) == 0 {
+		return fmt.Errorf("apx will not run the stop command of %s/%s: apx stops only a server it started, and this account has no start command", a.Backend, a.Name)
+	}
+	if a.StopAfterIdleSeconds <= 0 {
+		return fmt.Errorf("apx will not run the stop command of %s/%s: stop_after_idle_seconds is missing", a.Backend, a.Name)
+	}
+	return nil
+}
+
+// checkLocalCommand says why apx must not run one of an account's local
+// server commands. A command is only allowed for an HTTP account on this
+// machine or network: its base URL has to name localhost or a loopback or
+// private IP address. Other host names are refused without a DNS lookup.
+func (a AccountConfig) checkLocalCommand(what string, command []string) error {
+	if len(command) == 0 {
 		return nil
 	}
 	refuse := func(why string) error {
-		return fmt.Errorf("apx will not run the start command of %s/%s: %s", a.Backend, a.Name, why)
+		return fmt.Errorf("apx will not run the %s command of %s/%s: %s", what, a.Backend, a.Name, why)
 	}
-	if strings.TrimSpace(a.StartCommand[0]) == "" {
+	if strings.TrimSpace(command[0]) == "" {
 		return refuse("it is empty")
 	}
 	if a.Kind == KindACP || a.Kind == KindCLI {
@@ -355,24 +420,83 @@ func (a AccountConfig) EffectivePrefix() string {
 // duplicate when a direct "ollama" account serves "dolphin-llama3:8b".
 // Only agent accounts (ACP and CLI) are checked; siblings is the full account list.
 func DuplicatesDirectModel(agent AccountConfig, modelID string, siblings []AccountConfig) bool {
+	return directServing(agent, modelID, siblings) != nil
+}
+
+// directServing returns the enabled direct account of the backend named in
+// modelID that already serves model, or nil. Direct accounts are API-key
+// accounts; ACP and CLI accounts are agents like the caller.
+func directServing(agent AccountConfig, modelID string, siblings []AccountConfig) *AccountConfig {
 	if agent.Kind != KindACP && agent.Kind != KindCLI {
-		return false
+		return nil
 	}
 	backend, model, ok := strings.Cut(modelID, "/")
 	if !ok || backend == "" || model == "" {
-		return false
+		return nil
 	}
-	for _, d := range siblings {
+	for i := range siblings {
+		d := &siblings[i]
 		if !d.Enabled || d.ID == agent.ID || d.Backend != backend || d.Kind == KindACP || d.Kind == KindCLI {
 			continue
 		}
 		for _, m := range d.Models {
 			if strings.TrimSpace(m) == model {
-				return true
+				return d
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// DirectDuplicate is one enabled model on an enabled agent account that an
+// enabled direct account of the same backend also serves.
+type DirectDuplicate struct {
+	AccountID   string // agent account that lists the duplicate
+	AccountName string
+	Backend     string // agent account's backend
+	Model       string // agent model ID ("<backend>/<model>")
+	DirectID    string // direct account that already serves the model
+	DirectName  string
+	// DirectBackend is the direct account's backend, which names the model's
+	// "<backend>/" prefix.
+	DirectBackend string
+}
+
+// FindDirectDuplicates returns the enabled models of enabled agent accounts
+// (ACP and CLI) that an enabled direct account of the same backend also
+// serves. Newly discovered duplicates never get enabled (see
+// MergeDiscoveredModels), so these are the duplicates a config already had
+// before that rule, still enabled. Accounts already switched off by the user
+// are not reported again.
+func FindDirectDuplicates(accounts []AccountConfig) []DirectDuplicate {
+	var out []DirectDuplicate
+	for i := range accounts {
+		a := &accounts[i]
+		if !a.Enabled {
+			continue
+		}
+		seen := make(map[string]bool, len(a.Models))
+		for _, m := range a.Models {
+			if seen[m] {
+				continue
+			}
+			seen[m] = true
+			d := directServing(*a, m, accounts)
+			if d == nil {
+				continue
+			}
+			out = append(out, DirectDuplicate{
+				AccountID:     a.ID,
+				AccountName:   a.Name,
+				Backend:       a.Backend,
+				Model:         m,
+				DirectID:      d.ID,
+				DirectName:    d.Name,
+				DirectBackend: d.Backend,
+			})
+		}
+	}
+	return out
 }
 
 // MergeDiscoveredModels updates AvailableModels with newly fetched models and enables
@@ -450,6 +574,29 @@ func (a *AccountConfig) MergeDiscoveredModels(fetched []string, siblings ...Acco
 	}
 	a.AvailableModels = catalog
 	a.Models = enabled
+}
+
+// MergeModelMeta merges what a provider's model list said about its models.
+// Returns true if any entry was added or changed.
+func (a *AccountConfig) MergeModelMeta(meta map[string]ModelMeta) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	if a.ModelMeta == nil {
+		a.ModelMeta = make(map[string]ModelMeta, len(meta))
+	}
+	changed := false
+	for id, m := range meta {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if old, ok := a.ModelMeta[id]; !ok || old != m {
+			a.ModelMeta[id] = m
+			changed = true
+		}
+	}
+	return changed
 }
 
 // MergeModelLabels merges upstream display names (e.g. "fable" -> "Fable 5.2") onto the account.
@@ -828,7 +975,11 @@ func (c *Config) Normalize() {
 		}
 		if a.Kind == KindACP || a.Kind == KindCLI {
 			if a.MaxConcurrency <= 0 {
-				a.MaxConcurrency = 1
+				if a.Kind == KindACP {
+					a.MaxConcurrency = 8
+				} else {
+					a.MaxConcurrency = 1
+				}
 			}
 			if a.PermissionMode == "" {
 				a.PermissionMode = PermAutoApprove

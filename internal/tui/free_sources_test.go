@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -97,5 +98,32 @@ func TestFreeSourcesRowsAreOnePerSource(t *testing.T) {
 	pressKey(app, "esc")
 	if app.modal != modalNone {
 		t.Fatalf("esc should close the list, modal %v", app.modal)
+	}
+}
+
+// The Go source shows its free models under its row, and the one that needs a
+// workspace setting is not shown as ready.
+func TestFreeSourcesViewMarksGoTrainingModel(t *testing.T) {
+	app := newFreeSourcesApp(t)
+	cfg := app.srv.Config()
+	cfg.Accounts = append(cfg.Accounts, config.AccountConfig{
+		ID: "opencode-go-main", Name: "main", Kind: config.KindAPIKey,
+		Backend: "opencode-go", Enabled: true, BaseURL: "https://opencode.ai/inference/go/openai/v1",
+		ModelMeta: map[string]config.ModelMeta{
+			"beam-free":               {Free: true},
+			"iceman-contributor-free": {Free: true, TrainsOnPrompts: true},
+		},
+	})
+	if err := app.srv.ReloadConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	app.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	app.openFreeSources()
+	out := app.viewFreeSourcesModal()
+	if !strings.Contains(out, "iceman-contributor-free") || !strings.Contains(out, descriptors.FreeStateNeedsSetting) {
+		t.Fatalf("iceman not marked as needing a setting:\n%s", out)
+	}
+	if !strings.Contains(out, "Allow paid endpoints that train on request") {
+		t.Errorf("setting text missing:\n%s", out)
 	}
 }

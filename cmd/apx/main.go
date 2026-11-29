@@ -153,7 +153,7 @@ Usage:
   apx acp                         Run apx as an ACP stdio bridge (for T3 Code, Zed, JetBrains...)
   apx mcp                         Run apx as an MCP stdio server with the generate_image tool
   apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|start-command|remove)
-  apx models <cmd>                Manage models (list|fetch|enable|disable)
+  apx models <cmd>                Manage models (list|fetch|enable|disable|duplicates)
   apx routing <cmd>               Manage routing, project rules & model fallbacks (list|add|edit|remove|explain)
   apx privacy <cmd>               Configure & test reversible privacy filter (status|enable|disable|config|test)
   apx tools [list|on|off]         Choose the MCP servers and skills accounts get
@@ -451,6 +451,7 @@ func cmdAdd(args []string) error {
 	modelsCSV := fs.String("models", "", "comma-separated model IDs")
 	expose := fs.String("expose", config.ExposePool, "model exposure mode: pool, prefix, or both")
 	prefix := fs.String("prefix", "", "model prefix when expose=prefix|both (e.g. a-, b-)")
+	extraUsage := fs.Bool("extra-usage", false, "OpenCode Go: pay past the usage meters from Console credit")
 	noTest := fs.Bool("no-test", false, "skip live connection test")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -554,6 +555,7 @@ func cmdAdd(args []string) error {
 			ModelPrefix:    *prefix,
 			Models:         models,
 			MaxConcurrency: 8,
+			ExtraUsage:     *extraUsage,
 		}
 	} else if *kind == config.KindCLI {
 		desc, ok := reg.GetCLI(*backendID)
@@ -617,7 +619,7 @@ func cmdAdd(args []string) error {
 			ExposeMode:     exposeMode,
 			ModelPrefix:    *prefix,
 			Models:         models,
-			MaxConcurrency: 1,
+			MaxConcurrency: 8,
 		}
 	}
 
@@ -625,14 +627,15 @@ func cmdAdd(args []string) error {
 	if !*noTest && acct.Kind == config.KindAPIKey {
 		fmt.Printf("Testing %s/%s...\n", acct.Backend, acct.Name)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		discovered, err := srv.TestAccount(ctx, acct)
+		res, err := srv.DiscoverAccount(ctx, acct, nil)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("connection test failed: %w (re-run with --no-test to add anyway)", err)
 		}
-		if len(discovered) > 0 {
-			acct.MergeDiscoveredModels(discovered, cfg.Accounts...)
+		if len(res.Models) > 0 {
+			acct.MergeDiscoveredModels(res.Models, cfg.Accounts...)
 		}
+		acct.MergeModelMeta(res.ModelMeta)
 		fmt.Printf("Connection OK (%d enabled / %d total models).\n", len(acct.Models), len(acct.AvailableModels))
 	}
 
@@ -777,6 +780,9 @@ func cmdModels(args []string) error {
 		}
 		return nil
 
+	case "duplicates", "dupes":
+		return cmdModelsDuplicates(dataDir, cfg, args[1:])
+
 	case "import-local":
 		return cmdModelsImportLocal(dataDir)
 
@@ -884,8 +890,65 @@ func cmdModels(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx models [list | fetch [account] | enable <account> <model|all> | disable <account> <model|all>]")
+		return fmt.Errorf("usage: apx models [list | fetch [account] | enable <account> <model|all> | disable <account> <model|all> | duplicates [-y]]")
 	}
+}
+
+// cmdModelsDuplicates lists enabled agent models that a direct account of the
+// same backend already serves, previews them, and offers a one-time switch-off
+// with --yes. Newly discovered duplicates already start off; this is for ones
+// a config had before that rule, which stay on until the user decides.
+func cmdModelsDuplicates(dataDir string, cfg *config.Config, args []string) error {
+	assumeYes := false
+	for _, a := range args {
+		if a == "-y" || a == "--yes" {
+			assumeYes = true
+			continue
+		}
+		return fmt.Errorf("usage: apx models duplicates [-y|--yes]")
+	}
+
+	dups := config.FindDirectDuplicates(cfg.Accounts)
+	if len(dups) == 0 {
+		fmt.Println("No enabled agent model is also served by a direct account.")
+		return nil
+	}
+	fmt.Println("Enabled agent models a direct account already serves:")
+	for _, d := range dups {
+		fmt.Printf("  %s/%s: %s  (direct: %s/%s)\n", d.Backend, d.AccountName, d.Model, d.DirectBackend, d.DirectName)
+	}
+	direct := "direct account"
+	if len(dups) > 1 {
+		direct = "direct accounts"
+	}
+	fmt.Printf("These repeat what your %s already serves. Switch them off?\n", direct)
+
+	if !assumeYes && !confirmAction(fmt.Sprintf("Switch these %d duplicate model(s) off", len(dups))) {
+		fmt.Println("Cancelled — nothing changed.")
+		return nil
+	}
+
+	off := 0
+	saved, err := config.Update(dataDir, func(cfg *config.Config) error {
+		for _, d := range config.FindDirectDuplicates(cfg.Accounts) {
+			acct := cfg.FindAccount(d.AccountID)
+			if acct == nil {
+				continue
+			}
+			acct.SetModelEnabled(d.Model, false)
+			off++
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	reloaded := ""
+	if gateway.NotifyRunningDaemon(saved) {
+		reloaded = " (hot-reloaded running service)"
+	}
+	fmt.Printf("Switched off %d duplicate model(s)%s. The direct account keeps serving them.\n", off, reloaded)
+	return nil
 }
 
 func cmdUsage(args []string) error {

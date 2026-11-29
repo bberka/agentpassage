@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,13 @@ import (
 
 func TestImageModelsSurfaceInGateway(t *testing.T) {
 	dir := t.TempDir()
+	_, pngB64 := pngFixture()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/images/generations" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"b64_json":"`+pngB64+`"}]}`)
+			return
+		}
 		t.Errorf("unexpected upstream call to %s", r.URL.Path)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -121,8 +128,8 @@ func TestImageModelsSurfaceInGateway(t *testing.T) {
 		t.Errorf("models_count = %v, want 1 (gpt-4o; sdxl and dall-e-3 are image models)", state["models_count"])
 	}
 
-	// 2. Chat completion to an image model returns a clear 400 error without hitting upstream,
-	// even though the catch-all rule names a chat model to fall over to.
+	// 2. Chat to an image model runs the image model (no writer set), so the
+	// last user message is the prompt and the answer is the generated image.
 	for _, imgID := range []string{"comfyui/sdxl", "openai/dall-e-3"} {
 		body, _ := json.Marshal(map[string]any{
 			"model":    imgID,
@@ -135,15 +142,16 @@ func TestImageModelsSurfaceInGateway(t *testing.T) {
 		if err != nil {
 			t.Fatalf("POST /v1/chat/completions (%s): %v", imgID, err)
 		}
-		var errBody map[string]any
-		_ = json.NewDecoder(chatRes.Body).Decode(&errBody)
+		var chatBody map[string]any
+		_ = json.NewDecoder(chatRes.Body).Decode(&chatBody)
 		chatRes.Body.Close()
-		if chatRes.StatusCode != http.StatusBadRequest {
-			t.Errorf("chat to %s: status=%d, want 400; body=%v", imgID, chatRes.StatusCode, errBody)
+		if chatRes.StatusCode != http.StatusOK {
+			t.Errorf("chat to %s: status=%d, want 200; body=%v", imgID, chatRes.StatusCode, chatBody)
+			continue
 		}
-		msg, _ := errBody["error"].(map[string]any)["message"].(string)
-		if !strings.Contains(msg, "is an image model and can't chat") {
-			t.Errorf("chat to %s: message=%q, want image model explanation", imgID, msg)
+		content := chatBody["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"].(string)
+		if !strings.Contains(content, "data:image/png;base64,"+pngB64) {
+			t.Errorf("chat to %s: content=%q, want the image data URL", imgID, content)
 		}
 	}
 

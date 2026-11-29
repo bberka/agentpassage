@@ -79,12 +79,16 @@ func (c *Client) postChat(ctx context.Context, acct config.AccountConfig, apiKey
 }
 
 // send posts body to the account. When the account has a start command and
-// its server is not listening, it starts the server and posts once more.
+// its server is not listening, it starts the server and posts once more. A
+// request to a server apx may stop when idle also marks the whole time it is
+// being answered as use, so the server is not stopped under it.
 func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept, header, value string) (*http.Response, error) {
+	endUse := c.noteUse(acct)
 	resp, err := c.sendOnce(ctx, acct, apiKey, path, body, accept, header, value)
 	if err != nil {
 		retry, startErr := c.StartIfDown(ctx, acct, apiKey, err)
 		if startErr != nil {
+			endUse()
 			return nil, startErr
 		}
 		if retry {
@@ -92,8 +96,10 @@ func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, pa
 		}
 	}
 	if err != nil {
+		endUse()
 		return nil, sendError(acct, err)
 	}
+	resp.Body = &useEndBody{ReadCloser: resp.Body, end: endUse}
 	return resp, nil
 }
 
@@ -302,12 +308,24 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		return res, makeHTTPError(resp, body)
 	}
 
+	type price struct {
+		Price *float64 `json:"price"`
+	}
 	type listed struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		Type string `json:"type"`
 		// Each server shapes this its own way: Go sends an object, llama.cpp a list.
 		Capabilities json.RawMessage `json:"capabilities"`
+		Cost         struct {
+			Text struct {
+				Input  price `json:"input"`
+				Output price `json:"output"`
+			} `json:"text"`
+		} `json:"cost"`
+		Go *struct {
+			Training bool `json:"training"`
+		} `json:"go"`
 	}
 	var parsed struct {
 		Data   []listed `json:"data"`
@@ -328,6 +346,16 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		}
 		seen[id] = true
 		res.Models = append(res.Models, id)
+		input, output := m.Cost.Text.Input.Price, m.Cost.Text.Output.Price
+		if input != nil || output != nil || m.Go != nil {
+			if res.ModelMeta == nil {
+				res.ModelMeta = make(map[string]config.ModelMeta)
+			}
+			res.ModelMeta[id] = config.ModelMeta{
+				Free:            input != nil && *input == 0 && output != nil && *output == 0,
+				TrainsOnPrompts: m.Go != nil && m.Go.Training,
+			}
+		}
 		if preset.ModelType == "" {
 			return
 		}
