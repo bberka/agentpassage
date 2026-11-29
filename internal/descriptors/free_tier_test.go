@@ -72,3 +72,17 @@ func TestCloudflarePresetNeedsAccountID(t *testing.T) {
 		t.Errorf("BackendID = %q", p.BackendID())
 	}
 }
+
+// Pins the free defaults to the current stable text models on Google's models and pricing pages
+// (checked 2026-11-29). Groq's llama-3.3-70b-versatile is on its deprecations page with a shutdown date, so it must not come back.
+func TestFreeTierDefaultModels(t *testing.T) {
+	wantGoogle := []string{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"}
+	if got := presetByID(t, "google").DefaultModels; strings.Join(got, ",") != strings.Join(wantGoogle, ",") {
+		t.Errorf("google DefaultModels = %v, want %v", got, wantGoogle)
+	}
+	for _, m := range presetByID(t, "groq").DefaultModels {
+		if m == "llama-3.3-70b-versatile" || m == "qwen/qwen3.6-27b" {
+			t.Errorf("groq DefaultModels includes deprecated model %q", m)
+		}
+	}
+}
