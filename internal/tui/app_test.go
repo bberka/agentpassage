@@ -276,8 +276,8 @@ func TestAPISetupAndModelsPickerAutoFetch(t *testing.T) {
 		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeyEnter}) // exit search
-	if got := app.filteredAddPresets(); len(got) != 1 || got[0].ID != "openrouter" {
-		t.Fatalf("expected openrouter from provider search, got %+v", got)
+	if got := app.filteredAddPresets(); len(got) != 2 || got[0].ID != "openrouter" || got[1].ID != "openrouter-free" {
+		t.Fatalf("expected openrouter and its free variant from provider search, got %+v", got)
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeyEnter}) // select filtered provider -> step 2
 	if app.addStep != 2 || app.addBackend != "openrouter" {
