@@ -404,6 +404,11 @@ func TestACPBridgeAPIKeyToolMarkup(t *testing.T) {
 			fail:   true,
 			absent: "<tool_",
 		},
+		{
+			name:   "mid sentence",
+			chunks: []string{"Wrap the call in a ", "<tool_call> tag like this."},
+			text:   "Wrap the call in a <tool_call> tag like this.",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

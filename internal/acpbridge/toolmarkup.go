@@ -26,15 +26,20 @@ var markupOpeners = []string{
 
 // markupGate drops tool-call markup written as text. Lines inside a fence
 // pass through. Turn markup on only for an API-key model.
+//
+// atLine is true at the start of the reply and after an emitted newline.
+// Markup openers and fence marks count only then, so a "<tool_call>" or
+// "```" that continues a line is ordinary text.
 type markupGate struct {
 	on      bool
 	pending string
 	inFence bool
 	fence   string // opening run, such as "```"
+	atLine  bool
 }
 
 func newMarkupGate(on bool) *markupGate {
-	return &markupGate{on: on}
+	return &markupGate{on: on, atLine: true}
 }
 
 // push accepts one stream delta. emit is text safe to show. fail means the
@@ -57,19 +62,35 @@ func (g *markupGate) finish() (emit string, fail bool) {
 
 func (g *markupGate) drain(end bool) (string, bool) {
 	var out strings.Builder
-	for {
+	for g.pending != "" {
+		// Mid-line text is not an opener. Emit through the next newline.
+		if !g.atLine && !g.inFence {
+			n := strings.IndexByte(g.pending, '\n')
+			if n < 0 {
+				out.WriteString(g.pending)
+				g.pending = ""
+				return out.String(), false
+			}
+			out.WriteString(g.pending[:n+1])
+			g.pending = g.pending[n+1:]
+			g.atLine = true
+			continue
+		}
+
 		if g.inFence {
 			n := strings.IndexByte(g.pending, '\n')
 			if n < 0 {
 				if end {
 					out.WriteString(g.pending)
 					g.pending = ""
+					g.atLine = false
 				}
 				return out.String(), false
 			}
 			line := g.pending[:n+1]
 			g.pending = g.pending[n+1:]
 			out.WriteString(line)
+			g.atLine = true
 			if fenceClose(line, g.fence) {
 				g.inFence = false
 				g.fence = ""
@@ -86,6 +107,7 @@ func (g *markupGate) drain(end bool) (string, bool) {
 				}
 				out.WriteString(g.pending)
 				g.pending = ""
+				g.atLine = false
 				return out.String(), false
 			}
 			trim := trimLeftSpace(g.pending)
@@ -98,6 +120,7 @@ func (g *markupGate) drain(end bool) (string, bool) {
 			}
 			out.WriteString(g.pending)
 			g.pending = ""
+			g.atLine = false
 			return out.String(), false
 		}
 
@@ -113,7 +136,9 @@ func (g *markupGate) drain(end bool) (string, bool) {
 			g.fence = open
 		}
 		out.WriteString(line)
+		g.atLine = true
 	}
+	return out.String(), false
 }
 
 func lineStartsWithMarkup(line string) bool {
