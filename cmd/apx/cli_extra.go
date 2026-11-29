@@ -24,7 +24,7 @@ type localServerSpec struct {
 
 // cmdModelsImportLocal probes standard local model servers (Ollama, LM Studio, llama.cpp, vLLM),
 // fetches their /v1/models list, and registers or updates them as local no-auth accounts in apx.
-func cmdModelsImportLocal(dataDir string, cfg *config.Config) error {
+func cmdModelsImportLocal(dataDir string) error {
 	specs := []localServerSpec{
 		{Backend: "ollama", Name: "local", BaseURL: "http://127.0.0.1:11434/v1"},
 		{Backend: "lmstudio", Name: "local", BaseURL: "http://127.0.0.1:1234/v1"},
@@ -33,8 +33,11 @@ func cmdModelsImportLocal(dataDir string, cfg *config.Config) error {
 	}
 
 	client := &http.Client{Timeout: 2 * time.Second}
-	imported := 0
-	totalModels := 0
+	type hit struct {
+		spec   localServerSpec
+		models []string
+	}
+	var hits []hit
 
 	for _, sp := range specs {
 		resp, err := client.Get(sp.BaseURL + "/models")
@@ -64,12 +67,26 @@ func cmdModelsImportLocal(dataDir string, cfg *config.Config) error {
 			continue
 		}
 
-		id := config.SanitizeSlug(sp.Backend + "-" + sp.Name)
-		if existing := cfg.FindAccount(id); existing != nil {
-			existing.BaseURL = sp.BaseURL
-			existing.AuthStyle = config.AuthNone
-			existing.MergeDiscoveredModels(models)
-		} else {
+		hits = append(hits, hit{spec: sp, models: models})
+		fmt.Printf("Imported %s (%s): %d model(s) [%s]\n", sp.Backend+"/"+sp.Name, sp.BaseURL, len(models), strings.Join(models, ", "))
+	}
+
+	if len(hits) == 0 {
+		fmt.Println("No running local model servers detected (checked Ollama :11434, LM Studio :1234, llama.cpp :8080, vLLM :8000).")
+		return nil
+	}
+	totalModels := 0
+	cfg, err := config.Update(dataDir, func(cfg *config.Config) error {
+		for _, hit := range hits {
+			sp := hit.spec
+			totalModels += len(hit.models)
+			id := config.SanitizeSlug(sp.Backend + "-" + sp.Name)
+			if existing := cfg.FindAccount(id); existing != nil {
+				existing.BaseURL = sp.BaseURL
+				existing.AuthStyle = config.AuthNone
+				existing.MergeDiscoveredModels(hit.models)
+				continue
+			}
 			cfg.Accounts = append(cfg.Accounts, config.AccountConfig{
 				ID:              id,
 				Name:            sp.Name,
@@ -78,26 +95,19 @@ func cmdModelsImportLocal(dataDir string, cfg *config.Config) error {
 				Enabled:         true,
 				BaseURL:         sp.BaseURL,
 				AuthStyle:       config.AuthNone,
-				Models:          models,
-				AvailableModels: append([]string(nil), models...),
+				Models:          hit.models,
+				AvailableModels: append([]string(nil), hit.models...),
 				ExposeMode:      config.ExposePool,
 				MaxConcurrency:  4,
 			})
 		}
-		imported++
-		totalModels += len(models)
-		fmt.Printf("Imported %s (%s): %d model(s) [%s]\n", sp.Backend+"/"+sp.Name, sp.BaseURL, len(models), strings.Join(models, ", "))
-	}
-
-	if imported == 0 {
-		fmt.Println("No running local model servers detected (checked Ollama :11434, LM Studio :1234, llama.cpp :8080, vLLM :8000).")
 		return nil
-	}
-	if err := config.Save(dataDir, cfg); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	gateway.NotifyRunningDaemon(cfg)
-	fmt.Printf("Saved %d local provider(s) with %d model(s).\n", imported, totalModels)
+	fmt.Printf("Saved %d local provider(s) with %d model(s).\n", len(hits), totalModels)
 	return nil
 }
 
@@ -199,17 +209,16 @@ func cmdDecision(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, _, err := config.Load(dataDir)
-	if err != nil {
-		return err
-	}
 	sub := "status"
 	if len(args) > 0 {
 		sub = args[0]
 		args = args[1:]
 	}
-	switch sub {
-	case "status":
+	if sub == "status" {
+		cfg, _, err := config.Load(dataDir)
+		if err != nil {
+			return err
+		}
 		dc := cfg.Decision
 		id := dc.ModelID
 		if id == "" {
@@ -218,45 +227,50 @@ func cmdDecision(args []string) error {
 		fmt.Printf("Decision model (%s): enabled=%v\n  default:   %s\n  fast:      %s\n  coding:    %s\n  reasoning: %s\n  vision:    %s\n",
 			id, dc.Enabled, dc.DefaultModel, dc.FastModel, dc.CodingModel, dc.ReasoningModel, dc.VisionModel)
 		return nil
-	case "enable":
-		cfg.Decision.Enabled = true
-		if cfg.Decision.ModelID == "" {
-			cfg.Decision.ModelID = "apx/auto"
-		}
-	case "disable":
-		cfg.Decision.Enabled = false
-	case "set", "config":
-		for i := 0; i < len(args); i++ {
-			next := func() string {
-				if i+1 < len(args) {
-					i++
-					return args[i]
-				}
-				return ""
-			}
-			switch args[i] {
-			case "--id":
-				cfg.Decision.ModelID = next()
-			case "--default":
-				cfg.Decision.DefaultModel = next()
-			case "--fast":
-				cfg.Decision.FastModel = next()
-			case "--coding":
-				cfg.Decision.CodingModel = next()
-			case "--reasoning":
-				cfg.Decision.ReasoningModel = next()
-			case "--vision":
-				cfg.Decision.VisionModel = next()
-			}
-		}
-		cfg.Decision.Enabled = true
-		if cfg.Decision.ModelID == "" {
-			cfg.Decision.ModelID = "apx/auto"
-		}
-	default:
-		return fmt.Errorf("usage: apx decision status|enable|disable|set [--id apx/auto] [--default m] [--fast m] [--coding m] [--reasoning m] [--vision m]")
 	}
-	if err := config.Save(dataDir, cfg); err != nil {
+	cfg, err := config.Update(dataDir, func(cfg *config.Config) error {
+		switch sub {
+		case "enable":
+			cfg.Decision.Enabled = true
+			if cfg.Decision.ModelID == "" {
+				cfg.Decision.ModelID = "apx/auto"
+			}
+		case "disable":
+			cfg.Decision.Enabled = false
+		case "set", "config":
+			for i := 0; i < len(args); i++ {
+				next := func() string {
+					if i+1 < len(args) {
+						i++
+						return args[i]
+					}
+					return ""
+				}
+				switch args[i] {
+				case "--id":
+					cfg.Decision.ModelID = next()
+				case "--default":
+					cfg.Decision.DefaultModel = next()
+				case "--fast":
+					cfg.Decision.FastModel = next()
+				case "--coding":
+					cfg.Decision.CodingModel = next()
+				case "--reasoning":
+					cfg.Decision.ReasoningModel = next()
+				case "--vision":
+					cfg.Decision.VisionModel = next()
+				}
+			}
+			cfg.Decision.Enabled = true
+			if cfg.Decision.ModelID == "" {
+				cfg.Decision.ModelID = "apx/auto"
+			}
+		default:
+			return fmt.Errorf("usage: apx decision status|enable|disable|set [--id apx/auto] [--default m] [--fast m] [--coding m] [--reasoning m] [--vision m]")
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	gateway.NotifyRunningDaemon(cfg)
@@ -301,12 +315,21 @@ func runRemoteStart(args []string) error {
 			Role:      config.KeyRoleClient,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
-		cfg.Server.APIKeys = append(cfg.Server.APIKeys, newKey)
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			for _, k := range cfg.Server.APIKeys {
+				if !k.Disabled && k.EffectiveRole() == config.KeyRoleClient {
+					remoteKey = k.Key
+					return nil
+				}
+			}
+			cfg.Server.APIKeys = append(cfg.Server.APIKeys, newKey)
+			remoteKey = newKey.Key
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
-		remoteKey = newKey.Key
 		fmt.Printf("Created scoped client-only API key 'remote-client': %s\n", remoteKey)
 	} else {
 		fmt.Printf("Using existing client-only API key: %s\n", remoteKey)

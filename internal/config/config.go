@@ -3,7 +3,6 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -12,8 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -657,55 +654,24 @@ func ConfigPath(dataDir string) string {
 }
 
 func Load(dataDir string) (*Config, bool, error) {
-	if err := EnsureDirs(dataDir); err != nil {
+	unlock, err := lockConfig(dataDir)
+	if err != nil {
 		return nil, false, err
 	}
-	path := ConfigPath(dataDir)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		cfg := Default()
-		if err := Save(dataDir, cfg); err != nil {
-			return nil, true, err
-		}
-		return cfg, true, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read config: %w", err)
-	}
-	cfg := Default()
-	if _, err := toml.Decode(string(data), cfg); err != nil {
-		return nil, false, fmt.Errorf("parse config.toml: %w", err)
-	}
-	cfg.Normalize()
-	return cfg, false, nil
+	defer unlock()
+	return loadUnlocked(dataDir)
 }
 
+// Save replaces config.toml with cfg. It does not reload first. A caller that
+// changed a previously loaded config must use Update, or it drops changes
+// another process stored after that load.
 func Save(dataDir string, cfg *Config) error {
-	if err := EnsureDirs(dataDir); err != nil {
+	unlock, err := lockConfig(dataDir)
+	if err != nil {
 		return err
 	}
-	cfg.Normalize()
-	var buf strings.Builder
-	enc := toml.NewEncoder(&buf)
-	if err := enc.Encode(cfg); err != nil {
-		return fmt.Errorf("encode config: %w", err)
-	}
-	path := ConfigPath(dataDir)
-	// Several apx processes save the same config, so each needs its own temp
-	// file: a shared one can be renamed into place half overwritten.
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create config temp file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(buf.String())
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("write config temp file: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("commit config file: %w", err)
-	}
-	return nil
+	defer unlock()
+	return saveUnlocked(dataDir, cfg)
 }
 
 func (c *Config) Normalize() {
