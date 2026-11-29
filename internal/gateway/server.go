@@ -52,9 +52,12 @@ func BuildVersion() string {
 
 // Server is the local OpenAI & Anthropic compatible HTTP gateway.
 type Server struct {
-	mu       sync.RWMutex
-	dataDir  string
-	cfg      *config.Config
+	mu      sync.RWMutex
+	dataDir string
+	cfg     *config.Config
+	// base is the last config this process loaded or saved. ReloadConfig merges
+	// local edits against it so a full snapshot cannot drop another process's save.
+	base     *config.Config
 	secrets  *secrets.Store
 	registry *descriptors.Registry
 	router   *router.Router
@@ -101,6 +104,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	s := &Server{
 		dataDir:         dataDir,
 		cfg:             cfg,
+		base:            config.Clone(cfg),
 		secrets:         sec,
 		registry:        reg,
 		router:          rtr,
@@ -191,16 +195,36 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		}
 	}
 	pm.SetAutoDisableHook(func(accountID, reason string) {
-		s.mu.Lock()
-		for i := range s.cfg.Accounts {
-			if s.cfg.Accounts[i].ID == accountID {
-				s.cfg.Accounts[i].Enabled = false
-				s.cfg.Accounts[i].DisabledReason = reason
-				break
+		// Reload under the file lock. Saving s.cfg here would write a snapshot
+		// from before another process's update and drop that update.
+		_, _ = config.Update(s.dataDir, func(cfg *config.Config) error {
+			for i := range cfg.Accounts {
+				if cfg.Accounts[i].ID == accountID {
+					cfg.Accounts[i].Enabled = false
+					cfg.Accounts[i].DisabledReason = reason
+					break
+				}
 			}
+			return nil
+		})
+		// Swap in a new config. Writing the fields of the published struct races
+		// with readers that do not hold s.mu.
+		s.mu.Lock()
+		next := config.Clone(s.cfg)
+		if next != nil {
+			for i := range next.Accounts {
+				if next.Accounts[i].ID == accountID {
+					next.Accounts[i].Enabled = false
+					next.Accounts[i].DisabledReason = reason
+					break
+				}
+			}
+			s.cfg = next
 		}
-		_ = config.Save(s.dataDir, s.cfg)
 		s.mu.Unlock()
+		if next != nil {
+			s.router.UpdateConfig(next)
+		}
 		if s.logs != nil {
 			s.logs.Warn("health", fmt.Sprintf("account %s auto-disabled: %s", accountID, reason))
 		}
@@ -244,52 +268,99 @@ func (s *Server) Quota() *quota.Fetcher           { return s.quota }
 func (s *Server) DataDir() string                 { return s.dataDir }
 
 func (s *Server) ReloadConfig(cfg *config.Config) error {
-	s.mu.Lock()
-	prevKey := s.cfg.Server.LocalKey
-	s.cfg = cfg
-	for _, a := range cfg.Accounts {
-		if len(a.ModelEfforts) == 0 {
-			delete(s.lastEffortProbe, a.ID)
-		}
+	if cfg == nil {
+		return fmt.Errorf("reload config: nil config")
 	}
-	s.privacy = privacy.NewFilter(cfg.Privacy)
+	s.mu.Lock()
+	base := config.Clone(s.base)
+	next := config.Clone(cfg)
+	prevKey := ""
+	if s.cfg != nil {
+		prevKey = s.cfg.Server.LocalKey
+	}
 	attached := s.attached
 	addr := s.listenOn
-	if s.logs != nil {
-		s.logs.RegisterSecret(cfg.Server.LocalKey)
-		for _, k := range cfg.Server.APIKeys {
-			s.logs.RegisterSecret(k.Key)
-		}
-	}
 	s.mu.Unlock()
 
-	// Another process may have replaced an account's key along with the config.
-	if s.secrets != nil {
-		s.secrets.Reload()
-	}
-	s.router.UpdateConfig(cfg)
-	s.pool.SyncAccounts(cfg.Accounts)
-	s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
-	if s.health != nil {
-		s.health.UpdateConfig(cfg.Health)
-	}
-	if s.alerts != nil {
-		s.alerts.UpdateConfig(cfg.Alerts)
-	}
-	if err := config.Save(s.dataDir, cfg); err != nil {
+	stored, err := config.UpdateCreated(s.dataDir, func(disk *config.Config, created bool) error {
+		if created {
+			*disk = *config.Clone(next)
+			return nil
+		}
+		merged := config.Merge(base, next, disk)
+		*disk = *merged
+		return nil
+	})
+	if err != nil {
 		return err
 	}
+	fresh := config.Clone(stored)
+	s.installConfig(fresh)
+
 	// An attached daemon must reload the saved file before its state is re-read.
 	if attached && addr != "" {
 		key := prevKey
 		if key == "" {
-			key = cfg.Server.LocalKey
+			key = fresh.Server.LocalKey
 		}
 		if err := s.notifyRemoteReload(addr, key); err == nil {
 			s.SyncFromDaemon()
 		}
 	}
 	return nil
+}
+
+// ApplyLoadedConfig installs a config just read from disk. It does not write
+// the file; the watcher uses it so a reload cannot overwrite a newer save.
+func (s *Server) ApplyLoadedConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	s.installConfig(cfg)
+}
+
+func (s *Server) installConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	// Publish a new pointer. Overwriting *s.cfg in place is a data race: request
+	// handlers, the router, the pool and the health checker read fields without
+	// holding s.mu, and a struct copy is not one atomic write.
+	fresh := config.Clone(cfg)
+	s.mu.Lock()
+	s.cfg = fresh
+	s.base = config.Clone(fresh)
+	// An account with no stored efforts is probed again. Both ReloadConfig and
+	// ApplyLoadedConfig come through here, including the apx acp bridge watcher.
+	for _, a := range fresh.Accounts {
+		if len(a.ModelEfforts) == 0 {
+			delete(s.lastEffortProbe, a.ID)
+		}
+	}
+	s.privacy = privacy.NewFilter(fresh.Privacy)
+	if s.logs != nil {
+		s.logs.RegisterSecret(fresh.Server.LocalKey)
+		for _, k := range fresh.Server.APIKeys {
+			s.logs.RegisterSecret(k.Key)
+		}
+	}
+	s.mu.Unlock()
+
+	// An account key replaced by another process lives in the secret store.
+	// Both ReloadConfig and ApplyLoadedConfig come through here, including the
+	// apx acp bridge watcher.
+	if s.secrets != nil {
+		s.secrets.Reload()
+	}
+	s.router.UpdateConfig(fresh)
+	s.pool.SyncAccounts(fresh.Accounts)
+	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
+	if s.health != nil {
+		s.health.UpdateConfig(fresh.Health)
+	}
+	if s.alerts != nil {
+		s.alerts.UpdateConfig(fresh.Alerts)
+	}
 }
 
 // NotifyRunningDaemon asks an already-running apx daemon/service to hot-reload config & secrets.
@@ -932,12 +1003,41 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	nextAccounts[idx] = acct
 	s.cfg.Accounts = nextAccounts
 	cfg := s.cfg
-	snap := *s.cfg
-	snap.Accounts = append([]config.AccountConfig(nil), nextAccounts...)
+	// Copy while the lock is held. Health checks for two accounts run at once,
+	// and each one saves; reading s.cfg again after this lock would race.
+	snap := config.Clone(cfg)
+	s.base = config.Clone(cfg)
 	s.mu.Unlock()
 
 	s.router.UpdateConfig(cfg)
-	_ = config.Save(s.dataDir, &snap)
+	// Apply the same discovery to the account on disk. Saving the in-memory
+	// snapshot would drop a change another process stored while discovery ran.
+	// A file this call creates did not exist yet, so the running config is the
+	// one to write; there is no other process's edit to keep.
+	_, _ = config.UpdateCreated(s.dataDir, func(disk *config.Config, created bool) error {
+		if created {
+			if snap != nil {
+				*disk = *config.Clone(snap)
+			}
+			return nil
+		}
+		for i := range disk.Accounts {
+			if disk.Accounts[i].ID != accountID {
+				continue
+			}
+			if len(models) > 0 {
+				disk.Accounts[i].MergeDiscoveredModels(models, disk.Accounts...)
+			}
+			disk.Accounts[i].MergeModelLabels(labels)
+			if replaceEfforts {
+				disk.Accounts[i].ReplaceModelEfforts(efforts)
+			} else {
+				disk.Accounts[i].MergeModelEfforts(efforts)
+			}
+			break
+		}
+		return nil
+	})
 }
 
 // FetchModelsWithKey fetches all available models from an API-key, ACP, or direct CLI backend.
@@ -1112,26 +1212,8 @@ func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 	for _, a := range s.cfg.Accounts {
 		prevAccounts[a.ID] = a
 	}
-	s.cfg = cfg
-	for _, a := range cfg.Accounts {
-		if len(a.ModelEfforts) == 0 {
-			delete(s.lastEffortProbe, a.ID)
-		}
-	}
-	s.privacy = privacy.NewFilter(cfg.Privacy)
-	if s.logs != nil {
-		s.logs.RegisterSecret(cfg.Server.LocalKey)
-		for _, k := range cfg.Server.APIKeys {
-			s.logs.RegisterSecret(k.Key)
-		}
-	}
 	s.mu.Unlock()
-
-	if s.secrets != nil {
-		s.secrets.Reload()
-	}
-	s.router.UpdateConfig(cfg)
-	s.pool.SyncAccounts(cfg.Accounts)
+	s.installConfig(cfg)
 	// Stop stale ACP workers when an account is re-enabled or its profile mode changed so it picks up fresh auth.
 	for _, a := range cfg.Accounts {
 		if a.Kind != config.KindACP {
@@ -1141,13 +1223,6 @@ func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 		if !existed || (!prev.Enabled && a.Enabled) || prev.UseHostProfile != a.UseHostProfile || (prev.DisabledReason != "" && a.DisabledReason == "") {
 			s.acpBE.StopAccount(a.ID)
 		}
-	}
-	s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
-	if s.health != nil {
-		s.health.UpdateConfig(cfg.Health)
-	}
-	if s.alerts != nil {
-		s.alerts.UpdateConfig(cfg.Alerts)
 	}
 	if s.logs != nil {
 		s.logs.Info("system", fmt.Sprintf("hot-reloaded config (%d accounts, %d models)", len(cfg.Accounts), len(s.router.ListModels(false))))
