@@ -216,6 +216,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		_ = os.MkdirAll(filepath.Join(profileDir, ".gemini"), 0o700)
 		extraEnv = desc.ExpandEnv(profileDir, acct.Name, acct.CustomEnv)
 		m.shareSkills(acct, profileDir)
+		if err := recoverProfileMCP(acct.Backend, profileDir); err != nil && m.logs != nil {
+			m.logs.Warn("cli", fmt.Sprintf("recover MCP servers for %s/%s: %v", acct.Backend, acct.Name, err))
+		}
 	}
 
 	cwd := strings.TrimSpace(req.Cwd)
