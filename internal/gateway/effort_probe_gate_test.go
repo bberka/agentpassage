@@ -222,4 +222,20 @@ func TestHealthRefreshGatesPeriodicEffortProbing(t *testing.T) {
 	if got := countSwitches(); got != 11 {
 		t.Fatalf("pass 5: expected explicit refresh to probe (+3 switches = 11), got %d", got)
 	}
+
+	// A reload that drops stored efforts forgets the probe time. The next
+	// refresh probes again instead of waiting out the day. ApplyLoadedConfig
+	// is the bridge watcher path and must clear the time too.
+	cleared := config.Clone(srv.Config())
+	if a := cleared.FindAccount("claude-gated"); a != nil {
+		a.ModelEfforts = nil
+	}
+	srv.ApplyLoadedConfig(cleared)
+	now = now.Add(5 * time.Minute)
+	if _, err := srv.CheckHealthNow(context.Background(), ""); err != nil {
+		t.Fatalf("CheckHealthNow(after effort clear) failed: %v", err)
+	}
+	if got := countSwitches(); got != 14 {
+		t.Fatalf("reload with no stored efforts: expected a new probe (+3 switches = 14), got %d", got)
+	}
 }

@@ -816,9 +816,7 @@ func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(st
 			if err != nil || newCfg == nil {
 				continue
 			}
-			if err := s.gw.ReloadConfig(newCfg); err != nil {
-				continue
-			}
+			s.gw.ApplyLoadedConfig(newCfg)
 			s.sessMu.Lock()
 			sessions := make([]*bridgeSession, 0, len(s.sess))
 			for _, bs := range s.sess {

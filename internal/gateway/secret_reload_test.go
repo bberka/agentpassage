@@ -17,6 +17,20 @@ import (
 // A key replaced by another process (the CLI) must reach a running gateway
 // when it reloads its config, as an `apx acp` bridge does on a config change.
 func TestReloadConfigPicksUpAKeyReplacedByAnotherProcess(t *testing.T) {
+	testReplacedKeyReachesGateway(t, func(gw *gateway.Server, cfg *config.Config) error {
+		return gw.ReloadConfig(cfg)
+	})
+}
+
+func TestApplyLoadedConfigPicksUpAKeyReplacedByAnotherProcess(t *testing.T) {
+	testReplacedKeyReachesGateway(t, func(gw *gateway.Server, cfg *config.Config) error {
+		gw.ApplyLoadedConfig(cfg)
+		return nil
+	})
+}
+
+func testReplacedKeyReachesGateway(t *testing.T, reload func(*gateway.Server, *config.Config) error) {
+	t.Helper()
 	var seen atomic.Value
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen.Store(r.Header.Get("Authorization"))
@@ -28,8 +42,13 @@ func TestReloadConfigPicksUpAKeyReplacedByAnotherProcess(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.Server.LocalKey = "apx_local_test_key"
+	cfg.Alerts.Enabled = false
+	cfg.Alerts.Desktop = false
 	cfg.Accounts = []config.AccountConfig{
 		{ID: "p1", Name: "main", Kind: config.KindAPIKey, Backend: "prov", Enabled: true, BaseURL: upstream.URL + "/v1", AuthStyle: config.AuthBearer, Models: []string{"m"}, MaxConcurrency: 4},
+	}
+	if err := config.Save(dir, cfg); err != nil {
+		t.Fatal(err)
 	}
 	sec := secrets.NewFileOnly(dir)
 	if err := sec.Set("p1", "old-key"); err != nil {
@@ -65,7 +84,7 @@ func TestReloadConfigPicksUpAKeyReplacedByAnotherProcess(t *testing.T) {
 	if err := secrets.NewFileOnly(dir).Set("p1", "new-key"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gw.ReloadConfig(cfg); err != nil {
+	if err := reload(gw, cfg); err != nil {
 		t.Fatal(err)
 	}
 	if got := ask(); got != "Bearer new-key" {

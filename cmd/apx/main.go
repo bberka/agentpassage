@@ -601,9 +601,12 @@ func cmdAdd(args []string) error {
 		fmt.Printf("Connection OK (%d enabled / %d total models).\n", len(acct.Models), len(acct.AvailableModels))
 	}
 
-	cfg.Accounts = append(cfg.Accounts, acct)
-	cfg.UI.OnboardingComplete = true
-	if err := config.Save(dataDir, cfg); err != nil {
+	cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+		cfg.Accounts = append(cfg.Accounts, acct)
+		cfg.UI.OnboardingComplete = true
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	reloaded := ""
@@ -697,7 +700,7 @@ func cmdModels(args []string) error {
 		return nil
 
 	case "import-local":
-		return cmdModelsImportLocal(dataDir, cfg)
+		return cmdModelsImportLocal(dataDir)
 
 	case "fetch", "refresh":
 		srv := gateway.New(dataDir, cfg, sec, reg, logs)
@@ -706,7 +709,14 @@ func cmdModels(args []string) error {
 		if len(args) > 1 {
 			filter = args[1]
 		}
-		updated := 0
+		type fetched struct {
+			id             string
+			models         []string
+			labels         map[string]string
+			efforts        map[string][]string
+			replaceEfforts bool
+		}
+		var hits []fetched
 		for i := range cfg.Accounts {
 			a := &cfg.Accounts[i]
 			if filter != "" && a.ID != filter && a.Name != filter && a.Backend+"/"+a.Name != filter {
@@ -720,21 +730,46 @@ func cmdModels(args []string) error {
 				fmt.Fprintf(os.Stderr, "  failed: %v\n", err)
 				continue
 			}
+			replaceEfforts := a.Kind == config.KindACP && res.EffortsComplete
 			a.MergeDiscoveredModels(res.Models)
 			a.MergeModelLabels(res.Labels)
-			if a.Kind == config.KindACP && res.EffortsComplete {
+			if replaceEfforts {
 				a.ReplaceModelEfforts(res.Efforts)
 			} else {
 				a.MergeModelEfforts(res.Efforts)
 			}
-			updated++
+			hits = append(hits, fetched{
+				id:             a.ID,
+				models:         append([]string(nil), res.Models...),
+				labels:         res.Labels,
+				efforts:        res.Efforts,
+				replaceEfforts: replaceEfforts,
+			})
 			fmt.Printf("  loaded %d models (%d enabled / %d total)\n", len(res.Models), len(a.Models), len(a.AvailableModels))
 		}
-		if updated > 0 {
-			if err := config.Save(dataDir, cfg); err != nil {
+		if len(hits) > 0 {
+			saved, err := config.Update(dataDir, func(cfg *config.Config) error {
+				for _, hit := range hits {
+					a := cfg.FindAccount(hit.id)
+					if a == nil {
+						continue
+					}
+					if len(hit.models) > 0 {
+						a.MergeDiscoveredModels(hit.models)
+					}
+					a.MergeModelLabels(hit.labels)
+					if hit.replaceEfforts {
+						a.ReplaceModelEfforts(hit.efforts)
+					} else {
+						a.MergeModelEfforts(hit.efforts)
+					}
+				}
+				return nil
+			})
+			if err != nil {
 				return err
 			}
-			if gateway.NotifyRunningDaemon(cfg) {
+			if gateway.NotifyRunningDaemon(saved) {
 				fmt.Println("Hot-reloaded running apx service.")
 			}
 		}
@@ -744,23 +779,27 @@ func cmdModels(args []string) error {
 		if len(args) < 3 {
 			return fmt.Errorf("usage: apx models %s <account> <model|all>", sub)
 		}
-		acct := cfg.FindAccount(args[1])
-		if acct == nil {
-			return fmt.Errorf("account %q not found", args[1])
-		}
-		enable := sub == "enable"
-		if args[2] == "all" {
-			acct.SetAllModelsEnabled(enable)
-		} else {
-			for _, m := range args[2:] {
-				acct.SetModelEnabled(m, enable)
+		saved, err := config.Update(dataDir, func(cfg *config.Config) error {
+			acct := cfg.FindAccount(args[1])
+			if acct == nil {
+				return fmt.Errorf("account %q not found", args[1])
 			}
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+			enable := sub == "enable"
+			if args[2] == "all" {
+				acct.SetAllModelsEnabled(enable)
+			} else {
+				for _, m := range args[2:] {
+					acct.SetModelEnabled(m, enable)
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
+		acct := saved.FindAccount(args[1])
 		reloaded := ""
-		if gateway.NotifyRunningDaemon(cfg) {
+		if gateway.NotifyRunningDaemon(saved) {
 			reloaded = " (hot-reloaded running service)"
 		}
 		fmt.Printf("Updated %s/%s: %d enabled / %d total models%s.\n", acct.Backend, acct.Name, len(acct.Models), len(acct.AvailableModels), reloaded)
@@ -1466,15 +1505,20 @@ func cmdKeys(args []string) error {
 		if name == "" {
 			return fmt.Errorf("usage: apx keys create <name> [--role client|admin] [--agents] [--project name] [--models a,b] [--json]")
 		}
-		ck, err := cfg.AddAPIKey(name, role, models)
+		var ck config.ClientKey
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			created, err := cfg.AddAPIKey(name, role, models)
+			if err != nil {
+				return err
+			}
+			if stored := cfg.FindAPIKey(created.ID); stored != nil {
+				stored.Project, stored.Agents = project, agents
+				created = *stored
+			}
+			ck = created
+			return nil
+		})
 		if err != nil {
-			return err
-		}
-		if stored := cfg.FindAPIKey(ck.ID); stored != nil {
-			stored.Project, stored.Agents = project, agents
-			ck = *stored
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
 			return err
 		}
 		reloaded := ""
@@ -1498,22 +1542,27 @@ func cmdKeys(args []string) error {
 		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
 			return fmt.Errorf("usage: apx keys agents <name> on|off")
 		}
-		ck := cfg.FindAPIKey(args[0])
-		if ck == nil {
-			return fmt.Errorf("API key %q not found", args[0])
-		}
-		if ck.EffectiveRole() == config.KeyRoleAdmin {
-			return fmt.Errorf("API key %q is an admin key, which always may use agent accounts", ck.Name)
-		}
-		ck.Agents = args[1] == "on"
-		if err := config.Save(dataDir, cfg); err != nil {
+		var agentsOn bool
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			ck := cfg.FindAPIKey(args[0])
+			if ck == nil {
+				return fmt.Errorf("API key %q not found", args[0])
+			}
+			if ck.EffectiveRole() == config.KeyRoleAdmin {
+				return fmt.Errorf("API key %q is an admin key, which always may use agent accounts", ck.Name)
+			}
+			ck.Agents = args[1] == "on"
+			agentsOn = ck.Agents
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
-		if ck.Agents {
-			fmt.Printf("API key %q can now run your agent accounts, which can act on this machine. Anyone holding it can do the same.\n", ck.Name)
+		if agentsOn {
+			fmt.Printf("API key %q can now run your agent accounts, which can act on this machine. Anyone holding it can do the same.\n", args[0])
 		} else {
-			fmt.Printf("API key %q can no longer use agent accounts.\n", ck.Name)
+			fmt.Printf("API key %q can no longer use agent accounts.\n", args[0])
 		}
 		return nil
 
@@ -1521,23 +1570,26 @@ func cmdKeys(args []string) error {
 		if len(args) != 2 {
 			return fmt.Errorf("usage: apx keys models <name> <a,b|all>")
 		}
-		ck := cfg.FindAPIKey(args[0])
-		if ck == nil {
-			return fmt.Errorf("API key %q not found", args[0])
-		}
 		models, err := parseKeyModels(args[1])
 		if err != nil {
 			return err
 		}
-		ck.Models = models
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			ck := cfg.FindAPIKey(args[0])
+			if ck == nil {
+				return fmt.Errorf("API key %q not found", args[0])
+			}
+			ck.Models = models
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
 		if len(models) == 0 {
-			fmt.Printf("API key %q can use every model its role allows.\n", ck.Name)
+			fmt.Printf("API key %q can use every model its role allows.\n", args[0])
 		} else {
-			fmt.Printf("API key %q is limited to: %s\n", ck.Name, strings.Join(models, ", "))
+			fmt.Printf("API key %q is limited to: %s\n", args[0], strings.Join(models, ", "))
 		}
 		return nil
 
@@ -1545,26 +1597,32 @@ func cmdKeys(args []string) error {
 		if len(args) == 0 {
 			return fmt.Errorf("usage: apx keys %s <name>", sub)
 		}
-		ck := cfg.FindAPIKey(args[0])
-		if ck == nil {
-			return fmt.Errorf("API key %q not found", args[0])
-		}
-		ck.Disabled = sub == "disable"
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			ck := cfg.FindAPIKey(args[0])
+			if ck == nil {
+				return fmt.Errorf("API key %q not found", args[0])
+			}
+			ck.Disabled = sub == "disable"
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
-		fmt.Printf("API key %q %sd.\n", ck.Name, sub)
+		fmt.Printf("API key %q %sd.\n", args[0], sub)
 		return nil
 
 	case "revoke", "delete", "rm":
 		if len(args) == 0 {
 			return fmt.Errorf("usage: apx keys revoke <name>")
 		}
-		if !cfg.DeleteAPIKey(args[0]) {
-			return fmt.Errorf("API key %q not found", args[0])
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			if !cfg.DeleteAPIKey(args[0]) {
+				return fmt.Errorf("API key %q not found", args[0])
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)

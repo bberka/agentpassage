@@ -37,7 +37,7 @@ func cmdLimits(args []string) error {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		verb, args = args[0], args[1:]
 	}
-	account := func(ref string) (*config.AccountConfig, error) {
+	account := func(cfg *config.Config, ref string) (*config.AccountConfig, error) {
 		for i := range cfg.Accounts {
 			a := &cfg.Accounts[i]
 			if a.ID == ref || a.Backend+"/"+a.Name == ref {
@@ -71,7 +71,7 @@ func cmdLimits(args []string) error {
 	case "set":
 		var target *config.AccountConfig
 		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-			if target, err = account(args[0]); err != nil {
+			if target, err = account(cfg, args[0]); err != nil {
 				return err
 			}
 			args = args[1:]
@@ -87,24 +87,39 @@ func cmdLimits(args []string) error {
 		if fs.NFlag() == 0 || fs.NArg() > 0 {
 			return errors.New(limitsUsage)
 		}
-		dest := &cfg.Limits
+		ref := ""
 		if target != nil {
-			if target.Limits == nil {
-				target.Limits = &config.LimitsConfig{}
+			ref = target.ID
+		}
+		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
+			dest := &cfg.Limits
+			accountLimits := target != nil
+			if accountLimits {
+				acct, findErr := account(cfg, ref)
+				if findErr != nil {
+					return findErr
+				}
+				if acct.Limits == nil {
+					acct.Limits = &config.LimitsConfig{}
+				}
+				dest = acct.Limits
 			}
-			dest = target.Limits
-		}
-		var failed error
-		fs.Visit(func(f *flag.Flag) {
-			failed = errors.Join(failed, limits.SetValue(dest, f.Name, *values[f.Name], target != nil))
+			var failed error
+			fs.Visit(func(f *flag.Flag) {
+				failed = errors.Join(failed, limits.SetValue(dest, f.Name, *values[f.Name], accountLimits))
+			})
+			if failed != nil {
+				return failed
+			}
+			if accountLimits {
+				acct, _ := account(cfg, ref)
+				if acct != nil && acct.Limits != nil && *acct.Limits == (config.LimitsConfig{}) {
+					acct.Limits = nil
+				}
+			}
+			return nil
 		})
-		if failed != nil {
-			return failed
-		}
-		if target != nil && *target.Limits == (config.LimitsConfig{}) {
-			target.Limits = nil
-		}
-		if err := config.Save(dataDir, cfg); err != nil {
+		if err != nil {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
@@ -119,7 +134,7 @@ func cmdLimits(args []string) error {
 		if len(args) != 1 {
 			return errors.New(limitsUsage)
 		}
-		a, err := account(args[0])
+		a, err := account(cfg, args[0])
 		if err != nil {
 			return err
 		}
