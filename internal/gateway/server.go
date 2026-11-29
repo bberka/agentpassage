@@ -1822,9 +1822,15 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		return
 	}
 	keyName := "local-admin"
+	keyID := ""
 	if r != nil {
-		if p := principalFromContext(r.Context()); p != nil && p.KeyName != "" {
-			keyName = p.KeyName
+		if p := principalFromContext(r.Context()); p != nil {
+			if p.KeyName != "" {
+				keyName = p.KeyName
+			}
+			if p.Client != nil {
+				keyID = p.Client.ID
+			}
 		}
 	}
 	endpoint := ""
@@ -1838,6 +1844,7 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		Model:            model,
 		Endpoint:         endpoint,
 		APIKey:           keyName,
+		APIKeyID:         keyID,
 		Project:          projectFromRequest(r),
 		Status:           status,
 		DurationMs:       time.Since(start).Milliseconds(),
@@ -1848,6 +1855,12 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		CacheWriteTokens: u.CacheWriteTokens,
 		Estimated:        estimated,
 	})
+}
+
+// recordMediaUsage records a successful image or audio request. Media requests
+// carry no tokens, so the cost comes from the model's flat per-request price.
+func (s *Server) recordMediaUsage(r *http.Request, model, acct, backendID string, status int, start time.Time) {
+	s.recordUsageForRequest(r, model, acct, backendID, status, start, backend.Usage{}, true)
 }
 
 func estimateMessagesTokens(msgs []backend.Message) int {

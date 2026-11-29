@@ -128,6 +128,11 @@ func (s *Server) proxyMediaRaw(w http.ResponseWriter, r *http.Request, upstreamS
 		s.recordPrivacyHeader(w, res.PrivSess, model)
 		w.WriteHeader(res.StatusCode)
 		_, _ = w.Write(res.Body)
+		upstream := plan.UpstreamModel
+		if upstream == "" {
+			upstream = model
+		}
+		s.recordMediaUsage(r, upstream, res.Account, plan.Backend, res.StatusCode, start)
 		if s.logs != nil {
 			s.logs.Add(logbuf.Entry{
 				Level:         logbuf.LevelInfo,

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,5 +159,118 @@ func TestClientKeySpendCapCoversEveryEndpointAndARestart(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("GET /v1/models at the cap: %d, want 200", res.StatusCode)
+	}
+}
+
+// mediaGatewayServer serves one image model and one TTS model to a client key
+// with a daily spend cap. Image requests cost $0.04 and TTS $0.015.
+func mediaGatewayServer(t *testing.T, dir string, clock *time.Time) *Server {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/images/generations":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"url":"https://example.com/x.png"}]}`)
+		case "/v1/audio/speech":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			_, _ = w.Write([]byte("ID3fakeaudio"))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	cfg := config.Default()
+	cfg.Alerts.Enabled = false
+	cfg.Server.LocalKey = "admin-key"
+	cfg.Server.APIKeys = []config.ClientKey{
+		{ID: "cap", Name: "cap", Key: "cap-key", DailyBudgetUSD: 0.10},
+	}
+	cfg.Accounts = []config.AccountConfig{{
+		ID: "media-main", Name: "main", Kind: config.KindAPIKey, Backend: "openai", Enabled: true,
+		BaseURL: upstream.URL + "/v1", AuthStyle: config.AuthNone, Models: []string{"dall-e-3", "tts-1"}, MaxConcurrency: 4,
+	}}
+	reg, _ := descriptors.LoadRegistry(dir)
+	s := New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
+	s.now = func() time.Time { return *clock }
+	t.Cleanup(func() { _ = s.usage.Close() })
+	return s
+}
+
+func mediaCall(t *testing.T, base, path, body, key string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(out)
+}
+
+func TestClientKeyImageAndAudioRequestsCountTowardSpend(t *testing.T) {
+	clock := time.Date(2026, 3, 10, 20, 40, 0, 0, time.UTC)
+	s := mediaGatewayServer(t, t.TempDir(), &clock)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	img := `{"model":"openai/dall-e-3","prompt":"a cat"}`
+	tts := `{"model":"openai/tts-1","input":"hello","voice":"alloy"}`
+
+	// Each image is $0.04 and each speech is $0.015, against a $0.10 daily cap.
+	for _, body := range []string{img, img, tts, tts} {
+		path := "/v1/images/generations"
+		if body == tts {
+			path = "/v1/audio/speech"
+		}
+		if code, resp := mediaCall(t, ts.URL, path, body, "cap-key"); code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, code, resp)
+		}
+	}
+
+	// Spend is now $0.11 (2 images + 2 speech), so the next request is refused.
+	code, body := mediaCall(t, ts.URL, "/v1/audio/speech", tts, "cap-key")
+	if code != http.StatusTooManyRequests || !strings.Contains(body, "daily spend cap") {
+		t.Fatalf("after $0.11 of image+audio spend: got %d %s, want 429", code, body)
+	}
+
+	// Both the image and the audio spend landed on the key.
+	dayStart := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	monthStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if day, _ := s.usage.KeySpend("cap", "cap", dayStart, monthStart); math.Abs(day-0.11) > 1e-9 {
+		t.Fatalf("day spend = %v, want 0.11", day)
+	}
+}
+
+func TestClientKeyRenameKeepsSpend(t *testing.T) {
+	clock := time.Date(2026, 3, 10, 20, 40, 0, 0, time.UTC)
+	dir := t.TempDir()
+	s := mediaGatewayServer(t, dir, &clock)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	img := `{"model":"openai/dall-e-3","prompt":"a cat"}`
+
+	// Two images put $0.08 on the key, under the $0.10 cap.
+	for i := range 2 {
+		if code, body := mediaCall(t, ts.URL, "/v1/images/generations", img, "cap-key"); code != http.StatusOK {
+			t.Fatalf("image %d: %d %s", i+1, code, body)
+		}
+	}
+
+	// Rename the key: same ID and secret, new name.
+	renamed := config.Clone(s.Config())
+	renamed.Server.APIKeys[0].Name = "renamed"
+	s.ApplyLoadedConfig(renamed)
+
+	// The 3rd image is still allowed ($0.08 -> $0.12), but the 4th is refused
+	// ($0.12 >= $0.10). Had the rename dropped the spend, both would pass.
+	if code, body := mediaCall(t, ts.URL, "/v1/images/generations", img, "cap-key"); code != http.StatusOK {
+		t.Fatalf("3rd image after rename: %d %s", code, body)
+	}
+	code, body := mediaCall(t, ts.URL, "/v1/images/generations", img, "cap-key")
+	if code != http.StatusTooManyRequests || !strings.Contains(body, "daily spend cap") {
+		t.Fatalf("4th image after rename: got %d %s, want 429", code, body)
 	}
 }

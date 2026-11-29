@@ -53,3 +53,31 @@ func TestTrackerSeesOtherProcessesRecords(t *testing.T) {
 		t.Fatalf("got %d requests, %d unpriced, $%v", sum.TotalRequests, sum.UnpricedRequests, sum.EstimatedCostUSD)
 	}
 }
+
+func TestRequestPrice(t *testing.T) {
+	for _, c := range []struct {
+		model string
+		want  float64
+		ok    bool
+	}{
+		{"openai/dall-e-3", 0.04, true},
+		{"dall-e-2", 0.02, true},
+		{"openrouter/openai/gpt-image-1", 0.07, true},
+		{"imagen-4.0-generate-001", 0.04, true},
+		{"imagen-3.0-generate-002", 0.03, true},
+		{"tts-1", 0.015, true},
+		{"tts-1-hd", 0.03, true},
+		{"gpt-4o-mini-tts", 0.015, true},
+		{"whisper-1", 0.006, true},
+		{"gpt-4o-transcribe", 0.006, true},
+		{"gpt-4o-mini-transcribe", 0.003, true},
+		{"comfyui/sdxl", 0, false}, // local model, unpriced
+		{"gpt-4o", 0, false},       // chat model, priced per token only
+		{"dall-e", 0, false},       // not a real family
+	} {
+		got, ok := requestPrice(c.model)
+		if ok != c.ok || (ok && math.Abs(got-c.want) > 1e-9) {
+			t.Errorf("requestPrice(%q) = %v (%v), want %v (%v)", c.model, got, ok, c.want, c.ok)
+		}
+	}
+}

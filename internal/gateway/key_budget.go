@@ -20,7 +20,7 @@ func (s *Server) keyBudgetBlock(k *config.ClientKey, now time.Time) (string, tim
 	}
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	day, month := s.usage.KeySpend(k.Name, dayStart, monthStart)
+	day, month := s.usage.KeySpend(k.ID, k.Name, dayStart, monthStart)
 	if k.MonthlyBudgetUSD > 0 && month >= k.MonthlyBudgetUSD {
 		return "monthly", monthStart.AddDate(0, 1, 0), true
 	}
