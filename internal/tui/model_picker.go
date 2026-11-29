@@ -250,16 +250,24 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 				errs = append(errs, fmt.Sprintf("%s: %v", acct.Name, err))
 				continue
 			}
-			if len(labels) > 0 {
-				acct.MergeModelLabels(labels)
+			changed := false
+			if len(labels) > 0 && acct.MergeModelLabels(labels) {
+				changed = true
 			}
-			if len(efforts) > 0 {
-				acct.MergeModelEfforts(efforts)
+			if acct.Kind == config.KindACP {
+				if acct.ReplaceModelEfforts(efforts) {
+					changed = true
+				}
+			} else if len(efforts) > 0 && acct.MergeModelEfforts(efforts) {
+				changed = true
 			}
 			if len(models) > 0 {
 				acct.MergeDiscoveredModels(models)
-				updated++
+				changed = true
 				total += len(models)
+			}
+			if changed {
+				updated++
 			}
 		}
 		if updated > 0 {

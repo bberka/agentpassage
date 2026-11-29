@@ -386,6 +386,32 @@ func (a AccountConfig) IsLabelAlias(model string) bool {
 	return false
 }
 
+func cleanEffortValues(vals []string) []string {
+	clean := make([]string, 0, len(vals))
+	seen := make(map[string]bool, len(vals))
+	for _, v := range vals {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" || v == "default" || v == "auto" || v == "none" || v == "off" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		clean = append(clean, v)
+	}
+	return clean
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // MergeModelEfforts merges ACP-discovered thought_level/effort options onto the account.
 // Key "*" represents account-wide effort options for backends that expose a shared thought_level
 // configOption instead of suffixed model IDs (e.g. claude-agent-acp).
@@ -402,35 +428,53 @@ func (a *AccountConfig) MergeModelEfforts(efforts map[string][]string) bool {
 		if k == "" || len(vals) == 0 {
 			continue
 		}
-		clean := make([]string, 0, len(vals))
-		seen := make(map[string]bool, len(vals))
-		for _, v := range vals {
-			v = strings.ToLower(strings.TrimSpace(v))
-			if v == "" || v == "default" || v == "auto" || v == "none" || v == "off" || seen[v] {
-				continue
-			}
-			seen[v] = true
-			clean = append(clean, v)
-		}
+		clean := cleanEffortValues(vals)
 		if len(clean) == 0 {
 			continue
 		}
-		prev := a.ModelEfforts[k]
-		same := len(prev) == len(clean)
-		if same {
-			for i := range prev {
-				if prev[i] != clean[i] {
-					same = false
-					break
-				}
-			}
-		}
-		if !same {
+		if !sameStringSlice(a.ModelEfforts[k], clean) {
 			a.ModelEfforts[k] = clean
 			changed = true
 		}
 	}
 	return changed
+}
+
+// ReplaceModelEfforts replaces the account's discovered thought_level/effort options
+// with a fresh snapshot from ACP discovery, removing stale entries (such as a previous "*"
+// fallback or models that no longer report reasoning support).
+func (a *AccountConfig) ReplaceModelEfforts(efforts map[string][]string) bool {
+	next := make(map[string][]string, len(efforts))
+	for k, vals := range efforts {
+		k = strings.TrimSpace(k)
+		if k == "" || len(vals) == 0 {
+			continue
+		}
+		if clean := cleanEffortValues(vals); len(clean) > 0 {
+			next[k] = clean
+		}
+	}
+	if len(next) == 0 {
+		if len(a.ModelEfforts) == 0 {
+			return false
+		}
+		a.ModelEfforts = nil
+		return true
+	}
+	if len(a.ModelEfforts) == len(next) {
+		same := true
+		for k, vals := range next {
+			if !sameStringSlice(a.ModelEfforts[k], vals) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	a.ModelEfforts = next
+	return true
 }
 
 // SetModelEnabled enables or disables one model ID on this account.

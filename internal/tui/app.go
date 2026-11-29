@@ -433,7 +433,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(msg.labels) > 0 {
 				acct.MergeModelLabels(msg.labels)
 			}
-			if len(msg.efforts) > 0 {
+			if acct.Kind == config.KindACP {
+				acct.ReplaceModelEfforts(msg.efforts)
+			} else if len(msg.efforts) > 0 {
 				acct.MergeModelEfforts(msg.efforts)
 			}
 			if len(msg.models) > 0 {

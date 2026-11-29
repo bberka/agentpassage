@@ -60,12 +60,26 @@ type sessionNewParams struct {
 	MCPServers []any  `json:"mcpServers"`
 }
 
+type modelEffortMeta struct {
+	ReasoningEfforts  json.RawMessage `json:"reasoningEfforts,omitempty"`
+	ReasoningEfforts2 json.RawMessage `json:"reasoning_efforts,omitempty"`
+	Efforts           json.RawMessage `json:"efforts,omitempty"`
+	ThoughtLevels     json.RawMessage `json:"thoughtLevels,omitempty"`
+	ThoughtLevels2    json.RawMessage `json:"thought_levels,omitempty"`
+	SupportedEfforts  json.RawMessage `json:"supportedEfforts,omitempty"`
+	SupportedEfforts2 json.RawMessage `json:"supported_efforts,omitempty"`
+	ConfigOptions     []configOption  `json:"configOptions,omitempty"`
+	Meta              json.RawMessage `json:"_meta,omitempty"`
+	MetaAlt           json.RawMessage `json:"meta,omitempty"`
+}
+
 type configOptionValue struct {
 	Value   string              `json:"value"`
 	ID      string              `json:"id"`
 	Name    string              `json:"name"`
 	Group   string              `json:"group"`
 	Options []configOptionValue `json:"options,omitempty"`
+	modelEffortMeta
 }
 
 type configOption struct {
@@ -84,6 +98,7 @@ type sessionNewResult struct {
 			ModelID string `json:"modelId"`
 			ID      string `json:"id"`
 			Name    string `json:"name"`
+			modelEffortMeta
 		} `json:"availableModels"`
 	} `json:"models,omitempty"`
 }

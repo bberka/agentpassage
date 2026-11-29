@@ -359,3 +359,99 @@ func TestACPBridgeCleanModelDisplayNames(t *testing.T) {
 		t.Fatalf("expected name 'Claude Opus 5.5', got %q", byID["claude/claude-opus-5-5"])
 	}
 }
+
+func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{{
+		ID:         "claude-main",
+		Name:       "main",
+		Kind:       config.KindACP,
+		Backend:    "claude",
+		Enabled:    true,
+		ExposeMode: config.ExposePool,
+		Models:     []string{"opus", "sonnet", "haiku"},
+		ModelEfforts: map[string][]string{
+			"opus":   {"low", "medium", "high", "max"},
+			"sonnet": {"low", "high"},
+		},
+	}}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+
+	findThoughtOption := func(opts []any) map[string]any {
+		for _, raw := range opts {
+			m, _ := raw.(map[string]any)
+			if m["category"] == "thought_level" {
+				return m
+			}
+		}
+		return nil
+	}
+	optionValues := func(opt map[string]any) []string {
+		rawOpts, _ := opt["options"].([]any)
+		vals := make([]string, 0, len(rawOpts))
+		for _, raw := range rawOpts {
+			m, _ := raw.(map[string]any)
+			if m["name"] == "" {
+				t.Fatalf("expected non-empty display name on thought_level option %+v", m)
+			}
+			vals = append(vals, m["value"].(string))
+		}
+		return vals
+	}
+
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+
+		// session/new defaults to the first sorted model (claude/haiku), which has no reasoning support.
+		send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}`)
+		newRes := readLine()["result"].(map[string]any)
+		sid := newRes["sessionId"].(string)
+		if thought := findThoughtOption(newRes["configOptions"].([]any)); thought != nil {
+			t.Fatalf("expected no thought_level configOption for claude/haiku, got %+v", thought)
+		}
+
+		// Switching to claude/opus adds thought_level with low,medium,high,max.
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"claude/opus"}}`, sid))
+		opusRes := readLine()["result"].(map[string]any)
+		thought := findThoughtOption(opusRes["configOptions"].([]any))
+		if thought == nil {
+			t.Fatalf("expected thought_level configOption for claude/opus, got %+v", opusRes["configOptions"])
+		}
+		if thought["id"] != "thought_level" || thought["type"] != "select" || thought["currentValue"] == "" {
+			t.Fatalf("unexpected thought_level fields: %+v", thought)
+		}
+		if got := strings.Join(optionValues(thought), ","); got != "low,medium,high,max" {
+			t.Fatalf("expected opus effort options low,medium,high,max, got %q", got)
+		}
+
+		// Switching to claude/sonnet narrows thought_level to low,high.
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"claude/sonnet"}}`, sid))
+		sonnetRes := readLine()["result"].(map[string]any)
+		thought = findThoughtOption(sonnetRes["configOptions"].([]any))
+		if thought == nil {
+			t.Fatalf("expected thought_level configOption for claude/sonnet, got %+v", sonnetRes["configOptions"])
+		}
+		if got := strings.Join(optionValues(thought), ","); got != "low,high" {
+			t.Fatalf("expected sonnet effort options low,high, got %q", got)
+		}
+
+		// Switching back to claude/haiku via session/set_model omits thought_level in config_option_update.
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"session/set_model","params":{"sessionId":%q,"modelId":"claude/haiku"}}`, sid))
+		upd := readLine()
+		if upd["method"] != "session/update" {
+			t.Fatalf("expected session/update on session/set_model, got %+v", upd)
+		}
+		updObj := upd["params"].(map[string]any)["update"].(map[string]any)
+		if updObj["sessionUpdate"] != "config_option_update" {
+			t.Fatalf("expected config_option_update, got %+v", updObj)
+		}
+		if thought := findThoughtOption(updObj["configOptions"].([]any)); thought != nil {
+			t.Fatalf("expected no thought_level configOption for claude/haiku, got %+v", thought)
+		}
+		_ = readLine() // reply for id=5
+	})
+}

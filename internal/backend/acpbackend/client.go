@@ -2,6 +2,7 @@ package acpbackend
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -155,15 +156,9 @@ func (m *Manager) TestAccountDiscovery(ctx context.Context, acct config.AccountC
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var efforts map[string][]string
-	if len(sess.availableEfforts) > 0 {
-		efforts = map[string][]string{
-			"*": append([]string(nil), sess.availableEfforts...),
-		}
-		if sess.currentModel != "" && sess.currentModel != "default" {
-			efforts[sess.currentModel] = append([]string(nil), sess.availableEfforts...)
-		}
-	}
+	defer w.closeSession(sess)
+
+	efforts := w.discoverModelEfforts(testCtx, sess)
 	return sess.availableModels, sess.modelLabels, efforts, nil
 }
 
@@ -473,6 +468,7 @@ type acpSession struct {
 	availableEfforts []string
 	hasDefaultEffort bool
 	modelLabels      map[string]string
+	modelEfforts     map[string][]string
 
 	// Guarded by worker.sessMu.
 	history  string // sum of the user turns sent, see backend.ContinueSession
@@ -511,6 +507,9 @@ type worker struct {
 	cmdMu     sync.Mutex
 	commands  map[string]json.RawMessage       // upstream sessionId -> latest command list
 	listeners map[string]func(json.RawMessage) // upstream sessionId -> command receiver
+
+	cfgMu      sync.Mutex
+	configOpts map[string][]configOption // upstream sessionId -> latest config_option_update
 
 	closed atomic.Bool
 	doneCh chan struct{}
@@ -553,6 +552,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		permHandlerByID: make(map[string]PermissionHandler),
 		commands:        make(map[string]json.RawMessage),
 		listeners:       make(map[string]func(json.RawMessage)),
+		configOpts:      make(map[string][]configOption),
 		doneCh:          make(chan struct{}),
 	}
 
@@ -750,6 +750,7 @@ func (w *worker) readStdout(r io.Reader) {
 			var p sessionUpdateParams
 			if err := json.Unmarshal(msg.Params, &p); err == nil {
 				w.noteCommands(p.SessionID, p.Update)
+				w.noteConfigOptions(p.SessionID, p.Update)
 				w.streamMu.RLock()
 				fn := w.streams[p.SessionID]
 				w.streamMu.RUnlock()
@@ -901,12 +902,13 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 	}
 
 	s := &acpSession{
-		id:          res.SessionID,
-		cwd:         cwd,
-		modelLabels: make(map[string]string),
+		id:           res.SessionID,
+		cwd:          cwd,
+		modelLabels:  make(map[string]string),
+		modelEfforts: make(map[string][]string),
 	}
 	seenModels := make(map[string]bool)
-	addModel := func(id, name string) {
+	addModel := func(id, name string, meta modelEffortMeta) {
 		id = strings.TrimSpace(id)
 		if id != "" && !seenModels[id] {
 			seenModels[id] = true
@@ -916,6 +918,11 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 		if id != "" && name != "" && name != id && !strings.HasPrefix(strings.ToLower(name), "default (") {
 			s.modelLabels[id] = name
 		}
+		if id != "" && id != "default" {
+			if effs := extractEffortsFromMeta(meta, 0); len(effs) > 0 {
+				s.modelEfforts[id] = effs
+			}
+		}
 	}
 	var collectOptionValues func(opts []configOptionValue)
 	collectOptionValues = func(opts []configOptionValue) {
@@ -924,14 +931,20 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 				collectOptionValues(v.Options)
 			}
 			if v.Value != "" {
-				addModel(v.Value, v.Name)
+				addModel(v.Value, v.Name, v.modelEffortMeta)
 			} else if v.ID != "" {
-				addModel(v.ID, v.Name)
+				addModel(v.ID, v.Name, v.modelEffortMeta)
 			}
 		}
 	}
 
-	for _, opt := range res.ConfigOptions {
+	cfgOpts := res.ConfigOptions
+	if len(cfgOpts) == 0 {
+		if latest, ok := w.takeConfigOptions(s.id); ok {
+			cfgOpts = latest
+		}
+	}
+	for _, opt := range cfgOpts {
 		if opt.Category == "model" || opt.ID == "model" {
 			s.modelConfigID = opt.ID
 			s.currentModel = opt.CurrentValue
@@ -956,9 +969,9 @@ func (w *worker) newSession(ctx context.Context, cwd string, mcpServers []any) (
 		}
 		for _, m := range res.Models.AvailableModels {
 			if m.ModelID != "" {
-				addModel(m.ModelID, m.Name)
+				addModel(m.ModelID, m.Name, m.modelEffortMeta)
 			} else if m.ID != "" {
-				addModel(m.ID, m.Name)
+				addModel(m.ID, m.Name, m.modelEffortMeta)
 			}
 		}
 	}
@@ -971,15 +984,53 @@ func isThoughtLevelOption(opt configOption) bool {
 	return cat == "thought_level" || id == "thought_level" || id == "effort" || id == "reasoning_effort"
 }
 
+func clearEffortConfigOption(s *acpSession) {
+	s.effortConfigID = ""
+	s.currentEffort = ""
+	s.availableEfforts = nil
+	s.hasDefaultEffort = false
+}
+
 func applyEffortConfigOption(s *acpSession, opt configOption) {
 	s.effortConfigID = opt.ID
 	s.currentEffort = strings.TrimSpace(opt.CurrentValue)
-	s.availableEfforts = nil
-	s.hasDefaultEffort = false
+	s.availableEfforts, s.hasDefaultEffort = extractEffortsFromOptionValues(opt.Options)
+}
+
+func applySessionConfigOptions(s *acpSession, opts []configOption) {
+	foundEffort := false
+	for _, opt := range opts {
+		if opt.Category == "model" || opt.ID == "model" {
+			if opt.ID != "" {
+				s.modelConfigID = opt.ID
+			}
+			if opt.CurrentValue != "" {
+				s.currentModel = opt.CurrentValue
+			}
+			continue
+		}
+		if isThoughtLevelOption(opt) {
+			applyEffortConfigOption(s, opt)
+			foundEffort = true
+			continue
+		}
+		if strings.EqualFold(opt.Category, "mode") || strings.EqualFold(opt.ID, "mode") {
+			s.modeConfigID = opt.ID
+			s.currentMode = strings.TrimSpace(opt.CurrentValue)
+		}
+	}
+	if !foundEffort {
+		clearEffortConfigOption(s)
+	}
+}
+
+func extractEffortsFromOptionValues(opts []configOptionValue) ([]string, bool) {
+	var out []string
+	var hasDefault bool
 	seen := make(map[string]bool)
-	var collect func(opts []configOptionValue)
-	collect = func(opts []configOptionValue) {
-		for _, v := range opts {
+	var collect func(items []configOptionValue)
+	collect = func(items []configOptionValue) {
+		for _, v := range items {
 			if len(v.Options) > 0 {
 				collect(v.Options)
 			}
@@ -991,7 +1042,7 @@ func applyEffortConfigOption(s *acpSession, opt configOption) {
 				continue
 			}
 			if val == "default" {
-				s.hasDefaultEffort = true
+				hasDefault = true
 				continue
 			}
 			if val == "auto" || val == "none" || val == "off" {
@@ -999,11 +1050,220 @@ func applyEffortConfigOption(s *acpSession, opt configOption) {
 			}
 			if !seen[val] {
 				seen[val] = true
-				s.availableEfforts = append(s.availableEfforts, val)
+				out = append(out, val)
 			}
 		}
 	}
-	collect(opt.Options)
+	collect(opts)
+	return out, hasDefault
+}
+
+func extractEffortsFromRaw(raw json.RawMessage) []string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	var strs []string
+	if err := json.Unmarshal(raw, &strs); err == nil {
+		out := make([]string, 0, len(strs))
+		seen := make(map[string]bool, len(strs))
+		for _, s := range strs {
+			v := strings.ToLower(strings.TrimSpace(s))
+			if v == "" || v == "default" || v == "auto" || v == "none" || v == "off" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+		return out
+	}
+	var objs []configOptionValue
+	if err := json.Unmarshal(raw, &objs); err == nil {
+		effs, _ := extractEffortsFromOptionValues(objs)
+		return effs
+	}
+	return nil
+}
+
+func extractEffortsFromMeta(m modelEffortMeta, depth int) []string {
+	for _, opt := range m.ConfigOptions {
+		if isThoughtLevelOption(opt) {
+			if effs, _ := extractEffortsFromOptionValues(opt.Options); len(effs) > 0 {
+				return effs
+			}
+		}
+	}
+	for _, raw := range []json.RawMessage{
+		m.ReasoningEfforts,
+		m.ReasoningEfforts2,
+		m.Efforts,
+		m.ThoughtLevels,
+		m.ThoughtLevels2,
+		m.SupportedEfforts,
+		m.SupportedEfforts2,
+	} {
+		if effs := extractEffortsFromRaw(raw); len(effs) > 0 {
+			return effs
+		}
+	}
+	if depth < 2 {
+		for _, raw := range []json.RawMessage{m.Meta, m.MetaAlt} {
+			raw = bytes.TrimSpace(raw)
+			if len(raw) == 0 || raw[0] != '{' {
+				continue
+			}
+			var nested modelEffortMeta
+			if json.Unmarshal(raw, &nested) == nil {
+				if effs := extractEffortsFromMeta(nested, depth+1); len(effs) > 0 {
+					return effs
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (w *worker) noteConfigOptions(sessionID string, update json.RawMessage) {
+	if !bytes.Contains(update, []byte("config_option_update")) {
+		return
+	}
+	var u struct {
+		SessionUpdate string         `json:"sessionUpdate"`
+		Kind          string         `json:"kind"`
+		ConfigOptions []configOption `json:"configOptions"`
+	}
+	if json.Unmarshal(update, &u) != nil {
+		return
+	}
+	if u.SessionUpdate != "config_option_update" && u.Kind != "config_option_update" {
+		return
+	}
+	opts := u.ConfigOptions
+	if opts == nil {
+		opts = []configOption{}
+	}
+	w.cfgMu.Lock()
+	w.configOpts[sessionID] = opts
+	w.cfgMu.Unlock()
+}
+
+func (w *worker) clearConfigOptions(sessionID string) {
+	w.cfgMu.Lock()
+	delete(w.configOpts, sessionID)
+	w.cfgMu.Unlock()
+}
+
+func (w *worker) takeConfigOptions(sessionID string) ([]configOption, bool) {
+	w.cfgMu.Lock()
+	defer w.cfgMu.Unlock()
+	opts, ok := w.configOpts[sessionID]
+	if ok {
+		delete(w.configOpts, sessionID)
+	}
+	return opts, ok
+}
+
+func (w *worker) setSessionModel(ctx context.Context, sess *acpSession, upstreamModel string) (bool, error) {
+	w.clearConfigOptions(sess.id)
+	var resRaw json.RawMessage
+	var err error
+	if sess.modelConfigID != "" {
+		resRaw, err = w.call(ctx, "session/set_config_option", setConfigOptionParams{
+			SessionID: sess.id,
+			ConfigID:  sess.modelConfigID,
+			Value:     upstreamModel,
+		})
+	} else if sess.useSetModel {
+		resRaw, err = w.call(ctx, "session/set_model", setModelParams{
+			SessionID: sess.id,
+			ModelID:   upstreamModel,
+		})
+	} else {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sess.currentModel = upstreamModel
+
+	var cfgRes struct {
+		ConfigOptions *[]configOption `json:"configOptions"`
+	}
+	if json.Unmarshal(resRaw, &cfgRes) == nil && cfgRes.ConfigOptions != nil {
+		applySessionConfigOptions(sess, *cfgRes.ConfigOptions)
+		w.clearConfigOptions(sess.id)
+		return true, nil
+	}
+	if opts, ok := w.takeConfigOptions(sess.id); ok {
+		applySessionConfigOptions(sess, opts)
+		return true, nil
+	}
+	return false, nil
+}
+
+func (w *worker) discoverModelEfforts(ctx context.Context, sess *acpSession) map[string][]string {
+	initialModel := strings.TrimSpace(sess.currentModel)
+	initialEfforts := append([]string(nil), sess.availableEfforts...)
+
+	perModel := make(map[string][]string, len(sess.modelEfforts))
+	for modelID, vals := range sess.modelEfforts {
+		if len(vals) > 0 {
+			perModel[modelID] = append([]string(nil), vals...)
+		}
+	}
+	sawModelSpecific := len(perModel) > 0
+
+	if initialModel != "" && initialModel != "default" && len(initialEfforts) > 0 && len(perModel[initialModel]) == 0 {
+		perModel[initialModel] = append([]string(nil), initialEfforts...)
+	}
+
+	canSwitch := sess.modelConfigID != "" || sess.useSetModel
+	if canSwitch {
+		for _, mid := range sess.availableModels {
+			mid = strings.TrimSpace(mid)
+			if mid == "" || mid == "default" {
+				continue
+			}
+			if mid == initialModel && (len(initialEfforts) > 0 || len(perModel[mid]) > 0) {
+				continue
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			updated, err := w.setSessionModel(ctx, sess, mid)
+			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				continue
+			}
+			if updated {
+				sawModelSpecific = true
+				if len(sess.availableEfforts) > 0 {
+					perModel[mid] = append([]string(nil), sess.availableEfforts...)
+				} else {
+					delete(perModel, mid)
+				}
+			}
+		}
+	}
+
+	if sawModelSpecific {
+		if len(perModel) == 0 {
+			return nil
+		}
+		return perModel
+	}
+	if len(initialEfforts) == 0 {
+		return nil
+	}
+	efforts := map[string][]string{
+		"*": initialEfforts,
+	}
+	if initialModel != "" && initialModel != "default" {
+		efforts[initialModel] = append([]string(nil), initialEfforts...)
+	}
+	return efforts
 }
 
 // sessionIdleLimit is how long an API conversation may sit unused before its
@@ -1052,6 +1312,7 @@ func (w *worker) closeSession(sess *acpSession) {
 	delete(w.permHandlerByID, sess.id)
 	w.sessMu.Unlock()
 	w.forgetCommands(sess.id)
+	w.clearConfigOptions(sess.id)
 	if w.canClose && w.alive() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1141,32 +1402,7 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	}
 
 	if upstreamModel != "" && upstreamModel != "default" && upstreamModel != sess.currentModel {
-		if sess.modelConfigID != "" {
-			if resRaw, err := w.call(ctx, "session/set_config_option", setConfigOptionParams{
-				SessionID: sess.id,
-				ConfigID:  sess.modelConfigID,
-				Value:     upstreamModel,
-			}); err == nil {
-				sess.currentModel = upstreamModel
-				var cfgRes struct {
-					ConfigOptions []configOption `json:"configOptions"`
-				}
-				if json.Unmarshal(resRaw, &cfgRes) == nil && len(cfgRes.ConfigOptions) > 0 {
-					for _, opt := range cfgRes.ConfigOptions {
-						if isThoughtLevelOption(opt) {
-							applyEffortConfigOption(sess, opt)
-						}
-					}
-				}
-			}
-		} else if sess.useSetModel {
-			if _, err := w.call(ctx, "session/set_model", setModelParams{
-				SessionID: sess.id,
-				ModelID:   upstreamModel,
-			}); err == nil {
-				sess.currentModel = upstreamModel
-			}
-		}
+		_, _ = w.setSessionModel(ctx, sess, upstreamModel)
 	}
 
 	if sess.effortConfigID != "" {

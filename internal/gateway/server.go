@@ -124,7 +124,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		},
 		func(ctx context.Context, acct config.AccountConfig) ([]string, error) {
 			models, labels, efforts, err := s.TestAccountDiscovery(ctx, acct)
-			if err == nil && (len(models) > 0 || len(labels) > 0 || len(efforts) > 0) {
+			if err == nil && (len(models) > 0 || len(labels) > 0 || len(efforts) > 0 || acct.Kind == config.KindACP) {
 				s.persistAccountMetadata(acct.ID, models, labels, efforts)
 			}
 			return models, err
@@ -775,37 +775,69 @@ func (s *Server) TestAccountDiscovery(ctx context.Context, acct config.AccountCo
 }
 
 func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string) {
-	if len(models) == 0 && len(labels) == 0 && len(efforts) == 0 {
-		return
-	}
 	s.mu.Lock()
-	changed := false
+	defer s.mu.Unlock()
+
+	idx := -1
 	for i := range s.cfg.Accounts {
 		if s.cfg.Accounts[i].ID == accountID {
-			if len(models) > 0 {
-				prevAvail := strings.Join(s.cfg.Accounts[i].AvailableModels, "\x00")
-				prevModels := strings.Join(s.cfg.Accounts[i].Models, "\x00")
-				s.cfg.Accounts[i].MergeDiscoveredModels(models)
-				if strings.Join(s.cfg.Accounts[i].AvailableModels, "\x00") != prevAvail ||
-					strings.Join(s.cfg.Accounts[i].Models, "\x00") != prevModels {
-					changed = true
-				}
-			}
-			if s.cfg.Accounts[i].MergeModelLabels(labels) {
-				changed = true
-			}
-			if s.cfg.Accounts[i].MergeModelEfforts(efforts) {
-				changed = true
-			}
+			idx = i
 			break
 		}
 	}
-	cfg := s.cfg
-	s.mu.Unlock()
-	if changed {
-		s.router.UpdateConfig(cfg)
-		_ = config.Save(s.dataDir, cfg)
+	if idx < 0 {
+		return
 	}
+
+	acct := s.cfg.Accounts[idx]
+	acct.Models = append([]string(nil), acct.Models...)
+	acct.AvailableModels = append([]string(nil), acct.AvailableModels...)
+	acct.DisabledModels = append([]string(nil), acct.DisabledModels...)
+	if acct.ModelLabels != nil {
+		cp := make(map[string]string, len(acct.ModelLabels))
+		for k, v := range acct.ModelLabels {
+			cp[k] = v
+		}
+		acct.ModelLabels = cp
+	}
+	if acct.ModelEfforts != nil {
+		cp := make(map[string][]string, len(acct.ModelEfforts))
+		for k, v := range acct.ModelEfforts {
+			cp[k] = append([]string(nil), v...)
+		}
+		acct.ModelEfforts = cp
+	}
+
+	changed := false
+	if len(models) > 0 {
+		prevAvail := strings.Join(acct.AvailableModels, "\x00")
+		prevModels := strings.Join(acct.Models, "\x00")
+		acct.MergeDiscoveredModels(models)
+		if strings.Join(acct.AvailableModels, "\x00") != prevAvail ||
+			strings.Join(acct.Models, "\x00") != prevModels {
+			changed = true
+		}
+	}
+	if acct.MergeModelLabels(labels) {
+		changed = true
+	}
+	if acct.Kind == config.KindACP {
+		if acct.ReplaceModelEfforts(efforts) {
+			changed = true
+		}
+	} else if acct.MergeModelEfforts(efforts) {
+		changed = true
+	}
+	if !changed {
+		return
+	}
+
+	nextAccounts := append([]config.AccountConfig(nil), s.cfg.Accounts...)
+	nextAccounts[idx] = acct
+	s.cfg.Accounts = nextAccounts
+	snap := *s.cfg
+	s.router.UpdateConfig(&snap)
+	_ = config.Save(s.dataDir, &snap)
 }
 
 // FetchModelsWithKey fetches all available models from an API-key, ACP, or direct CLI backend.

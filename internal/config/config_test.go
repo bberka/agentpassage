@@ -99,3 +99,43 @@ func TestAccountModelCatalogEnableDisableAndMerge(t *testing.T) {
 		t.Fatalf("expected all enabled, got enabled=%v disabled=%v", acct.Models, acct.DisabledModels)
 	}
 }
+
+func TestReplaceModelEffortsClearsStaleEntries(t *testing.T) {
+	acct := AccountConfig{
+		ID:      "claude-main",
+		Kind:    KindACP,
+		Backend: "claude",
+		ModelEfforts: map[string][]string{
+			"*":     {"low", "high"},
+			"haiku": {"low"},
+		},
+	}
+
+	if !acct.ReplaceModelEfforts(map[string][]string{
+		"opus": {"default", "Low", "HIGH", "max", "none"},
+	}) {
+		t.Fatal("expected ReplaceModelEfforts to report change when replacing wildcard with per-model efforts")
+	}
+	if _, ok := acct.ModelEfforts["*"]; ok {
+		t.Fatalf("expected stale wildcard removed, got %#v", acct.ModelEfforts)
+	}
+	if _, ok := acct.ModelEfforts["haiku"]; ok {
+		t.Fatalf("expected stale model entry removed, got %#v", acct.ModelEfforts)
+	}
+	got := acct.ModelEfforts["opus"]
+	if len(got) != 3 || got[0] != "low" || got[1] != "high" || got[2] != "max" {
+		t.Fatalf("unexpected normalized opus efforts: %#v", got)
+	}
+	if acct.ReplaceModelEfforts(map[string][]string{"opus": {"low", "high", "max"}}) {
+		t.Fatal("expected identical ReplaceModelEfforts to report no change")
+	}
+	if !acct.ReplaceModelEfforts(nil) {
+		t.Fatal("expected clearing efforts to report change")
+	}
+	if acct.ModelEfforts != nil {
+		t.Fatalf("expected nil ModelEfforts after clearing, got %#v", acct.ModelEfforts)
+	}
+	if acct.ReplaceModelEfforts(nil) {
+		t.Fatal("expected clearing already-empty ModelEfforts to report no change")
+	}
+}
