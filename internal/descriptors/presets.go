@@ -25,6 +25,27 @@ type ProviderPreset struct {
 	Backend       string    `json:"backend,omitempty"`      // provider the accounts belong to; empty means ID
 	ModelSuffix   string    `json:"model_suffix,omitempty"` // when set, only fetched models with this suffix start enabled
 	FreeTier      *FreeTier `json:"free_tier,omitempty"`
+
+	// ModelsURL is where the model list is when it is not <base URL>/models. It is
+	// resolved against the base URL, so "../../v1/models" stays on the account's host.
+	ModelsURL string `json:"models_url,omitempty"`
+	// KeyCheckURL is an endpoint that answers 2xx only for a valid key, for a
+	// provider whose model list is public. It is resolved like ModelsURL.
+	KeyCheckURL string `json:"key_check_url,omitempty"`
+	// ModelType is set when the provider's list gives each model a "type". Only
+	// models of this type are listed, with the list's names and reasoning levels.
+	ModelType string `json:"model_type,omitempty"`
+	// SessionHeader is the request header in which the provider wants a stable ID
+	// for each conversation. Chat requests carry it; no other provider gets it.
+	SessionHeader string `json:"session_header,omitempty"`
+	// OwnUserAgent sends "apx/<version>" as the user agent, for providers that
+	// ask clients not to use an HTTP library's name.
+	OwnUserAgent bool `json:"own_user_agent,omitempty"`
+	// Subscription marks a flat-rate plan. Its accounts follow the routing rules
+	// for subscriptions: round-robin and least-busy need the user's opt-in.
+	Subscription bool `json:"subscription,omitempty"`
+	// Warning is one short line shown in the add-account picker.
+	Warning string `json:"warning,omitempty"`
 }
 
 // BackendID is the provider that accounts from this preset are routed to.
@@ -35,7 +56,45 @@ func (p ProviderPreset) BackendID() string {
 	return p.ID
 }
 
+// PresetForBackend returns the built-in preset whose accounts use backend.
+func PresetForBackend(backend string) (ProviderPreset, bool) {
+	for _, p := range builtInPresets {
+		if p.ID == backend {
+			return p, true
+		}
+	}
+	return ProviderPreset{}, false
+}
+
+// IsSubscription reports whether acct is billed as a subscription: an agent
+// account, or an API-key account on a flat-rate plan.
+func IsSubscription(acct config.AccountConfig) bool {
+	if acct.Kind == config.KindACP || acct.Kind == config.KindCLI {
+		return true
+	}
+	p, ok := PresetForBackend(acct.Backend)
+	return ok && p.Subscription
+}
+
+// SessionHeaders lists the session headers the built-in presets name, so the
+// gateway can keep the ones a client already sent.
+func SessionHeaders() []string {
+	var names []string
+	for _, p := range builtInPresets {
+		if p.SessionHeader != "" {
+			names = append(names, p.SessionHeader)
+		}
+	}
+	return names
+}
+
 func BuiltInPresets() []ProviderPreset {
+	return append([]ProviderPreset(nil), builtInPresets...)
+}
+
+var builtInPresets = presetList()
+
+func presetList() []ProviderPreset {
 	return []ProviderPreset{
 		{
 			ID:        "deepseek",
@@ -66,6 +125,22 @@ func BuiltInPresets() []ProviderPreset {
 			Backend:     "openrouter",
 			ModelSuffix: ":free",
 			FreeTier:    &FreeTier{Catch: "daily cap; lower if unpaid"},
+		},
+		{
+			// Checked against opencode.ai/docs/go and the public model list on 2026-11-29.
+			// Every text model also answers on the OpenAI-compatible API, whatever its native one.
+			ID:            "opencode-go",
+			Name:          "OpenCode Go",
+			BaseURL:       "https://opencode.ai/inference/go/openai/v1",
+			AuthStyle:     config.AuthBearer,
+			DefaultModels: []string{"kimi-k3", "glm-5.3", "qwen4-max"},
+			ModelsURL:     "../../v1/models",
+			KeyCheckURL:   "../../v1/usage",
+			ModelType:     "chat",
+			SessionHeader: "x-opencode-session",
+			OwnUserAgent:  true,
+			Subscription:  true,
+			Warning:       "monitored; keep failover",
 		},
 		{
 			ID:        "openai",

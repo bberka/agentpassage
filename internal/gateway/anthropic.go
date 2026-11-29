@@ -89,6 +89,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		Tools:           tools,
 		ToolChoice:      toolChoice,
 	}
+	setConversation(&chatReq, r)
 
 	principal := principalFromContext(r.Context())
 	if principal != nil && principal.Client != nil && !principal.Client.AllowsModel(req.Model) {

@@ -237,11 +237,12 @@ func (r *Registry) ListPresets() []ProviderPreset {
 		"together":        9,
 		"mistral":         10,
 		"xai":             11,
-		"ollama":          12,
-		"lmstudio":        13,
-		"llamacpp":        14,
-		"vllm":            15,
-		"comfyui":         16,
+		"opencode-go":     12,
+		"ollama":          13,
+		"lmstudio":        14,
+		"llamacpp":        15,
+		"vllm":            16,
+		"comfyui":         17,
 		"custom":          99,
 	}
 	out := make([]ProviderPreset, 0, len(r.presets))

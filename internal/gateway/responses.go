@@ -159,6 +159,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 
 	// A conversation keeps one session across its chain of responses.
 	session := sessionScope(principal, headerFirst(r, "X-Apx-Session", "X-Acpx-Session"))
+	named := session // the client's own session ID; the fallbacks below name a user or one response
 	if session == "" {
 		session = prev.session
 	}
@@ -182,6 +183,8 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		SharedSession:   shared,
 		Cwd:             headerFirst(r, "X-Apx-Cwd", "X-Acpx-Cwd"),
 	}
+	setConversation(&chatReq, r)
+	chatReq.Conversation = named
 	if resolved, _, ok := s.ResolveDecisionModel(req.Model, chatReq); ok && resolved != "" {
 		chatReq.Model = resolved
 	}

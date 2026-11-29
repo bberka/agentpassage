@@ -34,9 +34,10 @@ import (
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/usage"
+	"github.com/bberka/agentpassage/internal/version"
 )
 
-const Version = "0.1.0"
+const Version = version.Number
 
 // Commit is the source commit of this build, set with -ldflags -X. It is empty
 // for plain `go build` and `go run`.
@@ -880,8 +881,7 @@ func (s *Server) DiscoverAccount(ctx context.Context, acct config.AccountConfig,
 		return backend.DiscoveryResult{Models: models}, err
 	default:
 		key, _ := s.secrets.Get(acct.ID)
-		models, err := s.httpBE.TestAccount(ctx, acct, key)
-		return backend.DiscoveryResult{Models: models}, err
+		return s.httpBE.DiscoverAccount(ctx, acct, key)
 	}
 }
 
@@ -1361,6 +1361,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		ToolChoice:      toolChoice,
 		RawOpenAIBody:   rawBody,
 	}
+	setConversation(&chatReq, r)
 
 	if resolved, reason, ok := s.ResolveDecisionModel(req.Model, chatReq); ok && resolved != "" {
 		req.Model = resolved
@@ -1956,6 +1957,23 @@ func writeOpenAIError(w http.ResponseWriter, status int, errType, msg string) {
 			"type":    errType,
 		},
 	})
+}
+
+// setConversation tells providers that want a session header which
+// conversation this is: the session header the client sent for them, and the
+// session the client named, when it named one rather than an end user.
+func setConversation(req *backend.ChatRequest, r *http.Request) {
+	if req.SessionKey != "" && !req.SharedSession {
+		req.Conversation = req.SessionKey
+	}
+	for _, name := range descriptors.SessionHeaders() {
+		if v := strings.TrimSpace(r.Header.Get(name)); v != "" {
+			if req.ProviderSessions == nil {
+				req.ProviderSessions = make(map[string]string)
+			}
+			req.ProviderSessions[strings.ToLower(name)] = v
+		}
+	}
 }
 
 func headerFirst(r *http.Request, names ...string) string {
