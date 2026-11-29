@@ -241,7 +241,7 @@ type ACPConfig struct {
 // LimitsConfig rations weekly, monthly and balance limits per period. In an
 // account, zero keeps the default and a negative value removes the limit.
 type LimitsConfig struct {
-	Every   string  `toml:"every,omitempty" json:"every,omitempty"`     // "1d" (default) to "30d"
+	Every   string  `toml:"every,omitempty" json:"every,omitempty"`     // "1d" (default) to "30d", or "pace"
 	Weekly  float64 `toml:"weekly,omitempty" json:"weekly,omitempty"`   // percentage points of the window
 	Monthly float64 `toml:"monthly,omitempty" json:"monthly,omitempty"` // percentage points of the window
 	Balance float64 `toml:"balance,omitempty" json:"balance,omitempty"` // in the balance's currency

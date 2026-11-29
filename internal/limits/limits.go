@@ -1,5 +1,6 @@
 // Package limits rations a provider's weekly, monthly and balance limits over
-// days: at most so much of them may be used in each period.
+// days: at most so much of them may be used in each period. Pace mode instead
+// spreads whatever is left of a window evenly over the days until it resets.
 //
 // It counts the change between the readings providers report, so it is only as
 // exact as those, and use outside apx counts too.
@@ -27,11 +28,14 @@ import (
 const MaxDays = 30
 
 // Rules are the allowances of one account per period. Zero means no limit.
+// Pace replaces the weekly and monthly allowances with an even share of what
+// remains until that window resets; the numbers stay as the fallback.
 type Rules struct {
 	Days    int
 	Weekly  float64 // percentage points of the whole window
 	Monthly float64
 	Balance float64 // in the balance's currency
+	Pace    bool
 }
 
 // ParseDays reads a period such as "1d" or "3d".
@@ -60,11 +64,16 @@ func For(cfg *config.Config, acct config.AccountConfig) Rules {
 			merged.Every = own.Every
 		}
 	}
-	days, err := ParseDays(merged.Every)
+	every := merged.Every
+	pace := strings.EqualFold(strings.TrimSpace(every), "pace")
+	if pace {
+		every = "1d"
+	}
+	days, err := ParseDays(every)
 	if err != nil {
 		days = 1
 	}
-	return Rules{Days: days, Weekly: max(merged.Weekly, 0), Monthly: max(merged.Monthly, 0), Balance: max(merged.Balance, 0)}
+	return Rules{Days: days, Weekly: max(merged.Weekly, 0), Monthly: max(merged.Monthly, 0), Balance: max(merged.Balance, 0), Pace: pace}
 }
 
 func (r Rules) allowance(class string) float64 {
@@ -79,17 +88,19 @@ func (r Rules) allowance(class string) float64 {
 
 // entry is what apx remembers about one limit of one account.
 type entry struct {
-	Account  string    `json:"account"`
-	Class    string    `json:"class"`
-	Scope    string    `json:"scope,omitempty"`
-	Label    string    `json:"label"`
-	Start    time.Time `json:"start"` // local midnight the period began
-	Spent    float64   `json:"spent"`
-	Extra    float64   `json:"extra,omitempty"` // allowed on top in this period
-	Last     float64   `json:"last"`            // newest reading
-	ResetsAt time.Time `json:"resets_at,omitzero"`
-	At       time.Time `json:"at"` // when the newest reading was taken
-	Notified bool      `json:"notified,omitempty"`
+	Account     string    `json:"account"`
+	Class       string    `json:"class"`
+	Scope       string    `json:"scope,omitempty"`
+	Label       string    `json:"label"`
+	Start       time.Time `json:"start"` // local midnight the period began
+	Spent       float64   `json:"spent"`
+	Extra       float64   `json:"extra,omitempty"`        // allowed on top in this period
+	Last        float64   `json:"last"`                   // newest reading
+	WindowSpent float64   `json:"window_spent,omitempty"` // use of the current provider window today
+	WindowStart time.Time `json:"window_start,omitzero"`  // local midnight of that day
+	ResetsAt    time.Time `json:"resets_at,omitzero"`
+	At          time.Time `json:"at"` // when the newest reading was taken
+	Notified    bool      `json:"notified,omitempty"`
 }
 
 // Status is one limit that has an allowance.
@@ -103,7 +114,10 @@ type Status struct {
 	Days      int           `json:"days"`
 	EndsIn    time.Duration `json:"-"`
 	Reached   bool          `json:"reached"`
+	Paced     bool          `json:"paced,omitempty"`
+	Note      string        `json:"note,omitempty"` // why pace fell back, when it did
 	key       string
+	grant     float64 // one allowance, before Extra
 }
 
 // Amount formats a quantity of this limit.
@@ -193,6 +207,26 @@ func (e *entry) roll(days int, now time.Time) bool {
 	return true
 }
 
+// preparePace fills the per-day window counter on an entry saved before pace
+// existed. Spend from an earlier day is not today's.
+func (e *entry) preparePace(now time.Time) {
+	if !e.WindowStart.IsZero() {
+		return
+	}
+	e.WindowStart = e.Start
+	if midnight(now).Equal(midnight(e.Start)) {
+		e.WindowSpent = e.Spent
+	}
+}
+
+// rollPace starts a new day for the current provider window.
+func (e *entry) rollPace(now time.Time) {
+	if e.WindowStart.IsZero() || now.Before(e.WindowStart.AddDate(0, 0, 1)) {
+		return
+	}
+	e.WindowStart, e.WindowSpent = midnight(now), 0
+}
+
 // lateStart is how old the previous reading may be for the change since it to
 // still count in a period that began after it.
 const lateStart = 15 * time.Minute
@@ -209,13 +243,36 @@ func (e *entry) add(l quota.LongLimit, at time.Time) {
 	// the old reset time for a while, so a clear drop counts as one too.
 	case !e.ResetsAt.IsZero() && !at.Before(e.ResetsAt) && l.ResetsAt.After(e.ResetsAt.Add(time.Hour)),
 		l.Value < e.Last-0.5 && (e.ResetsAt.IsZero() || l.ResetsAt.After(e.ResetsAt.Add(time.Hour))):
+		// The new window's use replaces today's, so the old window can't use up the new share.
 		e.Spent += l.Value
+		e.WindowSpent = l.Value
 		e.Last = l.Value
 	// Without a reset a small drop is noise, so the highest reading stays.
 	case l.Value > e.Last:
-		e.Spent += l.Value - e.Last
+		gain := l.Value - e.Last
+		e.Spent += gain
+		e.WindowSpent += gain
 		e.Last = l.Value
 	}
+}
+
+// paceShare is today's even share of what remains of a window until resets.
+// A day is 24h, rounded up, and less than one day means the rest of it.
+// ok is false when the reset time is missing or already past.
+func paceShare(usedPercent, spentToday float64, resets, now time.Time) (share float64, days int, ok bool) {
+	if resets.IsZero() || !resets.After(now) {
+		return 0, 0, false
+	}
+	day := 24 * time.Hour
+	days = int((resets.Sub(now) + day - 1) / day)
+	if days < 1 {
+		days = 1
+	}
+	start := max(100-usedPercent, 0) + max(spentToday, 0)
+	if start > 100 {
+		start = 100
+	}
+	return start / float64(days), days, true
 }
 
 // Observe counts the readings in rep that are newer than the ones seen before.
@@ -238,17 +295,19 @@ func (t *Tracker) Observe(cfg *config.Config, rep quota.Report, now time.Time) e
 			e := entries[key]
 			if e == nil {
 				entries[key] = &entry{Account: q.AccountID, Class: l.Class, Scope: l.Scope, Label: l.Label,
-					Start: midnight(now), Last: l.Value, ResetsAt: l.ResetsAt, At: q.CheckedAt}
+					Start: midnight(now), Last: l.Value, WindowStart: midnight(now), ResetsAt: l.ResetsAt, At: q.CheckedAt}
 				changed = true
 				continue
 			}
 			if !q.CheckedAt.After(e.At) {
 				continue
 			}
+			e.preparePace(now)
 			if e.roll(days, now) && e.At.Before(e.Start.Add(-lateStart)) {
 				// Use between an old reading and this period isn't counted in it.
 				e.Last = l.Value
 			}
+			e.rollPace(now)
 			e.add(l, q.CheckedAt)
 			e.ResetsAt, e.At = l.ResetsAt, q.CheckedAt
 			changed = true
@@ -268,16 +327,35 @@ func statuses(cfg *config.Config, entries map[string]*entry, now time.Time) []St
 			continue
 		}
 		rules := For(cfg, *acct)
+		cur := *e
+		cur.preparePace(now)
+		cur.roll(rules.Days, now)
+		cur.rollPace(now)
+		used := cur.Spent
 		allowance := rules.allowance(e.Class)
+		paced, note := false, ""
+		endsAt := cur.Start.AddDate(0, 0, rules.Days)
+		if rules.Pace && e.Class != quota.ClassBalance {
+			if share, days, ok := paceShare(cur.Last, cur.WindowSpent, cur.ResetsAt, now); ok {
+				paced = true
+				used = cur.WindowSpent
+				allowance = share
+				endsAt = cur.WindowStart.AddDate(0, 0, 1)
+				if days == 1 {
+					endsAt = cur.ResetsAt
+				}
+			} else if allowance > 0 {
+				note = "reset time unknown, using the fixed limit"
+			}
+		}
 		if allowance <= 0 {
 			continue
 		}
-		cur := *e
-		cur.roll(rules.Days, now)
 		s := Status{
 			AccountID: e.Account, Class: e.Class, Scope: e.Scope, Label: e.Label,
-			Used: math.Round(cur.Spent*100) / 100, Allowed: allowance + cur.Extra,
-			Days: rules.Days, EndsIn: cur.Start.AddDate(0, 0, rules.Days).Sub(now), key: key,
+			Used: math.Round(used*100) / 100, Allowed: math.Round((allowance+cur.Extra)*100) / 100,
+			Days: rules.Days, EndsIn: endsAt.Sub(now), Reached: false,
+			Paced: paced, Note: note, key: key, grant: allowance,
 		}
 		s.Reached = s.Used >= s.Allowed
 		out = append(out, s)
@@ -335,9 +413,19 @@ func (t *Tracker) Allow(cfg *config.Config, accountID string, now time.Time) (in
 		}
 		e := entries[s.key]
 		rules := For(cfg, *cfg.FindAccount(accountID))
+		e.preparePace(now)
 		e.roll(rules.Days, now)
+		e.rollPace(now)
+		basis := e.Spent
+		if s.Paced {
+			basis = e.WindowSpent
+		}
+		grant := s.grant
+		if grant <= 0 {
+			grant = rules.allowance(e.Class)
+		}
 		// A full allowance becomes free again, however far past it the use went.
-		e.Extra = max(e.Spent, s.Allowed) - s.Allowed + e.Extra + rules.allowance(e.Class)
+		e.Extra = max(basis, s.Allowed) - s.Allowed + e.Extra + grant
 		e.Notified = false
 		n++
 	}
@@ -393,6 +481,10 @@ func number(c *config.LimitsConfig, field string) *float64 {
 func SetValue(c *config.LimitsConfig, field, text string, account bool) error {
 	text = strings.TrimSuffix(strings.TrimSpace(text), "%")
 	if field == "every" {
+		if strings.EqualFold(text, "pace") {
+			c.Every = "pace"
+			return nil
+		}
 		if text != "" {
 			days, err := ParseDays(text)
 			if err != nil {
@@ -432,6 +524,11 @@ func Describe(cfg *config.Config, acct config.AccountConfig, list []Status) []st
 			continue
 		}
 		line := fmt.Sprintf("%s: %s of %s used (%s), %s left", s.Name(), s.Amount(s.Used), s.Amount(s.Allowed), s.Period(), quota.FormatResetIn(ptr(time.Now().Add(s.EndsIn)), time.Now()))
+		if s.Note != "" {
+			line += ", " + s.Note
+		} else if s.Paced {
+			line += ", paced"
+		}
 		if s.Reached {
 			line += ", reached"
 		}
