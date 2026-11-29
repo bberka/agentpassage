@@ -710,10 +710,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						kept = &as
 						s.sessMu.Unlock()
 					},
-					Messages:   histSnap,
-					Stream:     true,
-					SessionKey: bs.id,
-					Cwd:        reqCwd,
+					Messages:     histSnap,
+					Stream:       true,
+					SessionKey:   bs.id,
+					Conversation: bs.id,
+					Cwd:          reqCwd,
 				}, func(ch backend.StreamChunk) error {
 					if len(ch.RawACPUpdate) > 0 {
 						notify("session/update", map[string]any{

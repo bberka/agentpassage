@@ -83,11 +83,19 @@ type ChatRequest struct {
 	// SharedSession marks a SessionKey that names an end user rather than a
 	// conversation, so a session is reused only when the history matches.
 	SharedSession bool
-	Cwd           string
-	HasTools      bool
-	Tools         []Tool
-	ToolChoice    ToolChoice
-	RawOpenAIBody []byte // preserved for transparent OpenAI HTTP pass-through
+	// Conversation names one conversation when the caller knows it: the host's
+	// session ID, or the session header a client sent. Unlike SessionKey it is
+	// never an end user's name or an ID made up for a single request.
+	Conversation string
+	// ProviderSessions holds the session headers the client itself sent for a
+	// provider (see descriptors.SessionHeaders), by lower-case name. They are
+	// forwarded unchanged.
+	ProviderSessions map[string]string
+	Cwd              string
+	HasTools         bool
+	Tools            []Tool
+	ToolChoice       ToolChoice
+	RawOpenAIBody    []byte // preserved for transparent OpenAI HTTP pass-through
 }
 
 type Usage struct {

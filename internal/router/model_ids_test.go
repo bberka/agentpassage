@@ -136,3 +136,39 @@ func TestSwitchedOffModelIsNotServedByBackendRoute(t *testing.T) {
 		t.Fatalf("direct request routed to %v, want [ollama-local]", plan.CandidateIDs)
 	}
 }
+
+// An OpenCode Go key lists its models as "opencode-go/<id>", the name the
+// OpenCode CLI uses. The OpenCode agent can offer the same model under its own
+// "opencode-go/" segment; that one keeps the agent's prefix, so the two stay apart.
+func TestOpenCodeGoKeyAndOpenCodeAgentModelsStayApart(t *testing.T) {
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "opencode-go-main", Name: "main", Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, ExposeMode: config.ExposePool,
+			Models: []string{"kimi-k3"}},
+		{ID: "opencode-main", Name: "main", Kind: config.KindACP, Backend: "opencode", Enabled: true, ExposeMode: config.ExposePool,
+			Models: []string{"opencode-go/kimi-k3"}},
+	}
+	r := New(cfg)
+	ids := listedIDs(r, true)
+	for id, account := range map[string]string{
+		"opencode-go/kimi-k3":          "opencode-go-main",
+		"opencode/opencode-go/kimi-k3": "opencode-main",
+	} {
+		if _, ok := ids[id]; !ok {
+			t.Fatalf("%s not listed, got %v", id, ids)
+		}
+		plan, err := r.Resolve(id)
+		if err != nil {
+			t.Fatalf("Resolve(%q): %v", id, err)
+		}
+		if len(plan.CandidateIDs) != 1 || plan.CandidateIDs[0] != account {
+			t.Errorf("Resolve(%q) candidates = %v, want [%s]", id, plan.CandidateIDs, account)
+		}
+	}
+	if plan, _ := r.Resolve("opencode-go/kimi-k3"); plan.UpstreamModel != "kimi-k3" {
+		t.Errorf("upstream = %q, want kimi-k3", plan.UpstreamModel)
+	}
+	if _, ok := ids["opencode-go/opencode-go/kimi-k3"]; ok {
+		t.Errorf("doubled ID listed")
+	}
+}

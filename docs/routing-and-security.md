@@ -26,7 +26,20 @@ Configured per model pattern (`agy/*`, `deepseek/deepseek-chat`, or `*`) on the 
 
 ### Why `round-robin` and `least-busy` require explicit confirmation
 
-Spreading or alternating traffic across multiple subscription (ACP/CLI) accounts can violate provider Terms of Service and cause account bans. Both strategies work freely for API-key pools, while `apx` prompts with a ban-risk warning in the TUI and blocks subscription accounts at runtime unless `subscription_warning_acked = true` is explicitly confirmed on that rule. For subscriptions, stick with the default primary-first `failover`.
+Spreading or alternating traffic across multiple subscription accounts (ACP and CLI agents, and OpenCode Go keys) can violate provider Terms of Service and cause account bans. Both strategies work freely for API-key pools, while `apx` prompts with a ban-risk warning in the TUI and blocks subscription accounts at runtime unless `subscription_warning_acked = true` is explicitly confirmed on that rule. For subscriptions, stick with the default primary-first `failover`.
+
+## OpenCode Go
+
+[OpenCode Go](https://opencode.ai/docs/go/) is a subscription with an HTTP API. Add it as an API-key account (`apx add --kind api_key --backend opencode-go --name main`, or **OpenCode Go** in the add-account picker) with a Go API key from the OpenCode console. Its chat models are then served on every apx endpoint as `opencode-go/<model>`, for example `opencode-go/kimi-k3`, to any client and not only to the OpenCode agent.
+
+OpenCode monitors Go traffic and asks clients to identify themselves and to name each conversation. apx sends this to Go and to no other provider:
+
+- `User-Agent: apx/<version>` on every request.
+- `x-opencode-session` on chat requests. If your client already sends that header, apx forwards it unchanged. Otherwise apx sends `apx-` followed by 32 hex characters of a SHA-256 hash, so no local session ID or prompt text is in the header. The hash is of the account and the conversation's session ID when apx has one (`X-Apx-Session`, or the host's session in `apx acp`). A plain request names no conversation, so the hash is then of the account, the system prompt and the first user message, plus the `user` field when the request has one. That stays the same for every turn of a conversation, but two conversations that open with the same text get the same ID. A request with no system prompt and no user text gets no header.
+
+apx reads the model list from `/inference/go/v1/models` and lists only the chat models, with the names and reasoning levels that list gives. Chat goes to Go's OpenAI-compatible API, which serves every text model.
+
+The plan's terms are yours to follow. Go is meant for coding agents, so apx treats the account as a subscription: `failover` is the default, and `round-robin` and `least-busy` need the same confirmation as for agent accounts. apx does not read Go's usage meters yet, so it learns that a limit is used up only from the error Go returns. The model list is public, so apx checks the key against Go's usage endpoint when it tests the account. Usage shows the list price of the same tokens for models in the price table, and counts the others as unpriced.
 
 ## Project-based routing
 

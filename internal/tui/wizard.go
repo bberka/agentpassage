@@ -852,11 +852,27 @@ func (a *App) filteredAddPresets() []descriptors.ProviderPreset {
 		if p.FreeTier != nil {
 			hay += " free tier"
 		}
+		if p.Subscription {
+			hay += " subscription"
+		}
 		if strings.Contains(hay, q) {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// presetMark is what a provider's picker row shows instead of its URL: a tag,
+// a short note, and whether the note is a warning. A provider with nothing to
+// say has no tag.
+func presetMark(p descriptors.ProviderPreset) (tag, note string, warn bool) {
+	switch {
+	case p.FreeTier != nil:
+		return "Free tier", p.FreeTier.Catch, p.FreeTier.TrainsOnPrompts
+	case p.Subscription:
+		return "Subscription", p.Warning, p.Warning != ""
+	}
+	return "", "", false
 }
 
 func (a *App) filteredAddCLIs() []descriptors.CLIDescriptor {
@@ -1481,7 +1497,8 @@ func (a *App) viewAddAccountModal() string {
 			for i := start; i < min(start+maxRows, len(presets)); i++ {
 				p := presets[i]
 				nStr := truncate(p.Name, nameW)
-				if p.FreeTier == nil {
+				tag, note, warn := presetMark(p)
+				if tag == "" {
 					uStr := truncate(p.BaseURL, urlW)
 					if i == a.addListCur {
 						plain := fmt.Sprintf("> %-*s  %s", nameW, nStr, uStr)
@@ -1494,24 +1511,21 @@ func (a *App) viewAddAccountModal() string {
 					}
 					continue
 				}
-				// Free-tier row: "Free tier" tag, then the catch. A provider that trains on prompts gets a warning.
-				tag := "Free tier"
-				catch := p.FreeTier.Catch
-				if p.FreeTier.TrainsOnPrompts {
-					catch = "Warning: " + catch
+				if warn {
+					note = "Warning: " + note
 				}
 				if i == a.addListCur {
-					plain := fmt.Sprintf("> %-*s  %s  %s", nameW, nStr, tag, catch)
+					plain := fmt.Sprintf("> %-*s  %s  %s", nameW, nStr, tag, note)
 					lines = append(lines, a.styles.Selected.Width(innerW).MaxWidth(innerW).Render(truncate(plain, innerW)))
 				} else {
-					catchStyle := a.styles.Muted
-					if p.FreeTier.TrainsOnPrompts {
-						catchStyle = a.styles.StateWarn
+					noteStyle := a.styles.Muted
+					if warn {
+						noteStyle = a.styles.StateWarn
 					}
 					lines = append(lines, a.styles.JoinRow(2,
 						a.styles.PadCell(a.surfaceText("  "+nStr), nameW+2),
 						a.styles.Highlight.Render(tag),
-						catchStyle.Render(truncate(catch, max(innerW-(nameW+2)-2-len(tag)-2, 10))),
+						noteStyle.Render(truncate(note, max(innerW-(nameW+2)-2-len(tag)-2, 10))),
 					))
 				}
 			}

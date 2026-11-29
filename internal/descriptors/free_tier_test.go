@@ -86,3 +86,75 @@ func TestFreeTierDefaultModels(t *testing.T) {
 		}
 	}
 }
+
+// OpenCode Go is one OpenAI-compatible base URL with the model list beside it,
+// not under it. Its backend ID must stay apart from the OpenCode agent's.
+func TestOpenCodeGoPreset(t *testing.T) {
+	p := presetByID(t, "opencode-go")
+	if p.Name != "OpenCode Go" || p.AuthStyle != config.AuthBearer || p.KeyOptional {
+		t.Errorf("preset = %+v, want OpenCode Go with a required bearer key", p)
+	}
+	if p.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
+		t.Errorf("BaseURL = %q", p.BaseURL)
+	}
+	if p.ModelsURL != "../../v1/models" || p.ModelType != "chat" {
+		t.Errorf("model list = %q type %q, want ../../v1/models and chat", p.ModelsURL, p.ModelType)
+	}
+	if p.KeyCheckURL != "../../v1/usage" {
+		t.Errorf("KeyCheckURL = %q, want ../../v1/usage", p.KeyCheckURL)
+	}
+	if p.SessionHeader != "x-opencode-session" || !p.OwnUserAgent {
+		t.Errorf("SessionHeader = %q, OwnUserAgent = %v", p.SessionHeader, p.OwnUserAgent)
+	}
+	if !p.Subscription || strings.TrimSpace(p.Warning) == "" {
+		t.Errorf("a monitored subscription needs the mark and a warning line: %+v", p)
+	}
+	if n := len(p.DefaultModels); n < 2 || n > 3 {
+		t.Errorf("DefaultModels = %v, want two or three", p.DefaultModels)
+	}
+	if p.BackendID() != "opencode-go" {
+		t.Errorf("BackendID = %q", p.BackendID())
+	}
+	reg, err := LoadRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.GetACP("opencode-go"); ok {
+		t.Errorf("an ACP agent is also called opencode-go")
+	}
+	if _, ok := reg.GetCLI("opencode-go"); ok {
+		t.Errorf("a CLI agent is also called opencode-go")
+	}
+}
+
+// Only OpenCode Go asks for a session header, its own user agent, or another model list.
+func TestOnlyOpenCodeGoChangesWhatIsSent(t *testing.T) {
+	for _, p := range BuiltInPresets() {
+		if p.ID == "opencode-go" {
+			continue
+		}
+		if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" || p.KeyCheckURL != "" || p.ModelType != "" || p.Subscription {
+			t.Errorf("%s: requests to it would change: %+v", p.ID, p)
+		}
+	}
+	if got := SessionHeaders(); len(got) != 1 || got[0] != "x-opencode-session" {
+		t.Errorf("SessionHeaders = %v", got)
+	}
+}
+
+func TestIsSubscription(t *testing.T) {
+	for _, tc := range []struct {
+		acct config.AccountConfig
+		want bool
+	}{
+		{config.AccountConfig{Kind: config.KindACP, Backend: "opencode"}, true},
+		{config.AccountConfig{Kind: config.KindCLI, Backend: "claude"}, true},
+		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "opencode-go"}, true},
+		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "openrouter"}, false},
+		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "my-own-proxy"}, false},
+	} {
+		if got := IsSubscription(tc.acct); got != tc.want {
+			t.Errorf("IsSubscription(%s %s) = %v, want %v", tc.acct.Kind, tc.acct.Backend, got, tc.want)
+		}
+	}
+}

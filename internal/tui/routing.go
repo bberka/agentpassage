@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 )
 
 var strategyOrder = []string{
@@ -22,9 +23,7 @@ var strategyOrder = []string{
 
 func (a *App) ruleHasSubscriptionAccounts(rule config.RoutingRule) bool {
 	cfg := a.srv.Config()
-	isSub := func(acct config.AccountConfig) bool {
-		return acct.Kind == config.KindACP || acct.Kind == config.KindCLI
-	}
+	isSub := descriptors.IsSubscription
 	if len(rule.Accounts) > 0 {
 		for _, id := range rule.Accounts {
 			if acct := cfg.FindAccount(id); acct != nil && isSub(*acct) {

@@ -3,6 +3,7 @@ package httpbackend
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 )
 
 const anthropicVersion = "2023-06-01"
@@ -66,6 +68,17 @@ func New() *Client {
 // post sends a JSON request to path under the account's base URL and reports
 // the response headers to the header hook. The caller closes the body.
 func (c *Client) post(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept string) (*http.Response, error) {
+	return c.send(ctx, acct, apiKey, path, body, accept, "", "")
+}
+
+// postChat is post for a chat request, which also carries the provider's
+// session header when it asks for one.
+func (c *Client) postChat(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept string, chat backend.ChatRequest) (*http.Response, error) {
+	name, value := sessionHeader(acct, chat)
+	return c.send(ctx, acct, apiKey, path, body, accept, name, value)
+}
+
+func (c *Client) send(ctx context.Context, acct config.AccountConfig, apiKey, path string, body []byte, accept, header, value string) (*http.Response, error) {
 	limit := c.replyIdle
 	if accept == "text/event-stream" {
 		limit = c.streamIdle
@@ -81,6 +94,10 @@ func (c *Client) post(ctx context.Context, acct config.AccountConfig, apiKey, pa
 		req.Header.Set("Accept", accept)
 	}
 	applyAuth(req, acct, apiKey)
+	identify(req, acct)
+	if header != "" {
+		req.Header.Set(header, value)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		err = watch.explain(err)
@@ -231,78 +248,112 @@ func makeHTTPError(resp *http.Response, body []byte) *backend.BackendError {
 	}
 }
 
-// FetchModels fetches available model IDs from GET <baseURL>/models.
+// FetchModels fetches the account's available model IDs.
 func (c *Client) FetchModels(ctx context.Context, acct config.AccountConfig, apiKey string) ([]string, error) {
-	base := trimBaseURL(acct.BaseURL)
-	if base == "" {
-		return nil, fmt.Errorf("base URL is empty")
+	res, err := c.fetchModelList(ctx, acct, apiKey)
+	return res.Models, err
+}
+
+// fetchModelList reads the provider's model list, at <baseURL>/models unless
+// its preset names another place. For a provider whose list gives each model a
+// type, only the preset's type is kept, with the names and reasoning levels
+// the list gives.
+func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
+	var res backend.DiscoveryResult
+	if trimBaseURL(acct.BaseURL) == "" {
+		return res, fmt.Errorf("base URL is empty")
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/models", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, modelsURL(acct), nil)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	applyAuth(req, acct, apiKey)
+	identify(req, acct)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, sendError(acct, err)
+		return res, sendError(acct, err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, makeHTTPError(resp, body)
+		return res, makeHTTPError(resp, body)
 	}
 
+	type listed struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Capabilities struct {
+			Reasoning struct {
+				Effort []string `json:"effort"`
+			} `json:"reasoning"`
+		} `json:"capabilities"`
+	}
 	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Models []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"models"`
+		Data   []listed `json:"data"`
+		Models []listed `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		var bare []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}
+		var bare []listed
 		if err2 := json.Unmarshal(body, &bare); err2 != nil {
-			return nil, fmt.Errorf("decode /models response: %w", err)
+			return res, fmt.Errorf("decode /models response: %w", err)
 		}
 		parsed.Models = bare
 	}
+	preset, _ := descriptors.PresetForBackend(acct.Backend)
 	seen := make(map[string]bool)
-	models := make([]string, 0, len(parsed.Data)+len(parsed.Models))
-	for _, m := range parsed.Data {
-		if m.ID != "" && !seen[m.ID] {
-			seen[m.ID] = true
-			models = append(models, m.ID)
+	add := func(m listed, id string) {
+		if id == "" || seen[id] || (preset.ModelType != "" && m.Type != preset.ModelType) {
+			return
 		}
+		seen[id] = true
+		res.Models = append(res.Models, id)
+		if preset.ModelType == "" {
+			return
+		}
+		if m.Name != "" && m.Name != id {
+			if res.Labels == nil {
+				res.Labels = make(map[string]string)
+			}
+			res.Labels[id] = m.Name
+		}
+		if len(m.Capabilities.Reasoning.Effort) > 0 {
+			if res.Efforts == nil {
+				res.Efforts = make(map[string][]string)
+			}
+			res.Efforts[id] = m.Capabilities.Reasoning.Effort
+		}
+	}
+	for _, m := range parsed.Data {
+		add(m, m.ID)
 	}
 	for _, m := range parsed.Models {
-		id := m.ID
-		if id == "" {
-			id = m.Name
-		}
-		if id != "" && !seen[id] {
-			seen[id] = true
-			models = append(models, id)
-		}
+		add(m, cmp.Or(m.ID, m.Name))
 	}
-	sort.Strings(models)
-	return models, nil
+	sort.Strings(res.Models)
+	return res, nil
 }
 
 // TestAccount checks that the endpoint and API key work with a single request.
 func (c *Client) TestAccount(ctx context.Context, acct config.AccountConfig, apiKey string) ([]string, error) {
-	models, err := c.FetchModels(ctx, acct, apiKey)
+	res, err := c.DiscoverAccount(ctx, acct, apiKey)
+	return res.Models, err
+}
+
+// DiscoverAccount is TestAccount that also returns the model names and
+// reasoning levels a provider's list gives.
+func (c *Client) DiscoverAccount(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
+	res, err := c.fetchModelList(ctx, acct, apiKey)
 	if err == nil {
-		return models, nil
+		if err := c.checkKey(ctx, acct, apiKey); err != nil {
+			return backend.DiscoveryResult{}, err
+		}
+		return res, nil
 	}
 	// If /models returned 404 (some compatible endpoints omit /models), try a tiny completion if we have a model.
 	if be, ok := backend.AsBackendError(err); ok && be.StatusCode == http.StatusNotFound && len(acct.Models) > 0 {
@@ -315,11 +366,11 @@ func (c *Client) TestAccount(ctx context.Context, acct config.AccountConfig, api
 			MaxTokens:     1,
 		})
 		if err2 == nil {
-			return acct.Models, nil
+			return backend.DiscoveryResult{Models: acct.Models}, nil
 		}
-		return nil, err2
+		return backend.DiscoveryResult{}, err2
 	}
-	return nil, err
+	return backend.DiscoveryResult{}, err
 }
 
 func (c *Client) Complete(ctx context.Context, acct config.AccountConfig, apiKey string, req backend.ChatRequest) (resp *backend.ChatResponse, err error) {
@@ -384,7 +435,7 @@ func (c *Client) completeOpenAI(ctx context.Context, acct config.AccountConfig, 
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.post(ctx, acct, apiKey, "/chat/completions", bodyBytes, "")
+	resp, err := c.postChat(ctx, acct, apiKey, "/chat/completions", bodyBytes, "", req)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +484,7 @@ func (c *Client) streamOpenAI(ctx context.Context, acct config.AccountConfig, ap
 	if err != nil {
 		return err
 	}
-	resp, err := c.post(ctx, acct, apiKey, "/chat/completions", bodyBytes, "text/event-stream")
+	resp, err := c.postChat(ctx, acct, apiKey, "/chat/completions", bodyBytes, "text/event-stream", req)
 	if err != nil {
 		return err
 	}
@@ -570,7 +621,7 @@ func (c *Client) completeAnthropic(ctx context.Context, acct config.AccountConfi
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.post(ctx, acct, apiKey, "/messages", bodyBytes, "")
+	resp, err := c.postChat(ctx, acct, apiKey, "/messages", bodyBytes, "", req)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +672,7 @@ func (c *Client) streamAnthropic(ctx context.Context, acct config.AccountConfig,
 	if err != nil {
 		return err
 	}
-	resp, err := c.post(ctx, acct, apiKey, "/messages", bodyBytes, "text/event-stream")
+	resp, err := c.postChat(ctx, acct, apiKey, "/messages", bodyBytes, "text/event-stream", req)
 	if err != nil {
 		return err
 	}
