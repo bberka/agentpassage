@@ -1257,6 +1257,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			"owned_by": owner,
 		}
 		entry["display_name"] = router.Label(m)
+		if m.IsImage() {
+			entry["model_type"] = m.ModelType
+		}
 		if len(m.Efforts) > 0 {
 			entry["reasoning_efforts"] = m.Efforts
 		}

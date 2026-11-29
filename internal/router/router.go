@@ -20,7 +20,8 @@ type ModelEntry struct {
 	AccountID   string   `json:"account_id,omitempty"` // non-empty for manual or prefixed entries
 	AccountName string   `json:"account_name,omitempty"`
 	Upstream    string   `json:"upstream"`
-	Kind        string   `json:"kind"` // "acp" or "api_key"
+	Kind        string   `json:"kind"`                 // "acp" or "api_key"
+	ModelType   string   `json:"model_type,omitempty"` // "image" for image-generation models; omitted for chat
 	Hidden      bool     `json:"hidden,omitempty"`
 	Prefixed    bool     `json:"prefixed,omitempty"`
 	AccountIDs  []string `json:"account_ids,omitempty"`
@@ -33,6 +34,11 @@ type ModelEntry struct {
 	legacyID string
 }
 
+// IsImage reports whether this catalog entry makes images instead of chatting.
+func (m ModelEntry) IsImage() bool {
+	return m.ModelType == config.ModelTypeImage
+}
+
 type Plan struct {
 	RequestedModel  string
 	CanonicalModel  string
@@ -43,6 +49,11 @@ type Plan struct {
 	Rule            config.RoutingRule
 	CandidateIDs    []string
 	IsManual        bool
+}
+
+// IsImage reports whether this plan targets a model that makes images.
+func (p *Plan) IsImage() bool {
+	return p != nil && config.IsImageModel(p.Backend, p.UpstreamModel)
 }
 
 type Router struct {
@@ -236,6 +247,9 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 
 	out := make([]ModelEntry, 0, len(all))
 	for _, e := range all {
+		if config.IsImageModel(e.Backend, e.Upstream) {
+			e.ModelType = config.ModelTypeImage
+		}
 		ov, ok := overrides[e.ID]
 		if !ok && e.legacyID != "" {
 			ov, ok = overrides[e.legacyID]
@@ -297,6 +311,17 @@ func (r *Router) ListedModelID(requested string) string {
 		}
 	}
 	return requested
+}
+
+// ListChatModels returns the catalog without image models. Anything that
+// offers models for chat lists these.
+func (r *Router) ListChatModels(includeHidden bool) []ModelEntry {
+	return slices.DeleteFunc(r.ListModels(includeHidden), ModelEntry.IsImage)
+}
+
+// ListImageModels returns only the image models of the catalog.
+func (r *Router) ListImageModels(includeHidden bool) []ModelEntry {
+	return slices.DeleteFunc(r.ListModels(includeHidden), func(m ModelEntry) bool { return !m.IsImage() })
 }
 
 func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collapsedEfforts bool) string {

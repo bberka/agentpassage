@@ -120,9 +120,9 @@ func Unreachable(acct config.AccountConfig, err error) *backend.BackendError {
 	}
 }
 
-// checkChat rejects a chat with an account that only makes images.
+// checkChat rejects a chat with an account or model that only makes images.
 func checkChat(acct config.AccountConfig, model string) error {
-	if acct.Backend != "comfyui" {
+	if !config.IsImageModel(acct.Backend, model) {
 		return nil
 	}
 	return &backend.BackendError{
