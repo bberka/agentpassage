@@ -163,3 +163,22 @@ func TestReplaceModelEffortsClearsStaleEntries(t *testing.T) {
 		t.Fatal("expected clearing already-empty ModelEfforts to report no change")
 	}
 }
+
+func TestImagePromptWriterRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	if cfg.Images.PromptWriter != "" {
+		t.Fatalf("image prompt writer must default to empty, got %q", cfg.Images.PromptWriter)
+	}
+	cfg.Images.PromptWriter = "openai/gpt-4o"
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Images.PromptWriter != "openai/gpt-4o" {
+		t.Fatalf("image prompt writer = %q, want openai/gpt-4o", loaded.Images.PromptWriter)
+	}
+}

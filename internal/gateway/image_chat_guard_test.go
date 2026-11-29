@@ -1,9 +1,7 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +16,10 @@ import (
 	"github.com/bberka/agentpassage/internal/secrets"
 )
 
-// A chat request to an image model is refused before any account is tried,
-// whichever ID the client used for it and whichever kind of account serves it.
-func TestChatToImageModelIsRefusedForEveryIDFormAndEndpoint(t *testing.T) {
+// The `apx acp` bridge calls these without an HTTP hop. Image models are not
+// offered there, so a direct chat to one is still refused before any account is
+// tried, and an agent account is never started for it.
+func TestDirectChatToImageModelIsRefusedWithoutStartingAgents(t *testing.T) {
 	dir := t.TempDir()
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,8 +53,6 @@ func TestChatToImageModelIsRefusedForEveryIDFormAndEndpoint(t *testing.T) {
 	logs := logbuf.New(50, dir, sec.KnownSecrets)
 	defer logs.Close()
 	srv := New(dir, cfg, sec, reg, logs)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
 
 	ids := []string{"openai/dall-e-3", "art-dall-e-3", "picgen", "fakeacp/gpt-image-1", "fakecli/imagen-4"}
 	for _, id := range ids {
@@ -63,43 +60,6 @@ func TestChatToImageModelIsRefusedForEveryIDFormAndEndpoint(t *testing.T) {
 			t.Fatalf("%s does not resolve, so the test checks nothing: %v", id, err)
 		}
 	}
-	bodies := map[string]func(model string) map[string]any{
-		"/v1/chat/completions": func(m string) map[string]any {
-			return map[string]any{"model": m, "messages": []map[string]string{{"role": "user", "content": "draw a cat"}}}
-		},
-		"/v1/responses": func(m string) map[string]any {
-			return map[string]any{"model": m, "input": "draw a cat"}
-		},
-		"/v1/messages": func(m string) map[string]any {
-			return map[string]any{"model": m, "max_tokens": 16, "messages": []map[string]string{{"role": "user", "content": "draw a cat"}}}
-		},
-	}
-	for path, build := range bodies {
-		for _, id := range ids {
-			for _, stream := range []bool{false, true} {
-				payload := build(id)
-				payload["stream"] = stream
-				raw, _ := json.Marshal(payload)
-				req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(raw))
-				req.Header.Set("Authorization", "Bearer apx-test-key")
-				req.Header.Set("Content-Type", "application/json")
-				res, err := http.DefaultClient.Do(req)
-				if err != nil {
-					t.Fatalf("POST %s (%s): %v", path, id, err)
-				}
-				text, _ := io.ReadAll(res.Body)
-				res.Body.Close()
-				if res.StatusCode != http.StatusBadRequest {
-					t.Errorf("POST %s model=%s stream=%v: status %d, want 400; body %s", path, id, stream, res.StatusCode, text)
-				}
-				if want := id + " is an image model and can't chat."; !strings.Contains(string(text), want) {
-					t.Errorf("POST %s model=%s stream=%v: body %s, want it to say %q", path, id, stream, text, want)
-				}
-			}
-		}
-	}
-
-	// The `apx acp` bridge calls these without an HTTP hop.
 	for _, id := range ids {
 		req := backend.ChatRequest{Model: id, Messages: []backend.Message{{Role: "user", Content: "draw a cat"}}}
 		_, err := srv.StreamDirect(context.Background(), req, func(backend.StreamChunk) error { return nil })

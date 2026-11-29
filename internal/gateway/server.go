@@ -1407,9 +1407,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
 		return
 	}
-	if imageErr := chatModelError(plan); imageErr != nil {
-		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, imageErr)
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", imageErr.Error())
+	if plan.IsImage() {
+		s.handleImageChatCompletion(w, r, plan, project, principal, chatReq, start)
 		return
 	}
 	chatReq.UpstreamModel = plan.UpstreamModel

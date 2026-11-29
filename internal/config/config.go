@@ -62,9 +62,18 @@ type Config struct {
 	Decision DecisionConfig  `toml:"decision"`
 	Sessions SessionsConfig  `toml:"sessions"`
 	Limits   LimitsConfig    `toml:"limits"`
+	Images   ImagesConfig    `toml:"images"`
 	Accounts []AccountConfig `toml:"accounts"`
 	Models   []ModelOverride `toml:"models"`
 	Routing  []RoutingRule   `toml:"routing"`
+}
+
+// ImagesConfig sets how chat requests to an image model are answered.
+type ImagesConfig struct {
+	// PromptWriter names a text model that writes the prompt for an image
+	// model when a chat request names one. Empty (the default) sends the last
+	// user message straight to the image model as the prompt.
+	PromptWriter string `toml:"prompt_writer,omitempty" json:"prompt_writer,omitempty"`
 }
 
 // SessionsConfig controls how a conversation (requests sharing a session key)
