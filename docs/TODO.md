@@ -8,6 +8,17 @@
 - Add NVIDIA build.nvidia.com only when its limits are published. The page says free inference, with no limits.
 - Re-check OpenRouter's free daily cap and its default models. Its limits table and models page are rendered in the browser, so their values were not readable on 2026-11-29.
 - Check whether Groq and OpenRouter use free-tier prompts for training. The pages read did not say.
+- Price the Google preset's default models (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). They have no entry in `internal/usage/pricing.go`, so their usage shows as unpriced.
+
+## Client key spend caps
+
+- Count image and audio requests toward a key's spend. They record no usage today, so they never reach a cap.
+- Count monthly spend past 20,000 requests. The tracker keeps that many in memory, so a busier month undercounts.
+- Keep a key's spend when it is renamed. Spend is matched by key name.
+
+## Model list
+
+- Offer a one-time switch-off for agent models that a direct account already serves. Only newly discovered duplicates start off; ones already in a config stay on.
 
 ## Security
 
