@@ -9,6 +9,8 @@ To reach your `apx` gateway safely from a laptop, phone, VPS, or work machine, k
 A `client` key reaches API-key models only. It can call the `/v1` endpoints, but gets `403 Forbidden` from `/admin/*`, which is where the Usage Hub gets its data, and from ACP and CLI models, which it also doesn't see in `/v1/models`.
 
 > **Warning:** `apx keys agents <name> on` lets a client key run your ACP and CLI accounts (Claude, AGY, Codex, Grok). Those agents act on the host with the account's `permission_mode` (default `auto-approve`), and the caller can choose their working folder with `X-Apx-Cwd`. Treat such a key like shell access. Admin keys, including the primary key, always have this access.
+>
+> A client key that can call a model of an account with a [start command](routing-and-security.md#local-servers-that-start-on-request) can make apx run that command on the host. It runs only that fixed command, with no input from the caller.
 
 Create a separate `client` key per remote device so you can revoke one device without rotating your primary key.
 

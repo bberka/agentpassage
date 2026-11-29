@@ -429,6 +429,9 @@ func (a *App) viewAccounts(bodyHeight int) string {
 			if hr.Error != "" {
 				healthSummary += " · " + hr.Error
 			}
+			if hr.Status == health.StatusStopped {
+				healthSummary = fmt.Sprintf("stopped, %s · checked %s ago", health.StoppedNote, ago)
+			}
 		}
 		lines = append(lines, a.styles.Muted.Render("Health:  "+truncate(healthSummary, innerW-10)))
 		modelSummary := formatAccountModelsSummary(sel, !a.srv.Config().Catalog.ShowEffortVariants)
@@ -464,6 +467,8 @@ func plainProbeText(r health.Result) string {
 		return "degraded"
 	case health.StatusUnhealthy:
 		return "down"
+	case health.StatusStopped:
+		return "stopped"
 	default:
 		return "—"
 	}

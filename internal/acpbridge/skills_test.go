@@ -11,9 +11,21 @@ import (
 	"github.com/bberka/agentpassage/internal/secrets"
 )
 
+const startHelperEnv = "APX_TEST_START_RUNS"
+
 // TestMain gives the package an empty home, so the developer's own skills do
 // not add messages to the bridge output.
+//
+// With startHelperEnv set, the binary is an account's start command instead:
+// it adds a line to that file and exits.
 func TestMain(m *testing.M) {
+	if file := os.Getenv(startHelperEnv); file != "" {
+		if f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString("run\n")
+			_ = f.Close()
+		}
+		os.Exit(0)
+	}
 	home, err := os.MkdirTemp("", "apx-bridge-home")
 	if err != nil {
 		panic(err)

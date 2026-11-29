@@ -97,6 +97,33 @@ Applied automatically across all strategies:
 
   Balances are checked every 5 minutes, and config changes apply at the next check. Sent alerts are remembered only while apx runs, so a restart can repeat one. Failed desktop or webhook deliveries are logged as warnings.
 
+## Local servers that start on request
+
+A local model server (llama.cpp, ComfyUI, Ollama) can stay stopped until a request needs it. Give its account a start command:
+
+```sh
+apx accounts start-command llamacpp/local --timeout 90 -- systemctl --user start inkling.service
+apx accounts start-command llamacpp/local            # show it
+apx accounts start-command llamacpp/local --clear
+```
+
+```toml
+[[accounts]]
+  base_url = "http://127.0.0.1:8080/v1"
+  start_command = ["systemctl", "--user", "start", "inkling.service"]
+  start_timeout_seconds = 90   # default 60, at most 600
+```
+
+- **When it runs:** a request to the account (chat, embeddings, images, audio, or an `apx acp` turn) finds nothing listening at the base URL. apx runs the command, waits until the server's model list answers, then sends the request. A server that answers with an error is not restarted.
+- **Once per start:** requests that arrive while the server is starting wait for the same start. This holds inside one apx process. The service and each `apx acp` process start servers on their own, so use a command that is safe to run twice, as `systemctl start` is.
+- **If it does not start:** the request fails with `<account> did not start: ...` and moves to the next account like any other outage. The reason and the command's output (first 4 KB) are in the apx log.
+- **Health:** the periodic probe never runs the command. A stopped account shows as `stopped, starts on request` in `apx health` and the TUI, stays in routing, and does not count as unhealthy.
+- **No shell:** the command is a list of arguments, run as is. Put pipes or variables in a script and name the script.
+- **Local only:** apx refuses to run the command unless the base URL names `localhost` or a loopback or private IP address.
+- **Who stops it:** apx never stops a server. A command that returns, like `systemctl start`, leaves the server running after apx exits. A command that keeps running (a launcher script that is the server) belongs to the apx process that ran it: apx stops it when that process exits, and so does systemd when the apx service restarts. Use a command that returns if the server should outlive apx.
+
+**Safety:** any client key that can call one of the account's models can make apx run its start command on this machine. Give such models only to keys you would let do that (`models` on the key).
+
 ## Usage limits
 
 Ration a weekly or monthly limit, or a prepaid balance, over days. For example, at most 20 percentage points of each account's weekly limit per day:

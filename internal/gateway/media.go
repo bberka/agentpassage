@@ -242,21 +242,32 @@ func (s *Server) executeMedia(ctx context.Context, plan *router.Plan, upstreamSu
 		}
 
 		apiKey, _ := s.secrets.Get(acct.ID)
-		upURL := strings.TrimRight(acct.BaseURL, "/") + upstreamSuffix
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upURL, bytes.NewReader(sendBody))
-		if err != nil {
-			lease.Release()
-			lastErr = err
-			continue
-		}
-		if contentType != "" {
-			upReq.Header.Set("Content-Type", contentType)
-		}
-		if apiKey != "" && acct.AuthStyle != config.AuthNone {
-			upReq.Header.Set("Authorization", "Bearer "+apiKey)
+		post := func() (*http.Response, error) {
+			upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(acct.BaseURL, "/")+upstreamSuffix, bytes.NewReader(sendBody))
+			if err != nil {
+				return nil, err
+			}
+			if contentType != "" {
+				upReq.Header.Set("Content-Type", contentType)
+			}
+			if apiKey != "" && acct.AuthStyle != config.AuthNone {
+				upReq.Header.Set("Authorization", "Bearer "+apiKey)
+			}
+			return client.Do(upReq)
 		}
 
-		resp, err := client.Do(upReq)
+		resp, err := post()
+		if err != nil {
+			// A stopped local server with a start command is started, then asked again.
+			retry, startErr := s.httpBE.StartIfDown(ctx, acct, apiKey, err)
+			if retry {
+				resp, err = post()
+			} else if startErr != nil {
+				lease.Release()
+				lastErr = startErr
+				continue
+			}
+		}
 		lease.Release()
 		if err != nil {
 			lastErr = err

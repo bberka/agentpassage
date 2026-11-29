@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -281,6 +283,62 @@ type AccountConfig struct {
 	Sandbox            SandboxMode `toml:"sandbox,omitempty"`
 	SandboxFolders     []string    `toml:"sandbox_folders,omitempty"`
 	SandboxReadFolders []string    `toml:"sandbox_read_folders,omitempty"`
+
+	// StartCommand is run, without a shell, when a request finds this
+	// account's local server not listening. StartTimeoutSeconds is how long
+	// the server may take to answer after that (0 = 60, at most 600).
+	StartCommand        []string `toml:"start_command,omitempty"`
+	StartTimeoutSeconds int      `toml:"start_timeout_seconds,omitzero"`
+}
+
+const (
+	defaultStartTimeout = 60 * time.Second
+	maxStartTimeout     = 10 * time.Minute
+)
+
+// StartsOnRequest reports whether apx may start this account's server.
+func (a AccountConfig) StartsOnRequest() bool {
+	return len(a.StartCommand) > 0 && a.CheckStartCommand() == nil
+}
+
+// StartTimeout is how long a started server may take to answer.
+func (a AccountConfig) StartTimeout() time.Duration {
+	d := time.Duration(a.StartTimeoutSeconds) * time.Second
+	if d <= 0 {
+		return defaultStartTimeout
+	}
+	return min(d, maxStartTimeout)
+}
+
+// CheckStartCommand says why this account's start command must not run. A
+// command is only allowed for an HTTP account on this machine or network: its
+// base URL has to name localhost or a loopback or private IP address. Other
+// host names are refused without a DNS lookup.
+func (a AccountConfig) CheckStartCommand() error {
+	if len(a.StartCommand) == 0 {
+		return nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("apx will not run the start command of %s/%s: %s", a.Backend, a.Name, why)
+	}
+	if strings.TrimSpace(a.StartCommand[0]) == "" {
+		return refuse("it is empty")
+	}
+	if a.Kind == KindACP || a.Kind == KindCLI {
+		return refuse("only an HTTP account for a local server can have one")
+	}
+	u, err := url.Parse(strings.TrimSpace(a.BaseURL))
+	if err != nil || u.Hostname() == "" {
+		return refuse("the account has no base URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return nil
+	}
+	return refuse(u.Hostname() + " is not a local server")
 }
 
 // EffectivePrefix returns the model prefix used when ExposeMode is "prefix" or "both".

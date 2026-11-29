@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/logbuf"
 )
@@ -17,7 +18,13 @@ const (
 	StatusDegraded  Status = "degraded"
 	StatusUnhealthy Status = "unhealthy"
 	StatusUnknown   Status = "unknown"
+	// StatusStopped is a local server that is not running and that apx starts
+	// when a request needs it. It is not a failure.
+	StatusStopped Status = "stopped"
 )
+
+// StoppedNote is what a stopped account shows next to its status.
+const StoppedNote = "starts on request"
 
 type Result struct {
 	AccountID        string    `json:"account_id"`
@@ -174,7 +181,20 @@ func (c *Checker) CheckOne(ctx context.Context, acct config.AccountConfig) Resul
 		CheckedAt:   time.Now(),
 	}
 
-	if err != nil {
+	if err != nil && acct.StartsOnRequest() && backend.IsDialError(err) {
+		// The probe never runs the start command: that would keep every such
+		// server running.
+		res.Status = StatusStopped
+		if c.logs != nil {
+			c.logs.Add(logbuf.Entry{
+				Level:      logbuf.LevelInfo,
+				Kind:       "health",
+				Account:    res.AccountName,
+				DurationMs: latMs,
+				Message:    "server stopped, " + StoppedNote,
+			})
+		}
+	} else if err != nil {
 		res.ConsecutiveFails = prev.ConsecutiveFails + 1
 		res.Error = err.Error()
 		if res.ConsecutiveFails >= 2 {

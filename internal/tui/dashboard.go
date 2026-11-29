@@ -267,6 +267,8 @@ func (a *App) renderProbeShort(r health.Result) string {
 		return a.styles.StateWarn.Render("degraded")
 	case health.StatusUnhealthy:
 		return a.styles.StateErr.Render("down")
+	case health.StatusStopped:
+		return a.styles.Muted.Render("stopped")
 	default:
 		return a.styles.Muted.Render("—")
 	}
