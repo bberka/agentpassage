@@ -617,7 +617,7 @@ func cmdAdd(args []string) error {
 			ExposeMode:     exposeMode,
 			ModelPrefix:    *prefix,
 			Models:         models,
-			MaxConcurrency: 1,
+			MaxConcurrency: 8,
 		}
 	}
 

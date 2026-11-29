@@ -828,7 +828,11 @@ func (c *Config) Normalize() {
 		}
 		if a.Kind == KindACP || a.Kind == KindCLI {
 			if a.MaxConcurrency <= 0 {
-				a.MaxConcurrency = 1
+				if a.Kind == KindACP {
+					a.MaxConcurrency = 8
+				} else {
+					a.MaxConcurrency = 1
+				}
 			}
 			if a.PermissionMode == "" {
 				a.PermissionMode = PermAutoApprove
