@@ -15,16 +15,12 @@ import (
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/testaddr"
 )
 
 // An ACP turn for a model of a stopped local server starts the server.
 func TestACPTurnStartsAStoppedLocalServer(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	addr := testaddr.Free(t)
 	runs := filepath.Join(t.TempDir(), "runs")
 	t.Setenv(startHelperEnv, runs) // makes this test binary the start command, see TestMain
 	ran := func() int {

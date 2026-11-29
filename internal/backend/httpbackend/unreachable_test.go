@@ -2,22 +2,16 @@ package httpbackend
 
 import (
 	"context"
-	"net"
 	"strings"
 	"testing"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/testaddr"
 )
 
 func TestStoppedServerAndImageModelExplainThemselves(t *testing.T) {
-	// A port that was just free, so nothing is listening on it.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	addr := testaddr.Free(t)
 
 	for _, tc := range []struct {
 		backend, want string

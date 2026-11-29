@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/testaddr"
 )
 
 // Minimal valid 1x1 PNG bytes.
@@ -112,12 +112,7 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 func newServer(t *testing.T) (srv *Server, backend *fakeBackend, dataDir, deadAddr string) {
 	t.Helper()
 	backend = newFakeBackend(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadAddr = ln.Addr().String()
-	_ = ln.Close()
+	deadAddr = testaddr.Free(t)
 
 	dataDir = t.TempDir()
 	account := func(id, name, backendID, baseURL, model string) config.AccountConfig {
