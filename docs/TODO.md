@@ -6,7 +6,6 @@
 - Check whether Antigravity CLI (`agy`) has a free tier for an unpaid Google account. Gemini CLI's own page says it was replaced by Antigravity CLI on 2026-06-18, so Gemini CLI is not listed.
 - Confirm Qwen Code's free OAuth tier. Third-party pages say it was discontinued on 2026-04-15, but the official README read on 2026-11-29 did not say so. Not listed.
 - Re-check OpenCode Zen's free models that returned no answer on 2026-11-29: `nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `seaglass-alpha-free` and `tidepool-alpha-free` were blocked by an account cooldown, not tested. `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` returned "Free usage limit reached" (429).
-- OpenCode Go's `iceman-contributor-free` returns 400 until the workspace turns on "Allow paid endpoints that train on request data". Show that in the free list instead of listing it as ready.
 - Do not add GitHub Models: GitHub's docs say it was retired on 2026-07-30.
 - Do not add Mistral's free plan: its help page says free mode has no API access.
 - Do not add Cerebras as a free tier: its $5 trial needs a verified payment method and expires after 30 days.
@@ -21,19 +20,8 @@
 
 ## OpenCode Go
 
-- Route by Go's usage meters, which are only shown today. Free models are not metered by them, apx does not store which models are free (the list's `cost`), and a plan with extra usage keeps serving past them, so a used-up meter must not block those.
 - Use a client's own session header (Codex, Claude Code) as the conversation ID for `x-opencode-session`, once their header names are checked. Today only `x-opencode-session` and `X-Apx-Session` are read.
 - Send a live chat request with a Go key. Only a fake upstream has been tested.
-
-## Client key spend caps
-
-- Count image and audio requests toward a key's spend. They record no usage today, so they never reach a cap.
-- Count monthly spend past 20,000 requests. The tracker keeps that many in memory, so a busier month undercounts.
-- Keep a key's spend when it is renamed. Spend is matched by key name.
-
-## Model list
-
-- Offer a one-time switch-off for agent models that a direct account already serves. Only newly discovered duplicates start off; ones already in a config stay on.
 
 ## Security
 
@@ -45,16 +33,10 @@
 
 ## Reliability
 
-- Pass tool calls through `/v1/responses`, so Codex can use tools with API-key models.
 - Check agent session resume live with Claude, Codex, agy and Grok accounts. All four advertise `session/resume` and `loadSession`, and only a fake agent has been tested.
 - Drop `session/load` replay that an agent sends after its reply. apx drops only what arrives before the reply, as the protocol orders it, because a later replayed update looks the same as a live one. Needs an agent that does this, or a marker in the protocol.
 - Give up on a silent ACP or CLI agent. Only HTTP providers have a silence limit, since an agent turn can wait long on tools or permission.
 - Stop `agy`'s internal 429 retries early, if they can be seen. Its local logs showed quota errors but no retry loop to act on.
-
-## Local servers
-
-- Stop a local server that apx started after it has been idle (`stop_command` and an idle time per account). Today apx only starts them.
-- Share one start between apx processes. The service and each `apx acp` process run a start command on their own, so two of them can run it at the same moment.
 
 ## Agent profiles
 
@@ -62,17 +44,7 @@
 - Stop two host runs on one `agy`, `grok`, `cursor` or `gemini` account from overwriting each other's profile MCP file. None of the four has a per-run MCP flag, so apx merges the servers into the profile config for the run and restores it afterwards.
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
 
-## Image generation
-
-- Chat with an image model through a configured prompt-writer model (part 2 of #9).
-
-## Tests
-
-- Fixtures for the fields T3 Code reads (see [t3-code-integration.md](t3-code-integration.md)).
-- Fit the 80x24 screens: Dashboard, Accounts and Usage are taller than 24 rows, and Accounts and Usage wrap their rows. The render tests skip these cases.
-
 ## Cleanup
 
 - Decide whether to remove the unused release workflow and GoReleaser config.
 - Remove the TUI letter keys the footer no longer shows, once the `enter` action menu has replaced them in use. `?` lists them per screen.
-- Stamp the commit in `install.ps1`.
