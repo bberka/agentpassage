@@ -139,12 +139,12 @@ func BuiltInCLI() []CLIDescriptor {
 		{
 			ID:           "cursor",
 			Name:         "Cursor Agent CLI (Direct)",
-			Description:  "Direct `agent --print --output-format stream-json` proxy",
-			Binary:       "agent",
+			Description:  "Direct `cursor-agent --print --output-format stream-json` proxy",
+			Binary:       "cursor-agent",
 			BaseArgs:     []string{"--print", "--output-format", "stream-json"},
 			ModelFlag:    "--model",
 			OutputFormat: "stream-json",
-			LoginCmd:     []string{"agent", "login"},
+			LoginCmd:     []string{"cursor-agent", "login"},
 			ProfileEnv: map[string]string{
 				"HOME": "{profile}",
 			},
