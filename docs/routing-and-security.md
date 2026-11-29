@@ -135,6 +135,15 @@ The sandbox limits files only. **The network is not restricted:** the agent stil
 
 Not blocked: the network (including services on `localhost`), with `landlock` a connection to a socket file whose path the agent knows, and reading `/etc` and `/proc`.
 
+**Your desktop session can stay reachable.** The X server and the session bus listen on sockets, and an agent that reaches the X server can read the screen and send keys and clicks to your other windows, terminals included. Whether it can depends on the mode and the kernel:
+
+| The agent reaches | `landlock` | `bwrap` |
+|---|---|---|
+| Socket files (`/tmp/.X11-unix/X0`, `/run/user/<uid>/bus`, the SSH agent) | yes, if it knows the path | no, the files are not there |
+| Abstract sockets (the X server's `@/tmp/.X11-unix/X0`, a session bus without a file) | yes before Linux 6.12, no from 6.12 | yes before Linux 6.12, no from 6.12 |
+
+So `bwrap` on Linux 6.12 or newer closes both, and `landlock` never closes the socket files. The X server still asks for its access cookie unless local users are allowed without one (`xhost` lists `SI:localuser:<you>` or `LOCAL:`), which many desktops set up. With `bwrap` the 6.12 protection also needs a `bwrap` that runs without setuid, which is how distributions ship it where user namespaces are open; a setuid `bwrap` runs without it.
+
 Inside the sandbox the agent can:
 
 - write its own profile folder and the folders in `sandbox_folders`;
@@ -142,14 +151,16 @@ Inside the sandbox the agent can:
 
 It cannot read or write the rest of your home folder, including `~/.ssh` and other agents' sign-ins. In the apx folder it reaches only its own profile, `profiles/<backend>/<account>/`: not `config.toml`, `secrets.json` or another account's profile.
 
-The agent also starts with a short list of environment variables instead of yours: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `TZ`, `TMPDIR`, the proxy variables (`HTTPS_PROXY` and the like), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, what apx sets for the agent and the account's `custom_env`. `SSH_AUTH_SOCK`, the desktop session variables and tokens exported in your shell are dropped. It runs in a terminal session of its own, so it cannot type into the terminal apx runs in, and it is killed when apx stops.
+The agent also starts with a short list of environment variables instead of yours: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `TZ`, `TMPDIR`, the proxy variables (`HTTPS_PROXY` and the like), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, what apx sets for the agent and the account's `custom_env`. `SSH_AUTH_SOCK`, the desktop session variables and tokens exported in your shell are dropped. It runs in a terminal session of its own, so it has no terminal to send input to through the terminal device, and it is killed when apx stops. Typing into a terminal window through the X server is a separate route; see the table above.
 
 | | `landlock` | `bwrap` |
 |---|---|---|
 | Needs | Linux 6.2 or newer, nothing to install | the `bwrap` program (bubblewrap) and unprivileged user namespaces |
 | Other paths | still exist, access is denied | do not exist |
 | `/tmp` | not reachable; temporary files go to `tmp` in the profile | private and empty |
-| Other processes | cannot be signalled or traced (signals need Linux 6.12) | not visible |
+| Tracing other processes (`ptrace`) | refused: Landlock lets a sandboxed process trace only processes inside its own sandbox. This does not depend on the system's `ptrace_scope` setting | refused: the agent has its own process list, so your processes have no ID it could name |
+| Signalling other processes | refused from Linux 6.12; allowed on older kernels | refused, for the same reason as tracing |
+| Other terminals (`/dev/pts`) | cannot be opened. The agent cannot make a pseudo-terminal either, so a tool that needs one fails | not visible. The agent has a `/dev/pts` of its own, so tools that need a pseudo-terminal work |
 
 Rules:
 
@@ -157,6 +168,8 @@ Rules:
 - A session whose working folder is outside `sandbox_folders` is refused. One agent process serves every session of an account and its rules are fixed when it starts, so list each folder the account works in.
 - An unknown `sandbox` value stops `config.toml` from loading.
 - A folder in `sandbox_folders` or `sandbox_read_folders` is refused when it is your home folder or above it (`~`, `/home`, `/`), or when it holds or is inside the apx folder. Either would open what the sandbox protects.
+- A folder is also refused when it is, holds or is inside `/run/user/<uid>` or `$XDG_RUNTIME_DIR`, or is `/run`, `/var/run`, `/dev`, `/proc` or `/sys` or inside one. The session bus, the SSH agent, container daemons and other terminals are files there. Mounted disks under `/run/media` and `/run/mount` are allowed.
+- `use_host_profile` cannot be combined with a sandbox; the account is refused.
 - Changing these settings replaces the account's running agent process on its next request.
 
 Limits today:
@@ -166,6 +179,5 @@ Limits today:
 - Tools the agent runs (git, compilers, package managers) see the same limits. A tool that needs a folder under your home, such as `~/.gitconfig` or `~/go`, needs it in `sandbox_read_folders`.
 - A tool that needs a variable outside the list above does not get it; set it per account in `custom_env`.
 - With `landlock`, sockets in `/run/user` such as the SSH agent stay reachable if the agent knows their path. The agent no longer gets `SSH_AUTH_SOCK`, but the path is easy to guess.
-- With `landlock`, the agent can open other terminals you own under `/dev/pts` and write output to them. It cannot type into them.
-- Signing in from the Accounts screen runs the agent's login command outside the sandbox.
+- Signing in from the Accounts screen runs the agent's login command outside the sandbox, with your full environment, for ACP and CLI accounts alike. A CLI account with `sandbox` set can sign in but is refused when used.
 - Not checked yet: a signed-in account running a real turn with tool use. Only starting the agent and opening a session were checked.
