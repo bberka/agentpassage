@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -43,6 +44,13 @@ type fakeBackend struct {
 	payloads []map[string]any
 	// answer builds the "data" items of a response; nil returns one PNG as b64_json.
 	answer func(payload map[string]any) []map[string]any
+	// hold keeps a request open until its client gives up, then signals aborted.
+	hold    func(payload map[string]any) bool
+	aborted chan struct{}
+	stop    chan struct{}
+	// files are extra GET paths: the body to serve, or a redirect target.
+	files     map[string][]byte
+	redirects map[string]string
 }
 
 func (f *fakeBackend) calls() []map[string]any {
@@ -53,7 +61,7 @@ func (f *fakeBackend) calls() []map[string]any {
 
 func newFakeBackend(t *testing.T) *fakeBackend {
 	t.Helper()
-	f := &fakeBackend{}
+	f := &fakeBackend{aborted: make(chan struct{}, 4), stop: make(chan struct{}), files: map[string][]byte{}, redirects: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
@@ -62,8 +70,16 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 		}
 		f.mu.Lock()
 		f.payloads = append(f.payloads, payload)
-		answer := f.answer
+		answer, hold := f.answer, f.hold
 		f.mu.Unlock()
+		if hold != nil && hold(payload) {
+			select {
+			case <-r.Context().Done():
+				f.aborted <- struct{}{}
+			case <-f.stop:
+			}
+			return
+		}
 		data := []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString(tinyPNG)}}
 		if answer != nil {
 			data = answer(payload)
@@ -72,11 +88,22 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 	})
 	mux.HandleFunc("/files/cat.png", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(tinyPNG) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := f.files[r.URL.Path]; ok {
+			_, _ = w.Write(body)
+			return
+		}
+		if target, ok := f.redirects[r.URL.Path]; ok {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
 		t.Errorf("backend got an unexpected request to %s", r.URL.Path)
 		http.NotFound(w, r)
 	})
 	f.Server = httptest.NewServer(mux)
-	t.Cleanup(f.Close)
+	t.Cleanup(func() {
+		close(f.stop)
+		f.Close()
+	})
 	return f
 }
 
@@ -96,7 +123,7 @@ func newServer(t *testing.T) (srv *Server, backend *fakeBackend, dataDir, deadAd
 	account := func(id, name, backendID, baseURL, model string) config.AccountConfig {
 		return config.AccountConfig{
 			ID: id, Name: name, Kind: config.KindAPIKey, Backend: backendID, BaseURL: baseURL,
-			AuthStyle: config.AuthNone, Enabled: true, MaxConcurrency: 4, Models: []string{model},
+			AuthStyle: config.AuthNone, Enabled: true, MaxConcurrency: 32, Models: []string{model},
 		}
 	}
 	cfg := config.Default()
@@ -112,35 +139,114 @@ func newServer(t *testing.T) (srv *Server, backend *fakeBackend, dataDir, deadAd
 	return New(gateway.New(dataDir, cfg, sec, reg, logs)), backend, dataDir, deadAddr
 }
 
-// rpc sends the messages, closes the input and returns the responses by id.
+// session is one running Serve with its input and output as pipes.
+type session struct {
+	t     *testing.T
+	in    *io.PipeWriter
+	lines chan map[string]any
+	done  chan error
+}
+
+func open(t *testing.T, ctx context.Context, srv *Server) *session {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	s := &session{t: t, in: inW, lines: make(chan map[string]any, 64), done: make(chan error, 1)}
+	go func() {
+		err := srv.Serve(ctx, inR, outW)
+		_ = outW.Close()
+		s.done <- err
+	}()
+	go func() {
+		defer close(s.lines)
+		scanner := bufio.NewScanner(outR)
+		scanner.Buffer(make([]byte, 64*1024), 1<<20)
+		for scanner.Scan() {
+			var resp map[string]any
+			if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+				t.Errorf("response %q is not JSON: %v", scanner.Text(), err)
+				continue
+			}
+			if resp["jsonrpc"] != "2.0" {
+				t.Errorf("response without jsonrpc 2.0: %s", scanner.Text())
+			}
+			s.lines <- resp
+		}
+	}()
+	t.Cleanup(func() { _ = inW.Close() })
+	return s
+}
+
+func (s *session) sendRaw(line []byte) {
+	s.t.Helper()
+	if _, err := s.in.Write(append(line, '\n')); err != nil {
+		s.t.Fatalf("write to the server: %v", err)
+	}
+}
+
+func (s *session) send(m map[string]any) {
+	s.t.Helper()
+	m["jsonrpc"] = "2.0"
+	line, err := json.Marshal(m)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.sendRaw(line)
+}
+
+// next returns the next response.
+func (s *session) next() map[string]any {
+	s.t.Helper()
+	select {
+	case resp, ok := <-s.lines:
+		if !ok {
+			s.t.Fatal("the server stopped before it answered")
+		}
+		return resp
+	case <-time.After(20 * time.Second):
+		s.t.Fatal("no answer from the server")
+	}
+	return nil
+}
+
+// close ends the input, waits for Serve and returns what it returned along
+// with any responses nobody read.
+func (s *session) close() ([]map[string]any, error) {
+	s.t.Helper()
+	_ = s.in.Close()
+	var err error
+	select {
+	case err = <-s.done:
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("Serve kept running after its input was closed")
+	}
+	var extra []map[string]any
+	for resp := range s.lines {
+		extra = append(extra, resp)
+	}
+	return extra, err
+}
+
+// rpc sends the messages, reads one response for each that has an id, closes
+// the input and returns the responses by id.
 func rpc(t *testing.T, srv *Server, messages ...map[string]any) map[float64]map[string]any {
 	t.Helper()
-	var in, out bytes.Buffer
+	s := open(t, context.Background(), srv)
+	want := 0
 	for _, m := range messages {
-		m["jsonrpc"] = "2.0"
-		line, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
+		if _, ok := m["id"]; ok {
+			want++
 		}
-		in.Write(append(line, '\n'))
-	}
-	if err := srv.Serve(context.Background(), &in, &out); err != nil {
-		t.Fatalf("Serve: %v", err)
+		s.send(m)
 	}
 	responses := make(map[float64]map[string]any)
-	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
-		if line == "" {
-			continue
-		}
-		var resp map[string]any
-		if err := json.Unmarshal([]byte(line), &resp); err != nil {
-			t.Fatalf("response %q is not JSON: %v", line, err)
-		}
-		if resp["jsonrpc"] != "2.0" {
-			t.Errorf("response without jsonrpc 2.0: %s", line)
-		}
+	for range want {
+		resp := s.next()
 		id, _ := resp["id"].(float64)
 		responses[id] = resp
+	}
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Fatalf("Serve = %v with %d unexpected responses: %v", err, len(extra), extra)
 	}
 	return responses
 }
@@ -342,11 +448,28 @@ func TestGenerateImageDownloadsLinkedImagesAndSavesEachOne(t *testing.T) {
 func TestGenerateImageErrorsArePlainSentencesAndWriteNothing(t *testing.T) {
 	srv, backend, dataDir, deadAddr := newServer(t)
 	backend.answer = func(payload map[string]any) []map[string]any {
-		if payload["prompt"] == "not a link" {
+		good := map[string]any{"b64_json": base64.StdEncoding.EncodeToString(tinyPNG)}
+		switch payload["prompt"] {
+		case "not a link":
 			return []map[string]any{{"url": "file:///etc/hostname"}}
+		case "second is bad":
+			return []map[string]any{good, good, {"url": "file:///etc/hostname"}}
+		case "error page":
+			return []map[string]any{good, {"url": backend.URL + "/files/error.html"}}
+		case "text as base64":
+			return []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString([]byte("workflow failed: out of memory"))}}
+		case "too big":
+			return []map[string]any{good, {"url": backend.URL + "/files/huge.png"}}
+		case "other host":
+			return []map[string]any{{"url": backend.URL + "/files/elsewhere.png"}}
 		}
 		return nil
 	}
+	backend.files["/files/error.html"] = []byte("<html><body>502 Bad Gateway</body></html>")
+	backend.files["/files/huge.png"] = append(append([]byte(nil), tinyPNG...), make([]byte, maxImageSize)...)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(tinyPNG) }))
+	t.Cleanup(other.Close)
+	backend.redirects["/files/elsewhere.png"] = other.URL + "/cat.png"
 	cases := []struct {
 		name      string
 		arguments map[string]any
@@ -359,6 +482,12 @@ func TestGenerateImageErrorsArePlainSentencesAndWriteNothing(t *testing.T) {
 		{"no prompt", map[string]any{"prompt": "  ", "model": "comfyui/sdxl"}, "A prompt is required."},
 		{"no model", map[string]any{"prompt": "x"}, "A model is required. Image models:"},
 		{"too many", map[string]any{"prompt": "x", "model": "comfyui/sdxl", "n": 11}, "n must be between 1 and 10."},
+		{"none", map[string]any{"prompt": "x", "model": "comfyui/sdxl", "n": 0}, "n must be between 1 and 10."},
+		{"second image is bad", map[string]any{"prompt": "second is bad", "model": "comfyui/sdxl"}, "The image backend answered with an image that can't be read."},
+		{"error page as image", map[string]any{"prompt": "error page", "model": "comfyui/sdxl"}, "The image backend answered with something that is not a PNG, JPEG, WebP, GIF or BMP image."},
+		{"text as base64", map[string]any{"prompt": "text as base64", "model": "comfyui/sdxl"}, "The image backend answered with something that is not a PNG, JPEG, WebP, GIF or BMP image."},
+		{"image over the limit", map[string]any{"prompt": "too big", "model": "comfyui/sdxl"}, "The image backend answered with an image larger than 32 MB."},
+		{"link that moves to another host", map[string]any{"prompt": "other host", "model": "comfyui/sdxl"}, "The image backend answered with an image that can't be read."},
 		{"wrong type", map[string]any{"prompt": "x", "model": "comfyui/sdxl", "seed": "lucky"}, "The arguments are not valid"},
 		{"no image in answer", map[string]any{"prompt": "x", "model": "comfyui/sdxl"}, "The image backend answered without an image."},
 		{"link that is not http", map[string]any{"prompt": "not a link", "model": "comfyui/sdxl"}, "The image backend answered with an image that can't be read."},
@@ -388,6 +517,30 @@ func TestGenerateImageErrorsArePlainSentencesAndWriteNothing(t *testing.T) {
 	}
 }
 
+func TestGenerateImageAcceptsAnImageOfExactlyTheLimitAndASameHostRedirect(t *testing.T) {
+	srv, backend, dataDir, _ := newServer(t)
+	full := append(append([]byte(nil), tinyPNG...), make([]byte, maxImageSize-len(tinyPNG))...)
+	backend.files["/files/full.png"] = full
+	backend.redirects["/files/moved.png"] = "/files/cat.png"
+	backend.answer = func(map[string]any) []map[string]any {
+		return []map[string]any{{"url": backend.URL + "/files/full.png"}, {"url": backend.URL + "/files/moved.png"}}
+	}
+	text, isError := toolText(t, rpc(t, srv, call(1, map[string]any{"prompt": "big", "model": "comfyui/sdxl"}))[1])
+	if isError {
+		t.Fatalf("call failed: %s", text)
+	}
+	paths := strings.Split(text, "\n")
+	if len(paths) != 2 || len(imageFiles(t, dataDir)) != 2 {
+		t.Fatalf("paths = %q, want two files", paths)
+	}
+	if info, err := os.Stat(paths[0]); err != nil || info.Size() != int64(maxImageSize) {
+		t.Errorf("first file: %v, want %d bytes", err, maxImageSize)
+	}
+	if saved, err := os.ReadFile(paths[1]); err != nil || !bytes.Equal(saved, tinyPNG) {
+		t.Errorf("redirected image was not saved (%v)", err)
+	}
+}
+
 func TestPingIsAnsweredWhileAnImageIsGenerated(t *testing.T) {
 	srv, backend, _, _ := newServer(t)
 	release := make(chan struct{})
@@ -395,37 +548,22 @@ func TestPingIsAnsweredWhileAnImageIsGenerated(t *testing.T) {
 		<-release
 		return []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString(tinyPNG)}}
 	}
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(context.Background(), inR, outW) }()
-
-	send := func(m map[string]any) {
-		m["jsonrpc"] = "2.0"
-		line, _ := json.Marshal(m)
-		if _, err := inW.Write(append(line, '\n')); err != nil {
-			t.Error(err)
-		}
-	}
-	read := json.NewDecoder(outR)
-	go func() {
-		send(call(1, map[string]any{"prompt": "slow", "model": "comfyui/sdxl"}))
-		send(map[string]any{"id": 2, "method": "ping"})
-	}()
-	var resp map[string]any
-	if err := read.Decode(&resp); err != nil || resp["id"] != float64(2) {
-		t.Fatalf("first answer = %v (%v), want the ping while the image is still being made", resp, err)
+	s := open(t, context.Background(), srv)
+	s.send(call(1, map[string]any{"prompt": "slow", "model": "comfyui/sdxl"}))
+	s.send(map[string]any{"id": 2, "method": "ping"})
+	if resp := s.next(); resp["id"] != float64(2) {
+		t.Fatalf("first answer = %v, want the ping while the image is still being made", resp)
 	}
 	close(release)
-	if err := read.Decode(&resp); err != nil || resp["id"] != float64(1) {
-		t.Fatalf("second answer = %v (%v), want the image", resp, err)
+	resp := s.next()
+	if resp["id"] != float64(1) {
+		t.Fatalf("second answer = %v, want the image", resp)
 	}
 	if text, isError := toolText(t, resp); isError {
 		t.Errorf("image call failed: %s", text)
 	}
-	_ = inW.Close()
-	if err := <-done; err != nil {
-		t.Errorf("Serve after input closed: %v", err)
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Errorf("Serve after input closed = %v, extra %v", err, extra)
 	}
 }
 
@@ -444,5 +582,125 @@ func TestServeStopsWhenCancelledWithInputStillOpen(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve kept waiting for input after it was cancelled")
+	}
+}
+
+// The client has stopped reading answers and more input is waiting when the
+// server is told to stop.
+func TestServeStopsWhenCancelledWithALineInFlightAndABlockedWriter(t *testing.T) {
+	for range 20 {
+		srv, _, _, _ := newServer(t)
+		inR, inW := io.Pipe()
+		_, outW := io.Pipe() // nobody reads: the first answer blocks
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- srv.Serve(ctx, inR, outW) }()
+		ping := []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")
+		for range 2 {
+			if _, err := inW.Write(ping); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Both lines are read: one is being answered, one waits its turn.
+		cancel()
+		select {
+		case err := <-done:
+			if err != context.Canceled {
+				t.Errorf("Serve = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not stop")
+		}
+		_ = inW.Close()
+	}
+}
+
+func TestClosingInputStopsARunningCallAndWritesNothing(t *testing.T) {
+	srv, backend, dataDir, _ := newServer(t)
+	backend.hold = func(map[string]any) bool { return true }
+	s := open(t, context.Background(), srv)
+	s.send(call(1, map[string]any{"prompt": "slow", "model": "comfyui/sdxl"}))
+	for deadline := time.Now().Add(5 * time.Second); len(backend.calls()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the call never reached the backend")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Errorf("Serve = %v, extra %v; want a clean stop without an answer", err, extra)
+	}
+	select {
+	case <-backend.aborted:
+	case <-time.After(5 * time.Second):
+		t.Error("the backend request was left running")
+	}
+	if files := imageFiles(t, dataDir); len(files) != 0 {
+		t.Errorf("a stopped call wrote files: %v", files)
+	}
+}
+
+func TestCancelledNotificationStopsOnlyThatCall(t *testing.T) {
+	srv, backend, dataDir, _ := newServer(t)
+	backend.hold = func(payload map[string]any) bool { return payload["prompt"] == "slow" }
+	s := open(t, context.Background(), srv)
+	s.send(call(1, map[string]any{"prompt": "slow", "model": "comfyui/sdxl"}))
+	for deadline := time.Now().Add(5 * time.Second); len(backend.calls()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the call never reached the backend")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.send(map[string]any{"method": "notifications/cancelled", "params": map[string]any{"requestId": 7, "reason": "not running"}})
+	s.send(map[string]any{"method": "notifications/cancelled", "params": map[string]any{"requestId": 1, "reason": "user gave up"}})
+	select {
+	case <-backend.aborted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled call kept running")
+	}
+	s.send(call(2, map[string]any{"prompt": "quick", "model": "comfyui/sdxl"}))
+	resp := s.next()
+	if resp["id"] != float64(2) {
+		t.Fatalf("answer = %v, want only the second call's", resp)
+	}
+	if text, isError := toolText(t, resp); isError {
+		t.Errorf("the other call failed: %s", text)
+	}
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Errorf("Serve = %v, extra %v; a cancelled call gets no answer", err, extra)
+	}
+	if n := len(imageFiles(t, dataDir)); n != 1 {
+		t.Errorf("%d files, want 1", n)
+	}
+}
+
+func TestALineOverTheLimitGetsAnErrorAndTheServerKeepsServing(t *testing.T) {
+	srv, _, _, _ := newServer(t)
+	s := open(t, context.Background(), srv)
+	huge := []byte(`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxLine) + `"}}`)
+	s.sendRaw(huge)
+	resp := s.next()
+	rpcErr, _ := resp["error"].(map[string]any)
+	if id, has := resp["id"]; !has || id != nil || rpcErr["code"] != float64(-32600) || rpcErr["message"] != "The message is longer than 4 MB and was skipped." {
+		t.Fatalf("answer to an oversized line = %v", resp)
+	}
+	s.send(map[string]any{"id": 2, "method": "ping"})
+	if resp := s.next(); resp["id"] != float64(2) || resp["result"] == nil {
+		t.Fatalf("ping after an oversized line = %v", resp)
+	}
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Errorf("Serve = %v, extra %v", err, extra)
+	}
+}
+
+func TestARequestWithANullIDIsAnswered(t *testing.T) {
+	srv, _, _, _ := newServer(t)
+	s := open(t, context.Background(), srv)
+	s.sendRaw([]byte(`{"jsonrpc":"2.0","id":null,"method":"ping"}`))
+	resp := s.next()
+	if id, has := resp["id"]; !has || id != nil || resp["result"] == nil {
+		t.Fatalf("answer = %v, want a result with id null", resp)
+	}
+	if extra, err := s.close(); err != nil || len(extra) != 0 {
+		t.Errorf("Serve = %v, extra %v", err, extra)
 	}
 }

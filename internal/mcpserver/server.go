@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -42,9 +43,8 @@ const (
 
 // Server answers MCP requests with newline-delimited JSON-RPC 2.0.
 type Server struct {
-	gw      *gateway.Server
-	dir     string
-	writeMu sync.Mutex
+	gw  *gateway.Server
+	dir string
 }
 
 // New returns a server that generates images through gw and saves them in the
@@ -81,60 +81,162 @@ type toolResult struct {
 	IsError bool      `json:"isError"`
 }
 
+// conn is one Serve call: its output and the tool calls it is running.
+type conn struct {
+	srv *Server
+	ctx context.Context
+
+	// One goroutine writes. A writer hands it a message on out and waits for
+	// written, and gives up on either when ctx ends, so a client that has
+	// stopped reading can't keep the server from stopping.
+	out     chan []byte
+	written chan struct{}
+
+	calls   sync.WaitGroup
+	mu      sync.Mutex
+	running map[string]context.CancelFunc // tools/call in progress, by request id
+}
+
+type inputLine struct {
+	text    []byte
+	tooLong bool
+}
+
 // Serve answers the requests on r until it ends or ctx is cancelled. Tool calls
-// run beside the read loop, so a ping is answered while an image is made. When
-// r ends, running calls finish first; when ctx is cancelled, they are stopped.
+// run beside the read loop, so a ping is answered while an image is made.
+// Either way of ending stops the calls still running: nobody is left to read
+// their answer, and the files of an unfinished call are removed.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
+	c := &conn{srv: s, ctx: ctx, out: make(chan []byte), written: make(chan struct{}), running: make(map[string]context.CancelFunc)}
+	// Stop the calls first, then wait for them to clean up.
+	defer c.calls.Wait()
 	defer cancel()
+	go c.writeLoop(w)
 
-	lines := make(chan []byte)
-	readErr := make(chan error, 1)
+	lines := make(chan inputLine)
+	var readErr error // set before lines is closed, read after
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 64*1024), maxLine)
-		for scanner.Scan() {
-			if line := strings.TrimSpace(scanner.Text()); line != "" {
+		br := bufio.NewReaderSize(r, 64*1024)
+		for {
+			line, err := readLine(br)
+			if line.tooLong || len(line.text) > 0 {
 				select {
-				case lines <- []byte(line):
+				case lines <- line:
 				case <-ctx.Done():
 					return
 				}
 			}
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					readErr = err
+				}
+				return
+			}
 		}
-		readErr <- scanner.Err()
 	}()
 
-	var calls sync.WaitGroup
-	defer calls.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case line, ok := <-lines:
 			if !ok {
-				calls.Wait()
-				return <-readErr
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return readErr
 			}
-			s.handle(ctx, line, w, &calls)
+			c.handle(line)
 		}
 	}
 }
 
-func (s *Server) handle(ctx context.Context, line []byte, w io.Writer, calls *sync.WaitGroup) {
+// readLine reads one line without its surrounding space. A line over maxLine
+// is read to its end and dropped, so the next line starts clean.
+func readLine(br *bufio.Reader) (inputLine, error) {
+	var line inputLine
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !line.tooLong {
+			line.text = append(line.text, chunk...)
+			if len(line.text) > maxLine {
+				line = inputLine{tooLong: true}
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		line.text = bytes.TrimSpace(line.text)
+		return line, err
+	}
+}
+
+func (c *conn) writeLoop(w io.Writer) {
+	for {
+		select {
+		case data := <-c.out:
+			_, _ = w.Write(data)
+			select {
+			case c.written <- struct{}{}:
+			case <-c.ctx.Done():
+				return
+			}
+		case <-c.ctx.Done():
+			return
+		}
+	}
+}
+
+func (c *conn) write(resp response) {
+	resp.JSONRPC = "2.0"
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	select {
+	case c.out <- append(data, '\n'):
+	case <-c.ctx.Done():
+		return
+	}
+	select {
+	case <-c.written:
+	case <-c.ctx.Done():
+	}
+}
+
+func (c *conn) handle(line inputLine) {
+	null := json.RawMessage("null")
+	if line.tooLong {
+		c.write(response{ID: null, Error: &rpcError{Code: -32600, Message: fmt.Sprintf("The message is longer than %d MB and was skipped.", maxLine>>20)}})
+		return
+	}
 	var req request
-	if err := json.Unmarshal(line, &req); err != nil {
-		s.write(w, response{ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "The message is not valid JSON."}})
+	if err := json.Unmarshal(line.text, &req); err != nil {
+		c.write(response{ID: null, Error: &rpcError{Code: -32700, Message: "The message is not valid JSON."}})
 		return
 	}
 	// A notification has no id and gets no answer.
-	if len(req.ID) == 0 || string(req.ID) == "null" {
+	if len(req.ID) == 0 {
+		if req.Method == "notifications/cancelled" {
+			var params struct {
+				RequestID json.RawMessage `json:"requestId"`
+			}
+			if json.Unmarshal(req.Params, &params) == nil {
+				c.mu.Lock()
+				stop := c.running[string(params.RequestID)]
+				c.mu.Unlock()
+				if stop != nil {
+					stop()
+				}
+			}
+		}
 		return
 	}
-	reply := func(result any) { s.write(w, response{ID: req.ID, Result: result}) }
+	reply := func(result any) { c.write(response{ID: req.ID, Result: result}) }
 	fail := func(code int, message string) {
-		s.write(w, response{ID: req.ID, Error: &rpcError{Code: code, Message: message}})
+		c.write(response{ID: req.ID, Error: &rpcError{Code: code, Message: message}})
 	}
 
 	switch req.Method {
@@ -155,7 +257,7 @@ func (s *Server) handle(ctx context.Context, line []byte, w io.Writer, calls *sy
 	case "ping":
 		reply(map[string]any{})
 	case "tools/list":
-		reply(map[string]any{"tools": []any{s.tool()}})
+		reply(map[string]any{"tools": []any{c.srv.tool()}})
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -169,25 +271,28 @@ func (s *Server) handle(ctx context.Context, line []byte, w io.Writer, calls *sy
 			fail(-32602, fmt.Sprintf("Unknown tool: %s", params.Name))
 			return
 		}
-		calls.Add(1)
+		callCtx, stop := context.WithCancel(c.ctx)
+		id := string(req.ID)
+		c.mu.Lock()
+		c.running[id] = stop
+		c.mu.Unlock()
+		c.calls.Add(1)
 		go func() {
-			defer calls.Done()
-			reply(s.generate(ctx, params.Arguments))
+			defer c.calls.Done()
+			result := c.srv.generate(callCtx, params.Arguments)
+			c.mu.Lock()
+			delete(c.running, id)
+			c.mu.Unlock()
+			// A cancelled call gets no answer, as MCP asks.
+			cancelled := callCtx.Err() != nil
+			stop()
+			if !cancelled {
+				reply(result)
+			}
 		}()
 	default:
 		fail(-32601, fmt.Sprintf("Method not found: %s", req.Method))
 	}
-}
-
-func (s *Server) write(w io.Writer, resp response) {
-	resp.JSONRPC = "2.0"
-	data, err := json.Marshal(resp)
-	if err != nil {
-		return
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, _ = w.Write(append(data, '\n'))
 }
 
 // imageModels names the enabled image models, as a sentence for the tool
@@ -237,30 +342,46 @@ func failed(message string) toolResult {
 // generate runs one generate_image call. A failure is a tool result with
 // isError set, so the model reads why and can try again.
 func (s *Server) generate(ctx context.Context, arguments json.RawMessage) toolResult {
-	var args gateway.ImageRequest
+	// n is read apart from the rest to tell a missing n from n: 0.
+	var args struct {
+		gateway.ImageRequest
+		N *int `json:"n"`
+	}
 	if len(arguments) > 0 {
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return failed("The arguments are not valid: prompt, model, size and negative_prompt are text, seed and n are whole numbers.")
 		}
 	}
-	args.Prompt = strings.TrimSpace(args.Prompt)
-	args.Model = strings.TrimSpace(args.Model)
+	req := args.ImageRequest
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	req.Model = strings.TrimSpace(req.Model)
+	req.N = 1
+	if args.N != nil {
+		req.N = *args.N
+	}
 	switch {
-	case args.Prompt == "":
+	case req.Prompt == "":
 		return failed("A prompt is required.")
-	case args.Model == "":
+	case req.Model == "":
 		return failed("A model is required. " + s.imageModels())
-	case args.N < 0 || args.N > maxImages:
+	case req.N < 1 || req.N > maxImages:
 		return failed(fmt.Sprintf("n must be between 1 and %d.", maxImages))
 	}
 
-	body, err := s.gw.GenerateImage(ctx, args)
+	body, err := s.gw.GenerateImage(ctx, req)
 	if err != nil {
-		return failed(s.explain(args.Model, err))
+		return failed(s.explain(req.Model, err))
 	}
 	paths, problem := s.save(ctx, body)
 	if problem != "" {
 		return failed(problem)
+	}
+	if ctx.Err() != nil {
+		// Stopped while saving: nobody will be told the paths.
+		for _, path := range paths {
+			_ = os.Remove(path)
+		}
+		return failed("The call was cancelled.")
 	}
 	return toolResult{Content: []content{{Type: "text", Text: strings.Join(paths, "\n")}}}
 }
@@ -279,8 +400,34 @@ func (s *Server) explain(model string, err error) string {
 	return "The image was not generated: " + strings.TrimRight(err.Error(), ". \n") + "."
 }
 
+const (
+	unreadable = "The image backend answered with an image that can't be read."
+	notAnImage = "The image backend answered with something that is not a PNG, JPEG, WebP, GIF or BMP image."
+)
+
+var errTooLarge = errors.New("image over the size limit")
+
+// imageExt is the file extension for image data, or "" when the data is not
+// one of the image formats this server saves.
+func imageExt(data []byte) string {
+	switch http.DetectContentType(data) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/bmp":
+		return ".bmp"
+	}
+	return ""
+}
+
 // save writes every image of an OpenAI-style images response to its own file
-// and returns the paths, or a sentence saying what went wrong.
+// and returns the paths, or a sentence saying what went wrong. When one image
+// fails, the files already written for this response are removed.
 func (s *Server) save(ctx context.Context, body []byte) (paths []string, problem string) {
 	var parsed struct {
 		Data []struct {
@@ -297,6 +444,14 @@ func (s *Server) save(ctx context.Context, body []byte) (paths []string, problem
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, fmt.Sprintf("Can't create the image folder %s.", s.dir)
 	}
+	defer func() {
+		if problem != "" {
+			for _, path := range paths {
+				_ = os.Remove(path)
+			}
+			paths = nil
+		}
+	}()
 	for _, item := range parsed.Data {
 		var data []byte
 		var err error
@@ -306,19 +461,39 @@ func (s *Server) save(ctx context.Context, body []byte) (paths []string, problem
 		case item.URL != "":
 			data, err = download(ctx, item.URL)
 		}
-		if err != nil || len(data) == 0 {
-			return nil, "The image backend answered with an image that can't be read."
+		switch {
+		case errors.Is(err, errTooLarge):
+			return paths, fmt.Sprintf("The image backend answered with an image larger than %d MB.", maxImageSize>>20)
+		case err != nil || len(data) == 0:
+			return paths, unreadable
 		}
-		path, err := writeImage(s.dir, data)
+		ext := imageExt(data)
+		if ext == "" {
+			return paths, notAnImage
+		}
+		path, err := writeImage(s.dir, ext, data)
 		if err != nil {
-			return nil, fmt.Sprintf("Can't save the image in %s.", s.dir)
+			return paths, fmt.Sprintf("Can't save the image in %s.", s.dir)
 		}
 		paths = append(paths, path)
 	}
 	return paths, ""
 }
 
-// download fetches an image the backend returned as a link.
+// imageClient fetches linked images. It follows a redirect only within the
+// host the backend named.
+var imageClient = &http.Client{
+	Timeout: 2 * time.Minute,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || req.URL.Host != via[0].URL.Host {
+			return errors.New("redirect to another host")
+		}
+		return nil
+	},
+}
+
+// download fetches an image the backend returned as a link. The link comes
+// from the configured image backend, which is trusted to name it.
 func download(ctx context.Context, address string) ([]byte, error) {
 	if !strings.HasPrefix(address, "http://") && !strings.HasPrefix(address, "https://") {
 		return nil, errors.New("not an http address")
@@ -327,7 +502,7 @@ func download(ctx context.Context, address string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := imageClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -335,22 +510,21 @@ func download(ctx context.Context, address string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxImageSize))
+	// One byte past the limit tells an image of exactly the limit from a larger one.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxImageSize {
+		return nil, errTooLarge
+	}
+	return data, nil
 }
 
 // writeImage saves data under a new name made of the time and random bytes.
 // No part of the name comes from the request, and an existing file is never
 // overwritten. Only the user can read the file.
-func writeImage(dir string, data []byte) (string, error) {
-	ext := ".png"
-	switch http.DetectContentType(data) {
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/webp":
-		ext = ".webp"
-	case "image/gif":
-		ext = ".gif"
-	}
+func writeImage(dir, ext string, data []byte) (string, error) {
 	stamp := time.Now().Format("20060102-150405")
 	for range 8 {
 		var random [6]byte
