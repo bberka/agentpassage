@@ -39,7 +39,7 @@ OpenCode monitors Go traffic and asks clients to identify themselves and to name
 
 apx reads the model list from `/inference/go/v1/models` and lists only the chat models, with the names and reasoning levels that list gives. Chat goes to Go's OpenAI-compatible API, which serves every text model.
 
-The plan's terms are yours to follow. Go is meant for coding agents, so apx treats the account as a subscription: `failover` is the default, and `round-robin` and `least-busy` need the same confirmation as for agent accounts. apx does not read Go's usage meters yet, so it learns that a limit is used up only from the error Go returns. The model list is public, so apx checks the key against Go's usage endpoint when it tests the account. Usage shows the list price of the same tokens for models in the price table, and counts the others as unpriced.
+The plan's terms are yours to follow. Go is meant for coding agents, so apx treats the account as a subscription: `failover` is the default, and `round-robin` and `least-busy` need the same confirmation as for agent accounts. apx reads Go's 5-hour, weekly and monthly meters and shows them in `apx usage` and the Usage screen. Routing ignores them, because free models are not metered and a plan with extra usage keeps serving past them, so apx learns that a limit stops a request only from the error Go returns. The model list is public, so apx checks the key against Go's usage endpoint when it tests the account. Usage shows the list price of the same tokens for models in the price table, and counts the others as unpriced.
 
 ## Project-based routing
 

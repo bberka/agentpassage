@@ -118,6 +118,16 @@ func (q AccountQuota) UsageForModel(upstreamModel string, now time.Time) ModelUs
 }
 
 func (q AccountQuota) windowsForModel(upstreamModel string) (rank, all []*Window) {
+	if q.Source == openCodeGoSource {
+		// Go's meters don't cover its free models, which apx can't tell apart,
+		// and a plan with extra usage keeps serving past them. A weekly limit
+		// the user set on the account still applies.
+		if q.WeeklyLimit > 0 {
+			w := makeLocalWindow("Weekly", q.Local7d, q.WeeklyLimit, 10080)
+			return []*Window{w}, []*Window{w}
+		}
+		return nil, nil
+	}
 	if q.Backend == "agy" && len(q.Groups) > 0 {
 		gid := GroupForModel(q.Backend, upstreamModel)
 		if gid == "" {
@@ -448,6 +458,23 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 	case "openrouter":
 		if acct.Kind == config.KindAPIKey && secretKey != "" {
 			live, err := fetchOpenRouterQuota(ctx, acct, secretKey)
+			if err != nil {
+				q.Source = "local-tracked"
+				q.Error = err.Error()
+			} else {
+				q = live
+				q.AccountID = acct.ID
+				q.AccountName = acct.Backend + "/" + acct.Name
+				q.Backend = acct.Backend
+				q.Kind = acct.Kind
+				q.CheckedAt = time.Now()
+			}
+		} else {
+			q.Source = "local-tracked"
+		}
+	case "opencode-go":
+		if acct.Kind == config.KindAPIKey && secretKey != "" {
+			live, err := fetchOpenCodeGoQuota(ctx, acct, secretKey)
 			if err != nil {
 				q.Source = "local-tracked"
 				q.Error = err.Error()
