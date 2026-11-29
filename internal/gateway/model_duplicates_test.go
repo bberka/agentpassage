@@ -126,6 +126,20 @@ func TestOpenCodeDuplicateModelsDiscoveryAndListing(t *testing.T) {
 		t.Fatalf("direct Ollama model missing from /v1/models: %v", ids)
 	}
 
+	// A fresh load from disk, as after an apx restart, must still have the
+	// duplicate switched off. Memory and file must agree.
+	fromDisk, _, err := config.Load(dataDir)
+	if err != nil {
+		t.Fatalf("config.Load after refresh: %v", err)
+	}
+	if err := srv.ReloadConfig(fromDisk); err != nil {
+		t.Fatalf("ReloadConfig from disk: %v", err)
+	}
+	reloaded := srv.Config().FindAccount("opencode-main")
+	if reloaded == nil || slices.Contains(reloaded.Models, "ollama/dolphin-llama3:8b") {
+		t.Fatalf("duplicate came back on after reloading from disk: %+v", reloaded)
+	}
+
 	// Switched-off duplicates are refused, not rerouted to the direct account.
 	if _, err := srv.Router().Resolve("opencode/ollama/dolphin-llama3:8b"); err == nil {
 		t.Fatal("request to switched-off duplicate should fail")
