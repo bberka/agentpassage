@@ -550,6 +550,33 @@ func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 			t.Fatalf("expected no thought_level configOption for claude/haiku, got %+v", thought)
 		}
 
+		// The model list carries each model's own levels, whichever is selected.
+		meta := map[string]map[string]any{}
+		for _, raw := range newRes["models"].(map[string]any)["availableModels"].([]any) {
+			m := raw.(map[string]any)
+			meta[m["modelId"].(string)], _ = m["_meta"].(map[string]any)
+		}
+		if got := meta["claude/haiku"]; got["supportsReasoningEffort"] != false || got["reasoningEfforts"] != nil {
+			t.Fatalf("claude/haiku _meta = %+v, want supportsReasoningEffort false and no levels", got)
+		}
+		wantLevels := map[string][]string{"claude/opus": {"low", "medium", "high", "max"}, "claude/sonnet": {"low", "high"}}
+		wantCurrent := map[string]string{"claude/opus": "medium", "claude/sonnet": "high"}
+		for id, want := range wantLevels {
+			got := meta[id]
+			levels, _ := got["reasoningEfforts"].([]any)
+			var values []string
+			for _, raw := range levels {
+				level := raw.(map[string]any)
+				if level["label"] == "" || level["label"] == nil {
+					t.Fatalf("%s level %+v has no label", id, level)
+				}
+				values = append(values, level["value"].(string))
+			}
+			if got["supportsReasoningEffort"] != true || strings.Join(values, ",") != strings.Join(want, ",") || got["reasoningEffort"] != wantCurrent[id] {
+				t.Fatalf("%s _meta = %+v, want levels %v and current %q", id, got, want, wantCurrent[id])
+			}
+		}
+
 		// Switching to claude/opus adds thought_level with low,medium,high,max.
 		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"claude/opus"}}`, sid))
 		opusRes := readLine()["result"].(map[string]any)
