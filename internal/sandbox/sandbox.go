@@ -4,10 +4,12 @@ package sandbox
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -357,11 +359,84 @@ func RuntimePaths(command string) []string {
 		} else {
 			add(real)
 		}
+		for _, extra := range extraPaths(name, real) {
+			add(extra)
+		}
 		if interp := interpreter(real); interp != "" {
 			queue = append(queue, interp)
 		}
 	}
 	return out
+}
+
+// codexACPPackage is the npm package the codex-acp command runs from, and the
+// dependency packages it loads: among them @openai/codex, which holds the
+// codex binary it starts.
+var codexACPPackage = "@agentclientprotocol/codex-acp"
+
+// extraPaths returns the read paths an adapter needs that the launcher's own
+// path does not show. Codex ACP's launcher is a generated script under a Node
+// install's bin folder, so its package and the sibling packages it loads are
+// not on that path and the sandbox would hide them. The dependencies live in
+// the package's own node_modules, or next to it when a tool such as vite-plus
+// flattens them into the shared one.
+func extraPaths(name, real string) []string {
+	if filepath.Base(name) != "codex-acp" {
+		return nil
+	}
+	var pkg string
+	for dir := filepath.Dir(real); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		for _, layout := range []string{"lib/node_modules", "node_modules"} {
+			candidate := filepath.Join(dir, layout, codexACPPackage)
+			if st, err := os.Stat(filepath.Join(candidate, "package.json")); err == nil && !st.IsDir() {
+				pkg = candidate
+				break
+			}
+		}
+		if pkg != "" {
+			break
+		}
+	}
+	if pkg == "" {
+		return nil
+	}
+	out := []string{pkg}
+	deps, err := npmDependencies(filepath.Join(pkg, "package.json"))
+	if err != nil {
+		return out
+	}
+	for _, dep := range deps {
+		depPkg := filepath.Join(pkg, "node_modules", dep)
+		if _, err := os.Stat(filepath.Join(depPkg, "package.json")); err != nil {
+			depPkg = filepath.Join(pkg, "..", "..", dep) // the sibling node_modules
+		}
+		if _, err := os.Stat(filepath.Join(depPkg, "package.json")); err == nil {
+			out = append(out, depPkg)
+		}
+	}
+	return out
+}
+
+// npmDependencies reads the dependencies a package loads when it runs.
+// devDependencies are not read: the sandbox is for running, not building.
+func npmDependencies(pkgJSON string) ([]string, error) {
+	f, err := os.Open(pkgJSON)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.NewDecoder(f).Decode(&pkg); err != nil {
+		return nil, err
+	}
+	deps := make([]string, 0, len(pkg.Dependencies))
+	for name := range pkg.Dependencies {
+		deps = append(deps, name)
+	}
+	sort.Strings(deps)
+	return deps, nil
 }
 
 // npmPackageRoot returns the folder of the top-level npm package that file is

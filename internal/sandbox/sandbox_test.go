@@ -1,11 +1,13 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -184,6 +186,62 @@ func TestRuntimePathsFindsTheAdapterItsPackageAndInterpreter(t *testing.T) {
 	}
 	if got := RuntimePaths("no-such-agent"); len(got) != 0 {
 		t.Errorf("RuntimePaths for a missing command = %v", got)
+	}
+}
+
+// The Codex ACP adapter: its launcher is a generated script in a Node
+// install's bin folder, so the adapter's npm package shows only through the
+// codex-acp name, and its dependencies, the codex binary among them, are
+// sibling packages in node_modules. Without them codex-acp cannot load.
+func TestRuntimePathsFindsTheCodexAdapterAndItsSiblings(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	bin := filepath.Join(root, "bin")
+	pkg := filepath.Join(root, "lib", "node_modules", "@agentclientprotocol", "codex-acp")
+	codex := filepath.Join(pkg, "node_modules", "@openai", "codex")
+	sdk := filepath.Join(root, "lib", "node_modules", "@agentclientprotocol", "sdk") // flattened sibling
+	for _, d := range []string{bin, filepath.Join(pkg, "dist"), codex, sdk} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := filepath.Join(pkg, "dist", "index.js")
+	if err := os.WriteFile(entry, []byte("module body"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deps := map[string]any{"dependencies": map[string]string{
+		"@agentclientprotocol/sdk": "^2.9.1",
+		"@openai/codex":            "^0.172.0",
+		"zod":                      "^4.0.0",
+	}}
+	raw, err := json.Marshal(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codex, "package.json"), []byte(`{"name":"@openai/codex"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdk, "package.json"), []byte(`{"name":"@agentclientprotocol/sdk"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(entry, filepath.Join(bin, "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	got := RuntimePaths("codex-acp")
+	for _, want := range []string{pkg, codex, sdk} {
+		if !slices.Contains(got, want) {
+			t.Errorf("RuntimePaths is missing %s; got %v", want, got)
+		}
+	}
+	if got := RuntimePaths("other-agent"); slices.ContainsFunc(got, func(p string) bool { return strings.Contains(p, "codex-acp") }) {
+		t.Errorf("RuntimePaths for another command searched for the codex package: %v", got)
 	}
 }
 

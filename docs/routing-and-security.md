@@ -175,16 +175,16 @@ sandbox_read_folders = ["~/go"]      # optional: extra folders the agent may onl
 
 The sandbox limits files only. **The network is not restricted:** the agent still reaches the internet and services on `127.0.0.1`. Don't read it as full isolation.
 
-Not blocked: the network (including services on `localhost`), with `landlock` a connection to a socket file whose path the agent knows, and reading `/etc` and `/proc`.
+Not blocked: the network (including services on `localhost`) and reading `/etc` and `/proc`.
 
 **Your desktop session can stay reachable.** The X server and the session bus listen on sockets, and an agent that reaches the X server can read the screen and send keys and clicks to your other windows, terminals included. Whether it can depends on the mode and the kernel:
 
 | The agent reaches | `landlock` | `bwrap` |
 |---|---|---|
-| Socket files (`/tmp/.X11-unix/X0`, `/run/user/<uid>/bus`, the SSH agent) | yes, if it knows the path | no, the files are not there |
+| Socket files (`/tmp/.X11-unix/X0`, `/run/user/<uid>/bus`, the SSH agent) | no on kernels with Landlock version 9; yes on older ones, if the agent knows the path | no, the files are not there |
 | Abstract sockets (the X server's `@/tmp/.X11-unix/X0`, a session bus without a file) | yes before Linux 6.12, no from 6.12 | yes before Linux 6.12, no from 6.12 |
 
-So `bwrap` on Linux 6.12 or newer closes both, and `landlock` never closes the socket files. The X server still asks for its access cookie unless local users are allowed without one (`xhost` lists `SI:localuser:<you>` or `LOCAL:`), which many desktops set up. With `bwrap` the 6.12 protection also needs a `bwrap` that runs without setuid, which is how distributions ship it where user namespaces are open; a setuid `bwrap` runs without it.
+So `bwrap` on Linux 6.12 or newer closes both, and `landlock` closes the socket files too on kernels with Landlock version 9, which treats connecting to a unix socket by its path as file access the sandbox never grants. Sockets made inside the sandbox, such as a tool's own local server, still connect. The X server still asks for its access cookie unless local users are allowed without one (`xhost` lists `SI:localuser:<you>` or `LOCAL:`), which many desktops set up. With `bwrap` the 6.12 protection also needs a `bwrap` that runs without setuid, which is how distributions ship it where user namespaces are open; a setuid `bwrap` runs without it.
 
 Inside the sandbox the agent can:
 
@@ -216,10 +216,10 @@ Rules:
 
 Limits today:
 
-- Only Claude ACP accounts (`backend = "claude"`, kind `acp`) can be sandboxed. Any other account with `sandbox` set is refused with "sandbox not supported for this agent yet", and its usage check is skipped.
+- Only Claude and Codex ACP accounts (`backend = "claude"` or `"codex"`, kind `acp`) can be sandboxed. Any other account with `sandbox` set is refused with "sandbox not supported for this agent yet", and its usage check is skipped. For Codex the adapter's npm package (`@agentclientprotocol/codex-acp`) and the sibling packages it loads, `@openai/codex` with the codex binary among them, are found wherever the `codex-acp` command points, including a Node version manager's or a tool's own install tree.
 - A sandboxed account gets no shared skills and none of your own MCP servers, because both live in the home folder it is kept out of. MCP servers the host sends are still passed on; a local one starts inside the sandbox and fails if it needs files outside it.
 - Tools the agent runs (git, compilers, package managers) see the same limits. A tool that needs a folder under your home, such as `~/.gitconfig` or `~/go`, needs it in `sandbox_read_folders`.
 - A tool that needs a variable outside the list above does not get it; set it per account in `custom_env`.
-- With `landlock`, sockets in `/run/user` such as the SSH agent stay reachable if the agent knows their path. The agent no longer gets `SSH_AUTH_SOCK`, but the path is easy to guess.
+- With `landlock` on a kernel older than Landlock version 9, sockets in `/run/user` such as the SSH agent stay reachable if the agent knows their path. The agent no longer gets `SSH_AUTH_SOCK`, but the path is easy to guess.
 - Signing in from the Accounts screen runs the agent's login command outside the sandbox, with your full environment, for ACP and CLI accounts alike. A CLI account with `sandbox` set can sign in but is refused when used.
 - Not checked yet: a signed-in account running a real turn with tool use. Only starting the agent and opening a session were checked.

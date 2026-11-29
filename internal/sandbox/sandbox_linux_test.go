@@ -60,6 +60,12 @@ func maybeRunProbe() {
 			conn.Close()
 		}
 		fmt.Println("connect:", errnoName(err))
+	case "pathsock":
+		conn, err := net.Dial("unix", arg)
+		if err == nil {
+			conn.Close()
+		}
+		fmt.Println("connect:", errnoName(err))
 	case "ptrace":
 		pid, _ := strconv.Atoi(arg)
 		runtime.LockOSThread() // the tracer is a thread
@@ -166,6 +172,49 @@ func TestSandboxedProcessCannotReachAbstractSocketsOutside(t *testing.T) {
 			requireScopes(t, mode)
 			if got := runProbe(t, mode, "abstract", name); got != "connect: EPERM" {
 				t.Errorf("connecting to an abstract socket outside the sandbox: %q, want EPERM", got)
+			}
+		})
+	}
+}
+
+// A socket file the sandbox does not name: the X server and the session bus
+// listen on paths like /tmp/.X11-unix/X0 and /run/user/<uid>/bus that an
+// agent can guess. From Landlock ABI 9 connecting to such a socket by its
+// path counts as file access the sandbox never grants.
+func TestSandboxedProcessCannotConnectToPathSocketsOutside(t *testing.T) {
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "sock"))
+	if err != nil {
+		t.Skipf("cannot listen on a unix socket file here: %v", err)
+	}
+	defer ln.Close()
+	path := ln.Addr().String()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	if got := runProbe(t, "", "pathsock", path); got != "connect: OK" {
+		t.Skipf("the listener did not answer without a sandbox (%q), so this cannot show what the sandbox adds", got)
+	}
+	for _, mode := range []string{ModeLandlock, ModeBwrap} {
+		t.Run(mode, func(t *testing.T) {
+			if err := Available(mode); err != nil {
+				t.Skipf("%s cannot run here: %v", mode, err)
+			}
+			if mode == ModeLandlock {
+				if abi, err := landlockABI(); err != nil || abi < resolveUnixLandlockABI {
+					t.Skipf("this kernel's Landlock is version %d (err %v), socket paths need %d", abi, err, resolveUnixLandlockABI)
+				}
+			}
+			// Under bwrap the socket file does not exist inside; under
+			// landlock it does but the connection is refused. Either way the
+			// listener must not answer.
+			if got := runProbe(t, mode, "pathsock", path); got == "connect: OK" {
+				t.Errorf("connecting to a socket file outside the sandbox: %q, want a refusal", got)
 			}
 		})
 	}

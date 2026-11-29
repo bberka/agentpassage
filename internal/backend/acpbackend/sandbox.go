@@ -11,7 +11,7 @@ import (
 
 // sandboxAgents are the agents checked to start and open a session inside the
 // sandbox. Others need paths nobody has mapped yet.
-var sandboxAgents = map[string]bool{"claude": true}
+var sandboxAgents = map[string]bool{"claude": true, "codex": true}
 
 // sandboxKey changes when an account's sandbox settings do, so a running
 // process started under other rules is replaced instead of reused.
