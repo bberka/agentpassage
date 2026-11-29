@@ -117,3 +117,55 @@ The count is approximate:
 - **Secret storage:** API keys are stored in the OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows). If no keychain is available, `apx` falls back to `<data-dir>/secrets.json` with `0600` permissions and shows a warning banner in the TUI and `apx doctor`.
 - **No secrets in logs:** Known API keys, bearer tokens, and local keys are redacted before entering the in-memory log buffer or `logs/apx.log`.
 - **Clean deletion:** Removing an ACP account in the TUI asks for confirmation and permanently deletes its isolated `profiles/<backend>/<account>/` directory.
+
+## Agent sandbox (Linux, optional)
+
+An agent process runs as you and can read and write whatever you can. An account can limit that. It is off by default and set per account in `config.toml`:
+
+```toml
+[[accounts]]
+name = "work"
+backend = "claude"
+sandbox = "landlock"                 # or "bwrap"; leave out for no sandbox
+sandbox_folders = ["~/src/project"]  # folders sessions may work in
+sandbox_read_folders = ["~/go"]      # optional: extra folders the agent may only read
+```
+
+The sandbox limits files only. **The network is not restricted:** the agent still reaches the internet and services on `127.0.0.1`. Don't read it as full isolation.
+
+Not blocked: the network (including services on `localhost`), with `landlock` a connection to a socket file whose path the agent knows, and reading `/etc` and `/proc`.
+
+Inside the sandbox the agent can:
+
+- write its own profile folder and the folders in `sandbox_folders`;
+- read the system folders (`/usr`, `/etc`, `/opt` and the like), the program it runs from (for a Node adapter: the adapter's package and `node`, even when they are under your home folder) and the folders in `sandbox_read_folders`.
+
+It cannot read or write the rest of your home folder, including `~/.ssh` and other agents' sign-ins. In the apx folder it reaches only its own profile, `profiles/<backend>/<account>/`: not `config.toml`, `secrets.json` or another account's profile.
+
+The agent also starts with a short list of environment variables instead of yours: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `TZ`, `TMPDIR`, the proxy variables (`HTTPS_PROXY` and the like), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, what apx sets for the agent and the account's `custom_env`. `SSH_AUTH_SOCK`, the desktop session variables and tokens exported in your shell are dropped. It runs in a terminal session of its own, so it cannot type into the terminal apx runs in, and it is killed when apx stops.
+
+| | `landlock` | `bwrap` |
+|---|---|---|
+| Needs | Linux 6.2 or newer, nothing to install | the `bwrap` program (bubblewrap) and unprivileged user namespaces |
+| Other paths | still exist, access is denied | do not exist |
+| `/tmp` | not reachable; temporary files go to `tmp` in the profile | private and empty |
+| Other processes | cannot be signalled or traced (signals need Linux 6.12) | not visible |
+
+Rules:
+
+- If the sandbox can't be used (old kernel, `bwrap` missing, user namespaces restricted, macOS or Windows), apx refuses to start the agent and says why. It never starts it without the sandbox.
+- A session whose working folder is outside `sandbox_folders` is refused. One agent process serves every session of an account and its rules are fixed when it starts, so list each folder the account works in.
+- An unknown `sandbox` value stops `config.toml` from loading.
+- A folder in `sandbox_folders` or `sandbox_read_folders` is refused when it is your home folder or above it (`~`, `/home`, `/`), or when it holds or is inside the apx folder. Either would open what the sandbox protects.
+- Changing these settings replaces the account's running agent process on its next request.
+
+Limits today:
+
+- Only Claude ACP accounts (`backend = "claude"`, kind `acp`) can be sandboxed. Any other account with `sandbox` set is refused with "sandbox not supported for this agent yet", and its usage check is skipped.
+- A sandboxed account gets no shared skills and none of your own MCP servers, because both live in the home folder it is kept out of. MCP servers the host sends are still passed on; a local one starts inside the sandbox and fails if it needs files outside it.
+- Tools the agent runs (git, compilers, package managers) see the same limits. A tool that needs a folder under your home, such as `~/.gitconfig` or `~/go`, needs it in `sandbox_read_folders`.
+- A tool that needs a variable outside the list above does not get it; set it per account in `custom_env`.
+- With `landlock`, sockets in `/run/user` such as the SSH agent stay reachable if the agent knows their path. The agent no longer gets `SSH_AUTH_SOCK`, but the path is easy to guess.
+- With `landlock`, the agent can open other terminals you own under `/dev/pts` and write output to them. It cannot type into them.
+- Signing in from the Accounts screen runs the agent's login command outside the sandbox.
+- Not checked yet: a signed-in account running a real turn with tool use. Only starting the agent and opening a session were checked.

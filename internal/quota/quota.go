@@ -345,6 +345,13 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 		secretKey = f.getSecret(acct.ID)
 	}
 
+	if acct.Sandbox != "" && acct.Backend != "claude" && (acct.Kind == config.KindACP || acct.Kind == config.KindCLI) {
+		// The check would start the agent, and only Claude can be sandboxed.
+		q.Source = "local-tracked"
+		q.Error = "sandbox not supported for this agent yet"
+		return q
+	}
+
 	switch acct.Backend {
 	case "agy":
 		if acct.Kind == config.KindACP || acct.Kind == config.KindCLI {

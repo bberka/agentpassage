@@ -84,6 +84,9 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 
 // TestAccount verifies the CLI binary exists and fetches live models when supported (e.g. `agy models`, `opencode models`).
 func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([]string, error) {
+	if acct.Sandbox != "" {
+		return nil, backend.SandboxUnsupported(acct)
+	}
 	desc, ok := m.registry.GetCLI(acct.Backend)
 	if !ok {
 		return nil, fmt.Errorf("unknown CLI backend %q", acct.Backend)
@@ -184,6 +187,9 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
+	if acct.Sandbox != "" {
+		return backend.SandboxUnsupported(acct)
+	}
 	desc, ok := m.registry.GetCLI(acct.Backend)
 	if !ok {
 		return fmt.Errorf("unknown CLI backend %q", acct.Backend)
