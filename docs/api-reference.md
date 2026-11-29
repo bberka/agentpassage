@@ -40,6 +40,14 @@ ComfyUI has no OpenAI API of its own. With an add-on that serves `/v1/models` an
 apx accounts add -kind api_key -backend comfyui -name local
 ```
 
+Image models are not chat models. Every model of a ComfyUI account is one, and so are `dall-e-*`, `gpt-image-*` and `imagen-*` on any account. `GET /v1/models` lists them with `"model_type": "image"`, a field chat models don't have, so a client that builds a chat model list can leave them out. A chat request to one fails with `400` and a message that names `/v1/images/generations`. A routing rule's fallback models never switch a request between a chat model and an image model.
+
+### `generate_image` for agents
+
+`apx mcp` is an MCP server over stdio with one tool, `generate_image`. Its arguments are `prompt` and `model`, and optionally `size`, `negative_prompt`, `seed` and `n` (up to 10). It sends the same request as `/v1/images/generations`, saves each image as `image-<time>-<random>.png` in the `images` folder of the apx data directory, readable only by you, and returns the file paths. apx never deletes these files. The tool's description lists the image models.
+
+The server is in the shared MCP list as `apx` and is off. Turn it on with `apx tools on apx` or on the TUI Accounts screen (`s`); see [Choosing what is shared](acp-backends.md#choosing-what-is-shared). To use it from an agent that apx doesn't run, add the command `apx mcp` to that agent's MCP servers yourself.
+
 ### Tool calls
 
 `/v1/chat/completions` and `/v1/messages` pass tool definitions, tool choice, tool calls and tool results between the client and API-key or local accounts, converting between the two formats when needed. The client runs the tools. `/v1/responses` returns text only. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).

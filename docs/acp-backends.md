@@ -116,6 +116,8 @@ apx tools on browse
 apx tools off pr --skill
 ```
 
+apx's own server, `apx`, is always in the list and is off until you turn it on. It gives an agent the [`generate_image` tool](api-reference.md#generate_image-for-agents).
+
 apx stores names and a fingerprint of each server's command or address in `tools.json` in its data directory, never env values or headers. A change applies to new sessions. Accounts that use your own agent setup aren't affected. Project skills are always on, and agents that read `~/.agents/skills` themselves (see the table above) still see a skill you switched off.
 
 ## MCP servers

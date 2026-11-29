@@ -41,6 +41,10 @@
 - Give the `agy`, `grok`, `cursor` and `gemini` CLI backends the shared MCP servers without exposing them to API requests.
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
 
+## Image generation
+
+- Chat with an image model through a configured prompt-writer model (part 2 of #9).
+
 ## Tests
 
 - Fixtures for the fields T3 Code reads (see [t3-code-integration.md](t3-code-integration.md)).
