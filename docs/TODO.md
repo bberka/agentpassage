@@ -18,7 +18,6 @@
 - Add NVIDIA build.nvidia.com only when its limits are published. The page says free inference, with no limits.
 - Re-check OpenRouter's free daily cap and its default models. Its limits table and models page are rendered in the browser, so their values were not readable on 2026-11-29.
 - Check whether Groq and OpenRouter use free-tier prompts for training. The pages read did not say.
-- Price the Google preset's default models (`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). They have no entry in `internal/usage/pricing.go`, so their usage shows as unpriced.
 
 ## OpenCode Go
 
@@ -44,7 +43,6 @@
 - Agent sandbox: support more agents than Claude ACP (Codex needs its sibling npm package readable; agy, Grok and CLI accounts are unmapped).
 - Agent sandbox: with `landlock`, block connections to socket files outside the allowed folders (Landlock version 9, `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`). Today the X server and session bus sockets stay reachable in that mode.
 - Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
-- Agent sandbox: a toggle and folder list on the Accounts screen. Today it is `config.toml` only.
 - Agent sandbox: check a signed-in Claude account running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).
 
 ## Reliability
@@ -58,7 +56,6 @@
 ## Local servers
 
 - Stop a local server that apx started after it has been idle (`stop_command` and an idle time per account). Today apx only starts them.
-- Set an account's start command from the TUI's account menu. Today it is `apx accounts start-command` or `config.toml`; the account editor has no field for a list of arguments.
 - Share one start between apx processes. The service and each `apx acp` process run a start command on their own, so two of them can run it at the same moment.
 
 ## Agent profiles

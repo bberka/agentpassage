@@ -41,6 +41,43 @@ func TestEstimateCostUSD(t *testing.T) {
 	}
 }
 
+// The Google preset's defaults, at the paid-tier standard text rates on
+// ai.google.dev/gemini-api/docs/pricing (checked 2026-11-29). The two Flash
+// models double on 2027-01-01, so the switch is pinned too.
+func TestGooglePresetDefaultModelPrices(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	raised := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		model     string
+		at        time.Time
+		in, cache float64
+		out       float64
+	}{
+		{"gemini-3.8-flash", now, 0.75, 0.075, 3.75},
+		{"gemini-3.8-flash", raised, 1.50, 0.15, 7.50},
+		{"gemini-3.6-flash", now, 0.75, 0.075, 3.75},
+		{"gemini-3.6-flash", raised, 1.50, 0.15, 7.50},
+		{"gemini-3.5-flash-lite", now, 0.30, 0.03, 2.50},
+		{"gemini-3.1-flash-lite", now, 0.25, 0.025, 1.50},
+	} {
+		for _, part := range []struct {
+			name string
+			tok  Tokens
+			want float64
+		}{
+			{"input", Tokens{Prompt: 1_000_000}, c.in},
+			{"cache read", Tokens{Prompt: 1_000_000, CacheRead: 1_000_000}, c.cache},
+			{"output", Tokens{Completion: 1_000_000}, c.out},
+		} {
+			got, ok := EstimateCostUSD("google/"+c.model, part.tok, c.at)
+			if !ok || math.Abs(got-part.want) > 1e-9 {
+				t.Errorf("%s %s on %s: got %v (%v), want %v",
+					c.model, part.name, c.at.Format(time.DateOnly), got, ok, part.want)
+			}
+		}
+	}
+}
+
 func TestTrackerSeesOtherProcessesRecords(t *testing.T) {
 	dir := t.TempDir()
 	daemon, acp := New(dir), New(dir)

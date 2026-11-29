@@ -375,10 +375,36 @@ func (a AccountConfig) CheckStopCommand() error {
 	return nil
 }
 
+// LocalServer says whether this account points at a server on this machine
+// or network: the only kind that may have start or stop commands. Its base
+// URL has to name localhost or a loopback or private IP address, without a
+// DNS lookup.
+func (a AccountConfig) LocalServer() bool {
+	if a.Kind == KindACP || a.Kind == KindCLI {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(a.BaseURL))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return localHostname(u.Hostname())
+}
+
+// localHostname says whether a URL host name is one apx serves commands to
+// without a DNS lookup.
+func localHostname(host string) bool {
+	host = strings.ToLower(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	return false
+}
+
 // checkLocalCommand says why apx must not run one of an account's local
-// server commands. A command is only allowed for an HTTP account on this
-// machine or network: its base URL has to name localhost or a loopback or
-// private IP address. Other host names are refused without a DNS lookup.
+// server commands.
 func (a AccountConfig) checkLocalCommand(what string, command []string) error {
 	if len(command) == 0 {
 		return nil
@@ -396,14 +422,10 @@ func (a AccountConfig) checkLocalCommand(what string, command []string) error {
 	if err != nil || u.Hostname() == "" {
 		return refuse("the account has no base URL")
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return nil
+	if !localHostname(u.Hostname()) {
+		return refuse(u.Hostname() + " is not a local server")
 	}
-	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
-		return nil
-	}
-	return refuse(u.Hostname() + " is not a local server")
+	return nil
 }
 
 // EffectivePrefix returns the model prefix used when ExposeMode is "prefix" or "both".

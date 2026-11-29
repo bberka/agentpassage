@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -153,6 +154,19 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool { return account(a, acpAccount).PermissionMode == config.PermDeny }},
 	{name: "accounts/host profile", screen: "2", path: []string{"More…", "Host profile"}, key: "H",
 		ok: func(a *App) bool { return account(a, acpAccount).UseHostProfile }},
+	{name: "accounts/sandbox", screen: "2", path: []string{"More…", "Sandbox"}, key: "S",
+		ok: func(a *App) bool { return account(a, acpAccount).Sandbox == "landlock" }},
+	{name: "accounts/sandbox folders", screen: "2", path: []string{"More…", "Sandbox folders"},
+		opened: modalEditText, title: "Sandbox Folders"},
+	{name: "accounts/sandbox read folders", screen: "2", path: []string{"More…", "Sandbox read folders"},
+		opened: modalEditText, title: "Sandbox Read Folders"},
+	{name: "accounts/start command", screen: "2", down: 1, path: []string{"More…", "Start command"},
+		setup: func(a *App) {
+			cfg := a.srv.Config()
+			cfg.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
+			_ = a.srv.ReloadConfig(cfg)
+		},
+		opened: modalEditText, title: "Start Command"},
 	{name: "accounts/rename", screen: "2", path: []string{"More…", "Rename"}, key: "r",
 		opened: modalEditText, title: "Rename Account"},
 	// Accounts, whole screen
@@ -377,15 +391,28 @@ func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 		return false
 	}
 
-	// An API-key account has no login, permissions or host profile.
+	// An API-key account has no login, permissions, host profile or sandbox,
+	// and a remote one has no start command either.
 	app := newMenuApp(t, "2", 1)
 	app.Update(enterKey)
 	if labels := menuLabels(app); has(labels, "Sign in") || !has(labels, "Change API key") {
 		t.Errorf("API-key account menu: %v", labels)
 	}
 	pickMenuItem(t, app, "More…")
-	if labels := menuLabels(app); has(labels, "Permissions") || has(labels, "Host profile") || !has(labels, "Prefix") {
+	if labels := menuLabels(app); has(labels, "Permissions") || has(labels, "Host profile") ||
+		has(labels, "Sandbox") || has(labels, "Start command") || !has(labels, "Prefix") {
 		t.Errorf("API-key account More menu: %v", labels)
+	}
+
+	// A local server account may have a start command, but still no sandbox.
+	app = newMenuApp(t, "2", 1)
+	local := app.srv.Config()
+	local.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
+	_ = app.srv.ReloadConfig(local)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	if labels := menuLabels(app); !has(labels, "Start command") || has(labels, "Sandbox") {
+		t.Errorf("local server account More menu: %v", labels)
 	}
 
 	// With no accounts there is no row, so only the screen items are left.
@@ -409,9 +436,82 @@ func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 	}
 }
 
-// The service row offers what the service needs next, and uninstall only once
-// it is installed. Running the first item would call the real service manager,
-// so only its label is checked.
+// TestSandboxAndStartCommandEditorsSave checks that the editors write what
+// was typed into the config, splitting it into folders and arguments the way
+// config.toml stores them.
+func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
+	// clearEdit empties the edit box, which opens with the current value.
+	clearEdit := func(app *App) {
+		for range 40 {
+			app.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		}
+	}
+
+	// Sandbox folders keep quoted folders with spaces as one entry, and a
+	// blank box clears the list.
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	pickMenuItem(t, app, "Sandbox folders")
+	if app.modal != modalEditText || app.editTitle != "Sandbox Folders" {
+		t.Fatalf("Sandbox folders opened modal %v %q", app.modal, app.editTitle)
+	}
+	clearEdit(app)
+	app.Update(runes(`~/work 'My Docs'`))
+	app.Update(enterKey)
+	if got := account(app, acpAccount); len(got.SandboxFolders) != 2 || got.SandboxFolders[0] != "~/work" || got.SandboxFolders[1] != "My Docs" {
+		t.Errorf("sandbox folders saved: %q", got.SandboxFolders)
+	}
+
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	pickMenuItem(t, app, "Sandbox folders")
+	clearEdit(app)
+	app.Update(enterKey)
+	if got := account(app, acpAccount); len(got.SandboxFolders) != 0 {
+		t.Errorf("sandbox folders not cleared: %q", got.SandboxFolders)
+	}
+
+	// A start command is stored as argv, and an empty box clears it.
+	app = newMenuApp(t, "2", 1)
+	cfg := app.srv.Config()
+	cfg.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
+	_ = app.srv.ReloadConfig(cfg)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	pickMenuItem(t, app, "Start command")
+	if app.modal != modalEditText || app.editTitle != "Start Command" {
+		t.Fatalf("Start command opened modal %v %q", app.modal, app.editTitle)
+	}
+	app.Update(runes("llama-server --port 8080"))
+	app.Update(enterKey)
+	got := account(app, keyAccount)
+	if want := []string{"llama-server", "--port", "8080"}; !reflect.DeepEqual(got.StartCommand, want) {
+		t.Errorf("start command saved: %q", got.StartCommand)
+	}
+
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	pickMenuItem(t, app, "Start command")
+	clearEdit(app)
+	app.Update(enterKey)
+	if got := account(app, keyAccount); len(got.StartCommand) != 0 {
+		t.Errorf("start command not cleared: %q", got.StartCommand)
+	}
+
+	// A start command for a remote server is refused, and nothing is saved.
+	cfg = app.srv.Config()
+	cfg.Accounts[1].BaseURL = "https://api.deepseek.com/v1"
+	cfg.Accounts[1].StartCommand = []string{"llama-server"}
+	_ = app.srv.ReloadConfig(cfg)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	for _, l := range menuLabels(app) {
+		if l == "Start command" {
+			t.Fatalf("remote account lists Start command: %v", menuLabels(app))
+		}
+	}
+}
 func TestServiceMenuFollowsServiceState(t *testing.T) {
 	for _, tc := range []struct {
 		status service.StatusInfo

@@ -222,7 +222,7 @@ var screenKeys = map[Screen][]keyHelp{
 		{"a", "add"}, {"i", "install tools"}, {"f", "free sources"}, {"c", "host logins"}, {"C", "connect apps"},
 		{"T", "health check"}, {"M", "models"}, {"e", "edit"}, {"t", "test"}, {"l", "sign in"},
 		{"s", "tools"}, {"L", "limits"}, {"d", "on/off"}, {"m", "model names"}, {"P", "prefix"},
-		{"p", "permissions"}, {"H", "host profile"}, {"r", "rename"}, {"x", "delete"}, {"/", "filter"},
+		{"p", "permissions"}, {"H", "host profile"}, {"S", "sandbox"}, {"r", "rename"}, {"x", "delete"}, {"/", "filter"},
 	},
 	ScreenModels: {
 		{"space", "on/off"}, {"r", "rename"}, {"a", "alias"}, {"E", "enable all"},
