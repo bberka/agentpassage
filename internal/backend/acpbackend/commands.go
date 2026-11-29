@@ -26,7 +26,7 @@ func (m *Manager) Prepare(ctx context.Context, acct config.AccountConfig, req ba
 			return nil
 		}
 	}
-	w, sess, _, err := m.openSession(ctx, acct, req)
+	w, sess, _, err := m.openSession(ctx, acct, req, true)
 	if err != nil {
 		return err
 	}

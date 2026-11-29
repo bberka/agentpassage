@@ -39,10 +39,12 @@ type initializeResult struct {
 		Version string `json:"version"`
 	} `json:"agentInfo"`
 	AgentCapabilities struct {
+		LoadSession        bool                 `json:"loadSession"`
 		PromptCapabilities promptCapabilities   `json:"promptCapabilities"`
 		MCPCapabilities    hostmcp.Capabilities `json:"mcpCapabilities"`
 		Session            struct {
-			Close json.RawMessage `json:"close"`
+			Close  json.RawMessage `json:"close"`
+			Resume json.RawMessage `json:"resume"`
 		} `json:"sessionCapabilities"`
 	} `json:"agentCapabilities"`
 }
@@ -56,6 +58,13 @@ type promptCapabilities struct {
 }
 
 type sessionNewParams struct {
+	Cwd        string `json:"cwd"`
+	MCPServers []any  `json:"mcpServers"`
+}
+
+// sessionLoadParams is sent for both session/load and session/resume.
+type sessionLoadParams struct {
+	SessionID  string `json:"sessionId"`
 	Cwd        string `json:"cwd"`
 	MCPServers []any  `json:"mcpServers"`
 }

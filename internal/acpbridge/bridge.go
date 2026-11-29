@@ -40,19 +40,21 @@ type rpcErr struct {
 }
 
 type bridgeSession struct {
-	id         string
-	cwd        string
-	model      string
-	effort     string
-	mode       string
-	hostMode   bool // mode was set by the host (set_mode / set_config_option)
-	title      string
-	updatedAt  time.Time
-	mcpServers []any
-	history    []backend.Message
+	id           string
+	cwd          string
+	model        string
+	effort       string
+	mode         string
+	hostMode     bool // mode was set by the host (set_mode / set_config_option)
+	title        string
+	updatedAt    time.Time
+	mcpServers   []any
+	history      []backend.Message
+	agentSession *backend.AgentSession // the agent's own session; replaced, never changed in place
 
 	promptMu sync.Mutex
 	cancel   context.CancelFunc
+	turnDone chan struct{} // closed when the newest turn has ended
 
 	cmdMu    sync.Mutex
 	commands []map[string]any // the agent's own slash commands
@@ -70,6 +72,9 @@ type persistedSession struct {
 	Title     string            `json:"title,omitempty"`
 	UpdatedAt time.Time         `json:"updated_at"`
 	History   []backend.Message `json:"history,omitempty"`
+	// AgentSession is dropped when the conversation's file is, and ignored
+	// once older than backend.MaxAgentSessionAge.
+	AgentSession *backend.AgentSession `json:"agent_session,omitempty"`
 }
 
 // Server exposes apx itself as an ACP JSON-RPC 2.0 stdio server (`apx acp`).
@@ -551,6 +556,9 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			if bs.cancel != nil {
 				bs.cancel()
 			}
+			previousTurn := bs.turnDone
+			turnDone := make(chan struct{})
+			bs.turnDone = turnDone
 			bs.cancel = promptCancel
 			bs.promptMu.Unlock()
 
@@ -633,16 +641,26 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				defer func() {
 					promptCancel()
 					bs.promptMu.Lock()
-					bs.cancel = nil
+					if bs.turnDone == turnDone {
+						bs.cancel = nil // a newer turn's cancel stays
+					}
 					bs.promptMu.Unlock()
+					close(turnDone)
 				}()
 
-				if prepared != nil {
-					select {
-					case <-prepared:
-					case <-promptCtx.Done():
+				// The turn this one interrupted keeps its agent session only once
+				// the agent has ended it, so wait for that before asking for it.
+				for _, ready := range []chan struct{}{previousTurn, prepared} {
+					if ready != nil {
+						select {
+						case <-ready:
+						case <-promptCtx.Done():
+						}
 					}
 				}
+				s.sessMu.Lock()
+				resume := bs.agentSession
+				s.sessMu.Unlock()
 
 				var replySB strings.Builder
 				gate := newMarkupGate(s.apiKeyOnly(reqModel))
@@ -662,6 +680,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						},
 					})
 				}
+				var kept *backend.AgentSession // the agent session this turn left usable
 				_, err := s.gw.StreamDirect(promptCtx, backend.ChatRequest{
 					Model:             reqModel,
 					ReasoningEffort:   reqEffort,
@@ -671,10 +690,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					MCPServers:        reqMCP,
 					HostTools:         s.hostTools(),
 					OnCommands:        onCommands,
-					Messages:          histSnap,
-					Stream:            true,
-					SessionKey:        bs.id,
-					Cwd:               reqCwd,
+					ResumeSession:     resume,
+					OnSession: func(as backend.AgentSession) {
+						s.sessMu.Lock()
+						kept = &as
+						s.sessMu.Unlock()
+					},
+					Messages:   histSnap,
+					Stream:     true,
+					SessionKey: bs.id,
+					Cwd:        reqCwd,
 				}, func(ch backend.StreamChunk) error {
 					if len(ch.RawACPUpdate) > 0 {
 						notify("session/update", map[string]any{
@@ -704,7 +729,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					}
 					return nil
 				})
+				// A turn that left no usable agent session ends the stored one too:
+				// it failed, another kind of account answered, or the agent did
+				// not confirm a cancel.
+				s.sessMu.Lock()
+				bs.agentSession = kept
+				s.sessMu.Unlock()
 				if err != nil {
+					// Saved now, so a restart does not resume a session that is
+					// missing this turn or holds half of it.
+					s.saveSession(bs)
 					if errors.Is(err, context.Canceled) || errors.Is(promptCtx.Err(), context.Canceled) {
 						replyOK(msgID, map[string]any{"stopReason": "cancelled"})
 						return
@@ -717,6 +751,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					return
 				}
 				if tail, bad := gate.finish(); bad {
+					s.saveSession(bs)
 					replyErr(msgID, -32000, toolMarkupMessage)
 					return
 				} else {
@@ -1103,16 +1138,21 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	}
 	_ = os.MkdirAll(dir, 0o700)
 	s.sessMu.Lock()
+	agentSession := bs.agentSession
+	if agentSession != nil && agentSession.Expired(time.Now()) {
+		agentSession = nil
+	}
 	ps := persistedSession{
-		ID:        bs.id,
-		Cwd:       bs.cwd,
-		Model:     bs.model,
-		Effort:    bs.effort,
-		Mode:      bs.mode,
-		HostMode:  bs.hostMode,
-		Title:     bs.title,
-		UpdatedAt: bs.updatedAt,
-		History:   append([]backend.Message(nil), bs.history...),
+		ID:           bs.id,
+		Cwd:          bs.cwd,
+		Model:        bs.model,
+		Effort:       bs.effort,
+		Mode:         bs.mode,
+		HostMode:     bs.hostMode,
+		Title:        bs.title,
+		UpdatedAt:    bs.updatedAt,
+		History:      append([]backend.Message(nil), bs.history...),
+		AgentSession: agentSession,
 	}
 	s.sessMu.Unlock()
 	if ps.UpdatedAt.IsZero() {
@@ -1122,11 +1162,22 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	if err != nil {
 		return
 	}
+	// Written aside under its own name and renamed, so a reader or a second
+	// `apx acp` process saving the same conversation never sees half a file.
 	safe := filepath.Base(bs.id)
-	target := filepath.Join(dir, safe+".json")
-	tmp := target + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, target)
+	tmp, err := os.CreateTemp(dir, safe+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, err = tmp.Write(raw)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filepath.Join(dir, safe+".json"))
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
 	}
 }
 
@@ -1153,16 +1204,20 @@ func (s *Server) loadOrGetSession(sid string) (*bridgeSession, bool) {
 	if json.Unmarshal(raw, &ps) != nil || ps.ID == "" {
 		return nil, false
 	}
+	if ps.AgentSession != nil && ps.AgentSession.Expired(time.Now()) {
+		ps.AgentSession = nil
+	}
 	bs := &bridgeSession{
-		id:        ps.ID,
-		cwd:       ps.Cwd,
-		model:     ps.Model,
-		effort:    ps.Effort,
-		mode:      ps.Mode,
-		hostMode:  ps.HostMode,
-		title:     ps.Title,
-		updatedAt: ps.UpdatedAt,
-		history:   ps.History,
+		id:           ps.ID,
+		cwd:          ps.Cwd,
+		model:        ps.Model,
+		effort:       ps.Effort,
+		mode:         ps.Mode,
+		hostMode:     ps.HostMode,
+		title:        ps.Title,
+		updatedAt:    ps.UpdatedAt,
+		history:      ps.History,
+		agentSession: ps.AgentSession,
 	}
 	s.sessMu.Lock()
 	s.sess[bs.id] = bs

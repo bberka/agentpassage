@@ -8,7 +8,34 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// MaxAgentSessionAge is how long a stored agent session stays usable. Agents
+// prune their own transcripts (Claude Code after 30 days by default), so an
+// older ID is unlikely to load.
+const MaxAgentSessionAge = 30 * 24 * time.Hour
+
+// AgentSession names an ACP agent's own session for a conversation, so a later
+// process can resume it. It holds IDs and a hash of the user turns, no prompts.
+type AgentSession struct {
+	AccountID string `json:"account_id"`
+	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd"`
+	// History sums the user turns the session has seen, see ContinueSession.
+	History string `json:"history"`
+	// Launch identifies the command and environment of the agent process.
+	Launch string `json:"launch,omitempty"`
+	// Model and Effort are what the session was last asked to use.
+	Model     string    `json:"model,omitempty"`
+	Effort    string    `json:"effort,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Expired reports whether the session is older than MaxAgentSessionAge.
+func (s AgentSession) Expired(now time.Time) bool {
+	return now.Sub(s.UpdatedAt) > MaxAgentSessionAge
+}
 
 // DiscoveryResult holds metadata returned by probing an upstream account.
 // EffortsComplete is true only when every model was probed without error or timeout.
@@ -40,7 +67,14 @@ type ChatRequest struct {
 	HostTools bool
 	// OnCommands receives the slash commands an agent offers in this
 	// conversation's session, as the JSON list it sent. Only local ACP hosts set it.
-	OnCommands  func(commands json.RawMessage)
+	OnCommands func(commands json.RawMessage)
+	// ResumeSession is the agent session stored for this conversation. An ACP
+	// account resumes it when it has no live session and the account, folder
+	// and history still match. Only local ACP hosts set it.
+	ResumeSession *AgentSession
+	// OnSession receives the agent session a turn left usable for the next
+	// one. A turn that leaves none does not call it.
+	OnSession   func(AgentSession)
 	Messages    []Message
 	Stream      bool
 	Temperature *float64
