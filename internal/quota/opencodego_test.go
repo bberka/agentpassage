@@ -53,6 +53,15 @@ func TestOpenCodeGoMetersAreShownButDoNotBlockRouting(t *testing.T) {
 	if u.Exhausted || u.HasData {
 		t.Errorf("routing sees %+v, want nothing: a used-up meter must not block free models", u)
 	}
+
+	// A weekly limit the user set still blocks once the meters are live.
+	acct.WeeklyLimit = 5
+	for _, aq := range f.Report().Accounts {
+		aq.Local7d = 5
+		if u := aq.UsageForModel("kimi-k3", time.Now()); !u.Exhausted {
+			t.Errorf("a used-up weekly limit does not block: %+v", u)
+		}
+	}
 }
 
 func TestOpenCodeGoUsageWithoutMetersIsAnError(t *testing.T) {

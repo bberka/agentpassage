@@ -120,7 +120,12 @@ func (q AccountQuota) UsageForModel(upstreamModel string, now time.Time) ModelUs
 func (q AccountQuota) windowsForModel(upstreamModel string) (rank, all []*Window) {
 	if q.Source == openCodeGoSource {
 		// Go's meters don't cover its free models, which apx can't tell apart,
-		// and a plan with extra usage keeps serving past them.
+		// and a plan with extra usage keeps serving past them. A weekly limit
+		// the user set on the account still applies.
+		if q.WeeklyLimit > 0 {
+			w := makeLocalWindow("Weekly", q.Local7d, q.WeeklyLimit, 10080)
+			return []*Window{w}, []*Window{w}
+		}
 		return nil, nil
 	}
 	if q.Backend == "agy" && len(q.Groups) > 0 {

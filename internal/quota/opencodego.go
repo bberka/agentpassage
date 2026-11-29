@@ -67,10 +67,10 @@ func ParseOpenCodeGoUsage(raw []byte) (AccountQuota, error) {
 		return AccountQuota{}, fmt.Errorf("no usage meters in the reply")
 	}
 	if monthly != nil {
-		q.Groups = []QuotaGroup{
-			{Primary: q.Primary, Secondary: q.Secondary},
-			{ID: "monthly", Name: "Monthly", Primary: monthly},
+		if q.Primary != nil || q.Secondary != nil {
+			q.Groups = []QuotaGroup{{Primary: q.Primary, Secondary: q.Secondary}}
 		}
+		q.Groups = append(q.Groups, QuotaGroup{ID: "monthly", Name: "Monthly", Primary: monthly})
 	}
 	return q, nil
 }
