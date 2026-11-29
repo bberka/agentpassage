@@ -591,3 +591,41 @@ func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 		_ = readLine() // reply for id=5
 	})
 }
+
+func TestACPBridgeListsSelfPrefixedModelShortID(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID: "opencode-main", Name: "main", Kind: config.KindAPIKey, Backend: "opencode", Enabled: true,
+			BaseURL: "http://127.0.0.1:1/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposePool,
+			Models: []string{"opencode/beam-free", "ollama/dolphin-llama3:8b"},
+		},
+	}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+
+	var avail []any
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+		send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}`)
+		res := readLine()
+		avail = res["result"].(map[string]any)["models"].(map[string]any)["availableModels"].([]any)
+	})
+
+	byID := make(map[string]bool)
+	for _, raw := range avail {
+		byID[raw.(map[string]any)["modelId"].(string)] = true
+	}
+	if !byID["opencode/beam-free"] {
+		t.Fatalf("expected short ID opencode/beam-free in apx acp model list, got %v", byID)
+	}
+	if byID["opencode/opencode/beam-free"] {
+		t.Fatalf("doubled ID must not be listed by apx acp")
+	}
+	if !byID["opencode/ollama/dolphin-llama3:8b"] {
+		t.Fatalf("expected non-matching prefix untouched, got %v", byID)
+	}
+}

@@ -3,6 +3,7 @@ package router
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,12 @@ type ModelEntry struct {
 	Prefixed    bool     `json:"prefixed,omitempty"`
 	AccountIDs  []string `json:"account_ids,omitempty"`
 	Efforts     []string `json:"efforts,omitempty"` // supported thinking/effort levels (e.g. low, medium, high, xhigh)
+
+	// legacyID is the provider-prefixed form of a pooled ID that was shortened
+	// because the agent's own model ID already starts with the provider
+	// (OpenCode's "opencode/beam-free" was listed as "opencode/opencode/beam-free").
+	// Settings saved under it still apply, and it still routes.
+	legacyID string
 }
 
 type Plan struct {
@@ -118,7 +125,7 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 
 			if mode == config.ExposePool || mode == config.ExposeBoth {
 				if emitProvider {
-					poolID := acct.Backend + "/" + m
+					poolID, legacy := providerModelID(acct.Backend, m)
 					if entry, ok := pooled[poolID]; ok {
 						entry.AccountIDs = append(entry.AccountIDs, acct.ID)
 						entry.Efforts = mergeEfforts(entry.Efforts, efforts)
@@ -136,6 +143,7 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 							AccountIDs:  []string{acct.ID},
 							Efforts:     append([]string(nil), efforts...),
 							Hidden:      hideAlias,
+							legacyID:    legacy,
 						}
 					}
 				}
@@ -228,7 +236,11 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 
 	out := make([]ModelEntry, 0, len(all))
 	for _, e := range all {
-		if ov, ok := overrides[e.ID]; ok {
+		ov, ok := overrides[e.ID]
+		if !ok && e.legacyID != "" {
+			ov, ok = overrides[e.legacyID]
+		}
+		if ok {
 			if ov.DisplayName != "" {
 				e.DisplayName = ov.DisplayName
 				e.CustomName = true
@@ -254,6 +266,17 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// providerModelID returns the listed ID for an agent model and the provider-prefixed
+// ID it had before. The provider segment is not repeated when the agent's model ID
+// already starts with it: "opencode" + "opencode/beam-free" lists as "opencode/beam-free".
+func providerModelID(backend, model string) (id, legacy string) {
+	legacy = backend + "/" + model
+	if strings.HasPrefix(model, backend+"/") {
+		return model, legacy
+	}
+	return legacy, ""
 }
 
 func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collapsedEfforts bool) string {
@@ -374,14 +397,19 @@ func (r *Router) ResolveForProject(requested, project string) (*Plan, error) {
 	if len(parts) >= 2 {
 		backendID := parts[0]
 		upstream := strings.Join(parts[1:], "/")
-		matchedAccounts := r.accountsForBackendLocked(backendID, upstream)
+		matchedAccounts, upstreamModel, exact := r.accountsForBackendLocked(backendID, upstream)
+		if !exact {
+			if acct := r.switchedOffLocked(backendID, upstream); acct != nil {
+				return nil, fmt.Errorf("model %q is switched off on account %q (turn it on in the Models screen)", requested, acct.Name)
+			}
+		}
 		if len(matchedAccounts) > 0 {
 			rule := r.matchRuleLocked(canonical, backendID, project, matchedAccounts)
 			candidates := r.orderCandidatesLocked(rule, matchedAccounts)
 			return &Plan{
 				RequestedModel: requested,
 				CanonicalModel: canonical,
-				UpstreamModel:  upstream,
+				UpstreamModel:  upstreamModel,
 				Backend:        backendID,
 				Project:        project,
 				Rule:           rule,
@@ -430,26 +458,47 @@ func (r *Router) ResolveForProject(requested, project string) (*Plan, error) {
 	return nil, fmt.Errorf("unknown model %q (check /v1/models or add an account)", requested)
 }
 
-func (r *Router) accountsForBackendLocked(backendID, upstream string) []*config.AccountConfig {
-	var exact []*config.AccountConfig
+// accountsForBackendLocked returns the enabled accounts that serve a
+// <backend>/<upstream> request, the upstream model ID they expect, and whether
+// an account lists that model. The request may also name a listed short ID, so
+// "<backend>/<upstream>" is tried after "<upstream>". Without an exact match it
+// falls back to every account of the backend and passes the upstream through.
+func (r *Router) accountsForBackendLocked(backendID, upstream string) ([]*config.AccountConfig, string, bool) {
+	for _, id := range []string{upstream, backendID + "/" + upstream} {
+		var exact []*config.AccountConfig
+		for i := range r.cfg.Accounts {
+			a := &r.cfg.Accounts[i]
+			if a.Enabled && a.Backend == backendID && slices.Contains(a.Models, id) {
+				exact = append(exact, a)
+			}
+		}
+		if len(exact) > 0 {
+			return exact, id, true
+		}
+	}
 	var anyInBackend []*config.AccountConfig
+	for i := range r.cfg.Accounts {
+		a := &r.cfg.Accounts[i]
+		if a.Enabled && a.Backend == backendID {
+			anyInBackend = append(anyInBackend, a)
+		}
+	}
+	return anyInBackend, upstream, false
+}
+
+// switchedOffLocked returns an enabled account of backendID that has the
+// requested model switched off, so the request fails instead of routing elsewhere.
+func (r *Router) switchedOffLocked(backendID, upstream string) *config.AccountConfig {
 	for i := range r.cfg.Accounts {
 		a := &r.cfg.Accounts[i]
 		if !a.Enabled || a.Backend != backendID {
 			continue
 		}
-		anyInBackend = append(anyInBackend, a)
-		for _, m := range a.Models {
-			if m == upstream {
-				exact = append(exact, a)
-				break
-			}
+		if slices.Contains(a.DisabledModels, upstream) || slices.Contains(a.DisabledModels, backendID+"/"+upstream) {
+			return a
 		}
 	}
-	if len(exact) > 0 {
-		return exact
-	}
-	return anyInBackend
+	return nil
 }
 
 func matchProjectPattern(ruleProj, reqProj string) (matched bool, exact bool) {
@@ -481,6 +530,14 @@ func (r *Router) matchRuleLocked(model, backendID, project string, accounts []*c
 	targets := []string{model}
 	if backendID != "" && !strings.HasPrefix(model, backendID+"/") {
 		targets = append(targets, backendID+"/"+model)
+	}
+	// Routing rules saved under the old doubled ID and under the listed short ID both apply.
+	if backendID != "" {
+		if rest, ok := strings.CutPrefix(model, backendID+"/"+backendID+"/"); ok {
+			targets = append(targets, backendID+"/"+rest)
+		} else if strings.HasPrefix(model, backendID+"/") {
+			targets = append(targets, backendID+"/"+model)
+		}
 	}
 
 	var best *config.RoutingRule
