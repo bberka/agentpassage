@@ -74,8 +74,10 @@ type Server struct {
 	// balanceAlerts tracks which accounts have an open low-balance alert.
 	balanceAlerts balanceAlertState
 	cache         *cache.Store
-	// now is the clock for client key spend caps; tests replace it.
+	// now is the clock for client key spend caps and periodic probes; tests replace it.
 	now func() time.Time
+	// lastEffortProbe tracks when each ACP account last completed an effort probe (guarded by s.mu).
+	lastEffortProbe map[string]time.Time
 
 	srv          *http.Server
 	listener     net.Listener
@@ -97,21 +99,22 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
-		dataDir:  dataDir,
-		cfg:      cfg,
-		secrets:  sec,
-		registry: reg,
-		router:   rtr,
-		pool:     pm,
-		httpBE:   httpbackend.New(),
-		acpBE:    acpMgr,
-		cliBE:    cliMgr,
-		logs:     logs,
-		usage:    usageTrk,
-		now:      time.Now,
-		privacy:  privacy.NewFilter(cfg.Privacy),
-		alerts:   alerts.New(cfg.Alerts),
-		cache:    cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
+		dataDir:         dataDir,
+		cfg:             cfg,
+		secrets:         sec,
+		registry:        reg,
+		router:          rtr,
+		pool:            pm,
+		httpBE:          httpbackend.New(),
+		acpBE:           acpMgr,
+		cliBE:           cliMgr,
+		logs:            logs,
+		usage:           usageTrk,
+		now:             time.Now,
+		lastEffortProbe: make(map[string]time.Time),
+		privacy:         privacy.NewFilter(cfg.Privacy),
+		alerts:          alerts.New(cfg.Alerts),
+		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
 	}
 	// Records the tools an existing setup already shares, once.
 	if home, err := os.UserHomeDir(); err == nil {
@@ -126,11 +129,21 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			return append([]config.AccountConfig(nil), s.cfg.Accounts...)
 		},
 		func(ctx context.Context, acct config.AccountConfig) ([]string, error) {
-			models, labels, efforts, err := s.TestAccountDiscovery(ctx, acct)
-			if err == nil && (len(models) > 0 || len(labels) > 0 || len(efforts) > 0) {
-				s.persistAccountMetadata(acct.ID, models, labels, efforts)
+			var probed bool
+			res, err := s.DiscoverAccount(ctx, acct, func(models []string) bool {
+				probed = s.shouldProbeACPEfforts(acct, models)
+				return probed
+			})
+			if err == nil {
+				if probed && res.EffortsComplete {
+					s.recordEffortProbe(acct.ID)
+				}
+				replaceEfforts := acct.Kind == config.KindACP && res.EffortsComplete
+				if len(res.Models) > 0 || len(res.Labels) > 0 || len(res.Efforts) > 0 || replaceEfforts {
+					s.persistAccountMetadata(acct.ID, res.Models, res.Labels, res.Efforts, replaceEfforts)
+				}
 			}
-			return models, err
+			return res.Models, err
 		},
 		func(acct config.AccountConfig, _ []string, err error) {
 			if err == nil {
@@ -234,6 +247,11 @@ func (s *Server) ReloadConfig(cfg *config.Config) error {
 	s.mu.Lock()
 	prevKey := s.cfg.Server.LocalKey
 	s.cfg = cfg
+	for _, a := range cfg.Accounts {
+		if len(a.ModelEfforts) == 0 {
+			delete(s.lastEffortProbe, a.ID)
+		}
+	}
 	s.privacy = privacy.NewFilter(cfg.Privacy)
 	attached := s.attached
 	addr := s.listenOn
@@ -765,54 +783,161 @@ func (s *Server) TestAccountWithLabels(ctx context.Context, acct config.AccountC
 	return models, labels, err
 }
 
+const effortProbeInterval = 24 * time.Hour
+
 // TestAccountDiscovery runs a live connectivity test and returns discovered model IDs,
 // upstream display names, and ACP-discovered thought_level/effort options.
 func (s *Server) TestAccountDiscovery(ctx context.Context, acct config.AccountConfig) ([]string, map[string]string, map[string][]string, error) {
+	res, err := s.DiscoverAccount(ctx, acct, nil)
+	return res.Models, res.Labels, res.Efforts, err
+}
+
+// DiscoverAccount runs a live connectivity test and returns discovered model IDs,
+// upstream display names, and ACP-discovered thought_level/effort options.
+// When shouldProbe is nil, ACP accounts always probe all models; otherwise
+// shouldProbe decides whether to run per-model effort switches.
+func (s *Server) DiscoverAccount(ctx context.Context, acct config.AccountConfig, shouldProbe func(models []string) bool) (backend.DiscoveryResult, error) {
 	switch acct.Kind {
 	case config.KindACP:
-		return s.acpBE.TestAccountDiscovery(ctx, acct)
+		res, err := s.acpBE.DiscoverAccount(ctx, acct, shouldProbe)
+		if err == nil && shouldProbe == nil && res.EffortsComplete {
+			s.recordEffortProbe(acct.ID)
+		}
+		return res, err
 	case config.KindCLI:
 		models, err := s.cliBE.TestAccount(ctx, acct)
-		return models, nil, nil, err
+		return backend.DiscoveryResult{Models: models}, err
 	default:
 		key, _ := s.secrets.Get(acct.ID)
 		models, err := s.httpBE.TestAccount(ctx, acct, key)
-		return models, nil, nil, err
+		return backend.DiscoveryResult{Models: models}, err
 	}
 }
 
-func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string) {
-	if len(models) == 0 && len(labels) == 0 && len(efforts) == 0 {
-		return
+func (s *Server) shouldProbeACPEfforts(acct config.AccountConfig, discoveredModels []string) bool {
+	s.mu.RLock()
+	cur := acct
+	if found := s.cfg.FindAccount(acct.ID); found != nil {
+		cur = *found
 	}
+	last := s.lastEffortProbe[acct.ID]
+	now := s.now()
+	s.mu.RUnlock()
+
+	stored := cur.AvailableModels
+	if len(stored) == 0 {
+		stored = cur.Models
+	}
+	if !sameModelSet(stored, discoveredModels) {
+		return true
+	}
+	if len(cur.ModelEfforts) == 0 && last.IsZero() {
+		return true
+	}
+	if last.IsZero() || now.Sub(last) >= effortProbeInterval {
+		return true
+	}
+	return false
+}
+
+func (s *Server) recordEffortProbe(accountID string) {
 	s.mu.Lock()
-	changed := false
+	s.lastEffortProbe[accountID] = s.now()
+	s.mu.Unlock()
+}
+
+func sameModelSet(a, b []string) bool {
+	setA := make(map[string]struct{}, len(a))
+	for _, m := range a {
+		if m = strings.TrimSpace(m); m != "" {
+			setA[m] = struct{}{}
+		}
+	}
+	setB := make(map[string]struct{}, len(b))
+	for _, m := range b {
+		if m = strings.TrimSpace(m); m != "" {
+			setB[m] = struct{}{}
+		}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for m := range setA {
+		if _, ok := setB[m]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) persistAccountMetadata(accountID string, models []string, labels map[string]string, efforts map[string][]string, replaceEfforts bool) {
+	s.mu.Lock()
+	idx := -1
 	for i := range s.cfg.Accounts {
 		if s.cfg.Accounts[i].ID == accountID {
-			if len(models) > 0 {
-				prevAvail := strings.Join(s.cfg.Accounts[i].AvailableModels, "\x00")
-				prevModels := strings.Join(s.cfg.Accounts[i].Models, "\x00")
-				s.cfg.Accounts[i].MergeDiscoveredModels(models)
-				if strings.Join(s.cfg.Accounts[i].AvailableModels, "\x00") != prevAvail ||
-					strings.Join(s.cfg.Accounts[i].Models, "\x00") != prevModels {
-					changed = true
-				}
-			}
-			if s.cfg.Accounts[i].MergeModelLabels(labels) {
-				changed = true
-			}
-			if s.cfg.Accounts[i].MergeModelEfforts(efforts) {
-				changed = true
-			}
+			idx = i
 			break
 		}
 	}
-	cfg := s.cfg
-	s.mu.Unlock()
-	if changed {
-		s.router.UpdateConfig(cfg)
-		_ = config.Save(s.dataDir, cfg)
+	if idx < 0 {
+		s.mu.Unlock()
+		return
 	}
+
+	acct := s.cfg.Accounts[idx]
+	acct.Models = append([]string(nil), acct.Models...)
+	acct.AvailableModels = append([]string(nil), acct.AvailableModels...)
+	acct.DisabledModels = append([]string(nil), acct.DisabledModels...)
+	if acct.ModelLabels != nil {
+		cp := make(map[string]string, len(acct.ModelLabels))
+		for k, v := range acct.ModelLabels {
+			cp[k] = v
+		}
+		acct.ModelLabels = cp
+	}
+	if acct.ModelEfforts != nil {
+		cp := make(map[string][]string, len(acct.ModelEfforts))
+		for k, v := range acct.ModelEfforts {
+			cp[k] = append([]string(nil), v...)
+		}
+		acct.ModelEfforts = cp
+	}
+
+	changed := false
+	if len(models) > 0 {
+		prevAvail := strings.Join(acct.AvailableModels, "\x00")
+		prevModels := strings.Join(acct.Models, "\x00")
+		acct.MergeDiscoveredModels(models)
+		if strings.Join(acct.AvailableModels, "\x00") != prevAvail ||
+			strings.Join(acct.Models, "\x00") != prevModels {
+			changed = true
+		}
+	}
+	if acct.MergeModelLabels(labels) {
+		changed = true
+	}
+	if replaceEfforts {
+		if acct.ReplaceModelEfforts(efforts) {
+			changed = true
+		}
+	} else if acct.MergeModelEfforts(efforts) {
+		changed = true
+	}
+	if !changed {
+		s.mu.Unlock()
+		return
+	}
+
+	nextAccounts := append([]config.AccountConfig(nil), s.cfg.Accounts...)
+	nextAccounts[idx] = acct
+	s.cfg.Accounts = nextAccounts
+	cfg := s.cfg
+	snap := *s.cfg
+	snap.Accounts = append([]config.AccountConfig(nil), nextAccounts...)
+	s.mu.Unlock()
+
+	s.router.UpdateConfig(cfg)
+	_ = config.Save(s.dataDir, &snap)
 }
 
 // FetchModelsWithKey fetches all available models from an API-key, ACP, or direct CLI backend.
@@ -988,6 +1113,11 @@ func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 		prevAccounts[a.ID] = a
 	}
 	s.cfg = cfg
+	for _, a := range cfg.Accounts {
+		if len(a.ModelEfforts) == 0 {
+			delete(s.lastEffortProbe, a.ID)
+		}
+	}
 	s.privacy = privacy.NewFilter(cfg.Privacy)
 	if s.logs != nil {
 		s.logs.RegisterSecret(cfg.Server.LocalKey)

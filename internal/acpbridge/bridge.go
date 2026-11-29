@@ -879,6 +879,12 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 			}
 		}
 	} else if !hasSelected && !isImageGenerationModel(models, cur) {
+		for _, m := range s.gw.Router().ListModels(true) {
+			if m.ID == cur {
+				selectedEfforts = m.Efforts
+				break
+			}
+		}
 		opts = append(opts, map[string]string{"value": cur, "name": cur})
 		availModels = append(availModels, map[string]string{"modelId": cur, "name": cur})
 	} else if !hasSelected {

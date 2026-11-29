@@ -244,22 +244,30 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			models, labels, efforts, err := a.srv.TestAccountDiscovery(ctx, *acct)
+			res, err := a.srv.DiscoverAccount(ctx, *acct, nil)
 			cancel()
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", acct.Name, err))
 				continue
 			}
-			if len(labels) > 0 {
-				acct.MergeModelLabels(labels)
+			changed := false
+			if len(res.Labels) > 0 && acct.MergeModelLabels(res.Labels) {
+				changed = true
 			}
-			if len(efforts) > 0 {
-				acct.MergeModelEfforts(efforts)
+			if acct.Kind == config.KindACP && res.EffortsComplete {
+				if acct.ReplaceModelEfforts(res.Efforts) {
+					changed = true
+				}
+			} else if len(res.Efforts) > 0 && acct.MergeModelEfforts(res.Efforts) {
+				changed = true
 			}
-			if len(models) > 0 {
-				acct.MergeDiscoveredModels(models)
+			if len(res.Models) > 0 {
+				acct.MergeDiscoveredModels(res.Models)
+				changed = true
+				total += len(res.Models)
+			}
+			if changed {
 				updated++
-				total += len(models)
 			}
 		}
 		if updated > 0 {
