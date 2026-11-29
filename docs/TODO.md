@@ -22,7 +22,6 @@
 ## OpenCode Go
 
 - Route by Go's usage meters, which are only shown today. Free models are not metered by them, apx does not store which models are free (the list's `cost`), and a plan with extra usage keeps serving past them, so a used-up meter must not block those.
-- List Go's embedding models for `/v1/embeddings`. apx has no model type for embeddings, so they would show up as chat models. The list endpoint returns three (`type: "embedding"`).
 - Use a client's own session header (Codex, Claude Code) as the conversation ID for `x-opencode-session`, once their header names are checked. Today only `x-opencode-session` and `X-Apx-Session` are read.
 - Send a live chat request with a Go key. Only a fake upstream has been tested.
 

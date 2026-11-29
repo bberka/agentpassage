@@ -1293,7 +1293,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			"owned_by": owner,
 		}
 		entry["display_name"] = router.Label(m)
-		if m.IsImage() {
+		if m.ModelType != "" {
 			entry["model_type"] = m.ModelType
 		}
 		if len(m.Efforts) > 0 {
@@ -1427,6 +1427,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if accessErr := s.agentAccessError(principal, plan); accessErr != nil {
 		s.logRequest(r, req.Model, "", http.StatusForbidden, start, accessErr)
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
+		return
+	}
+	if plan.IsEmbedding() {
+		err := embeddingChatError(plan)
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, err)
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	if plan.IsImage() {

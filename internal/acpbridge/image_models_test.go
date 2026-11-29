@@ -28,7 +28,7 @@ func TestACPModelOptionsExcludeImageModels(t *testing.T) {
 			Kind:    config.KindAPIKey,
 			Backend: "openai",
 			Enabled: true,
-			Models:  []string{"gpt-4o", "dall-e-3"},
+			Models:  []string{"gpt-4o", "dall-e-3", "text-embedding-3-small"},
 		},
 	}
 
@@ -45,13 +45,13 @@ func TestACPModelOptionsExcludeImageModels(t *testing.T) {
 		t.Fatalf("default model = %q, want openai/gpt-4o", cur)
 	}
 	for _, m := range avail {
-		if m["modelId"] == "comfyui/sdxl" || m["modelId"] == "openai/dall-e-3" {
-			t.Errorf("image model %q leaked into ACP availableModels", m["modelId"])
+		if m["modelId"] == "comfyui/sdxl" || m["modelId"] == "openai/dall-e-3" || m["modelId"] == "openai/text-embedding-3-small" {
+			t.Errorf("non-chat model %q leaked into ACP availableModels", m["modelId"])
 		}
 	}
 
-	// Explicitly requesting an image model falls back to the default chat model.
-	for _, imgID := range []string{"comfyui/sdxl", "openai/dall-e-3"} {
+	// Explicitly requesting an image or embedding model falls back to the default chat model.
+	for _, imgID := range []string{"comfyui/sdxl", "openai/dall-e-3", "openai/text-embedding-3-small"} {
 		_, avail2, cur2, _ := srv.buildModelOptions(imgID, "", "")
 		if cur2 != "openai/gpt-4o" {
 			t.Errorf("selecting %q: cur = %q, want openai/gpt-4o", imgID, cur2)

@@ -26,7 +26,7 @@ func TestConnectExcludesImageModels(t *testing.T) {
 			Kind:    config.KindAPIKey,
 			Backend: "openai",
 			Enabled: true,
-			Models:  []string{"gpt-4o", "dall-e-3"},
+			Models:  []string{"gpt-4o", "dall-e-3", "text-embedding-3-small"},
 		},
 	}
 
@@ -37,8 +37,8 @@ func TestConnectExcludesImageModels(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Apply(%q): %v", targetID, err)
 		}
-		if strings.Contains(res.Snippet, "comfyui/sdxl") || strings.Contains(res.Snippet, "dall-e-3") {
-			t.Errorf("target %q snippet included image model:\n%s", targetID, res.Snippet)
+		if strings.Contains(res.Snippet, "comfyui/sdxl") || strings.Contains(res.Snippet, "dall-e-3") || strings.Contains(res.Snippet, "text-embedding") {
+			t.Errorf("target %q snippet included a non-chat model:\n%s", targetID, res.Snippet)
 		}
 		if targetID == "t3code" && !strings.Contains(res.Snippet, "1 enabled") {
 			t.Errorf("t3code snippet counted image models as enabled chat models:\n%s", res.Snippet)

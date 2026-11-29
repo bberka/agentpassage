@@ -1047,8 +1047,8 @@ func (s *Server) buildModelOptions(selectedModel, selectedEffort, selectedMode s
 	hasSelected := false
 	var selectedEfforts []string
 	for _, m := range models {
-		// Image-generation models share the catalog, but ACP's model selector is for text generation.
-		if m.IsImage() {
+		// Image-generation and embedding models share the catalog, but ACP's model selector is for text generation.
+		if m.IsImage() || m.IsEmbedding() {
 			continue
 		}
 		if defaultModel == "" {
@@ -1163,7 +1163,7 @@ func modelInfo(id, name string, efforts []string) map[string]any {
 
 func isImageGenerationModel(models []router.ModelEntry, id string) bool {
 	for _, m := range models {
-		if m.ID == id && m.IsImage() {
+		if m.ID == id && (m.IsImage() || m.IsEmbedding()) {
 			return true
 		}
 	}

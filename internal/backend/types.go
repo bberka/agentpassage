@@ -328,3 +328,14 @@ func ImageChatRefusal(model string) error {
 		Plain:      true,
 	}
 }
+
+// EmbeddingChatRefusal is the error for a chat sent to a model that only makes
+// embeddings. model is the ID the client asked for.
+func EmbeddingChatRefusal(model string) error {
+	return &BackendError{
+		Kind:       ErrKindClient,
+		StatusCode: 400,
+		Message:    fmt.Sprintf("%s is an embedding model and can't chat. Send the text to /v1/embeddings, or pick a text model.", model),
+		Plain:      true,
+	}
+}

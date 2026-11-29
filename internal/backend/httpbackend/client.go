@@ -161,13 +161,16 @@ func Unreachable(acct config.AccountConfig, err error) *backend.BackendError {
 	}
 }
 
-// checkChat rejects a chat with an account or model that only makes images.
-// The gateway refuses these before it picks an account; this is the same rule
-// for a caller that reaches the client another way.
+// checkChat rejects a chat with an account or model that only makes images or
+// embeddings. The gateway refuses these before it picks an account; this is the
+// same rule for a caller that reaches the client another way.
 func checkChat(acct config.AccountConfig, req backend.ChatRequest) error {
 	upstream := req.UpstreamModel
 	if upstream == "" {
 		upstream = req.Model
+	}
+	if acct.IsEmbeddingModel(upstream) {
+		return backend.EmbeddingChatRefusal(req.Model)
 	}
 	if !config.IsImageModel(acct.Backend, upstream) {
 		return nil
@@ -341,20 +344,28 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 	preset, _ := descriptors.PresetForBackend(acct.Backend)
 	seen := make(map[string]bool)
 	add := func(m listed, id string) {
-		if id == "" || seen[id] || (preset.ModelType != "" && m.Type != preset.ModelType) {
+		if id == "" || seen[id] {
+			return
+		}
+		// A provider that types its list gets its chat models, plus any model it
+		// calls an embedding model even when the name doesn't say so.
+		embedding := strings.EqualFold(strings.TrimSpace(m.Type), config.ModelTypeEmbedding) || config.IsEmbeddingModel(acct.Backend, id)
+		if preset.ModelType != "" && m.Type != preset.ModelType && !embedding {
 			return
 		}
 		seen[id] = true
 		res.Models = append(res.Models, id)
 		input, output := m.Cost.Text.Input.Price, m.Cost.Text.Output.Price
-		if input != nil || output != nil || m.Go != nil {
+		meta := config.ModelMeta{
+			Free:            input != nil && *input == 0 && output != nil && *output == 0,
+			TrainsOnPrompts: m.Go != nil && m.Go.Training,
+			Embedding:       embedding,
+		}
+		if meta != (config.ModelMeta{}) {
 			if res.ModelMeta == nil {
 				res.ModelMeta = make(map[string]config.ModelMeta)
 			}
-			res.ModelMeta[id] = config.ModelMeta{
-				Free:            input != nil && *input == 0 && output != nil && *output == 0,
-				TrainsOnPrompts: m.Go != nil && m.Go.Training,
-			}
+			res.ModelMeta[id] = meta
 		}
 		if preset.ModelType == "" {
 			return

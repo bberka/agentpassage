@@ -112,6 +112,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		writeAnthropicError(w, http.StatusForbidden, "permission_error", accessErr.Error())
 		return
 	}
+	if plan.IsEmbedding() {
+		err := embeddingChatError(plan)
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, err)
+		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
 	if plan.IsImage() {
 		s.handleImageChatAnthropic(w, r, plan, project, principal, chatReq, start)
 		return

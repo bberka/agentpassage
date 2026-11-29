@@ -257,11 +257,13 @@ type LimitsConfig struct {
 }
 
 // ModelMeta is what a provider's model list said about one model. Free models
-// cost nothing, and TrainsOnPrompts marks a free model whose use needs the
-// provider's training opt-in.
+// cost nothing, TrainsOnPrompts marks a free model whose use needs the
+// provider's training opt-in, and Embedding marks a model that turns text into
+// vectors instead of chatting.
 type ModelMeta struct {
 	Free            bool `toml:"free,omitempty" json:"free,omitempty"`
 	TrainsOnPrompts bool `toml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
+	Embedding       bool `toml:"embedding,omitempty" json:"embedding,omitempty"`
 }
 
 type AccountConfig struct {

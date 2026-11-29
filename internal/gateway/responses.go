@@ -283,6 +283,12 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusForbidden, "model_not_allowed", accessErr.Error())
 		return
 	}
+	if plan.IsEmbedding() {
+		err := embeddingChatError(plan)
+		s.logRequest(r, req.Model, plan.Backend, http.StatusBadRequest, start, err)
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
 	if plan.IsImage() {
 		s.handleImageChatResponses(w, r, plan, project, principal, chatReq, respID, msgID, createdAt, start)
 		return
