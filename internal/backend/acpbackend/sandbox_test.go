@@ -275,4 +275,12 @@ func TestSandboxedAgentRunsATurnAndReplacesAnUnprotectedProcess(t *testing.T) {
 	if err := streamIn(mgr, boxed, work); err != nil || pid() != boxedPid {
 		t.Errorf("second sandboxed turn: err = %v, process reused = %v", err, pid() == boxedPid)
 	}
+
+	// Switching the account to the host profile must not ride on the process
+	// already running: that combination is refused.
+	hostProfile := boxed
+	hostProfile.UseHostProfile = true
+	if err := streamIn(mgr, hostProfile, work); err == nil || !strings.Contains(err.Error(), "use_host_profile") {
+		t.Errorf("turn after use_host_profile was switched on: err = %v, want the host profile refusal", err)
+	}
 }

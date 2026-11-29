@@ -1,6 +1,7 @@
 package acpbackend
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/backend"
@@ -14,6 +15,8 @@ var sandboxAgents = map[string]bool{"claude": true}
 
 // sandboxKey changes when an account's sandbox settings do, so a running
 // process started under other rules is replaced instead of reused.
+// use_host_profile is one of them: a sandboxed account may not use the host
+// profile, and reusing its process would skip that refusal.
 func sandboxKey(acct config.AccountConfig) string {
 	if acct.Sandbox == "" {
 		return ""
@@ -22,6 +25,7 @@ func sandboxKey(acct config.AccountConfig) string {
 		string(acct.Sandbox),
 		strings.Join(acct.SandboxFolders, "\x00"),
 		strings.Join(acct.SandboxReadFolders, "\x00"),
+		strconv.FormatBool(acct.UseHostProfile),
 	}, "\x01")
 }
 
