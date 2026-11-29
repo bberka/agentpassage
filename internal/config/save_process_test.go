@@ -3,9 +3,12 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -132,23 +135,8 @@ func TestConfigLockReleasedWhenHolderDies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill() }()
-
-	got := make(chan string, 1)
-	go func() {
-		line, err := bufio.NewReader(stdout).ReadString('\n')
-		if err != nil {
-			got <- ""
-			return
-		}
-		got <- line
-	}()
-	select {
-	case line := <-got:
-		if line != "held\n" {
-			t.Fatalf("holder said %q", line)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("holder did not take the lock")
+	if err := waitForLine(stdout, "held", 10*time.Second); err != nil {
+		t.Fatal(err)
 	}
 
 	done := make(chan error, 1)
@@ -181,5 +169,192 @@ func TestConfigLockReleasedWhenHolderDies(t *testing.T) {
 	}
 	if gotCfg.UI.Theme != "dark" {
 		t.Fatalf("theme = %q", gotCfg.UI.Theme)
+	}
+}
+
+func TestConfigLockTimesOutWhileAnotherProcessHoldsIt(t *testing.T) {
+	if os.Getenv("APX_CONFIG_LOCK_HOLD_TIMEOUT") == "1" {
+		unlock, err := lockConfig(os.Getenv("APX_CONFIG_LOCK_DIR"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer unlock()
+		fmt.Println("held")
+		_ = os.Stdout.Sync()
+		time.Sleep(time.Hour)
+		return
+	}
+
+	prev := lockWait
+	lockWait = 300 * time.Millisecond
+	t.Cleanup(func() { lockWait = prev })
+
+	dir := t.TempDir()
+	if err := Save(dir, Default()); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestConfigLockTimesOutWhileAnotherProcessHoldsIt$")
+	cmd.Env = append(os.Environ(), "APX_CONFIG_LOCK_HOLD_TIMEOUT=1", "APX_CONFIG_LOCK_DIR="+dir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	if err := waitForLine(stdout, "held", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Update(dir, func(cfg *Config) error {
+		cfg.UI.Theme = "dark"
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "another apx process is holding the config lock") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestTwoProcessesCreatingConfigKeepTheFirstDefaults(t *testing.T) {
+	if os.Getenv("APX_CONFIG_CREATE_HELPER") == "1" {
+		dir := os.Getenv("APX_CONFIG_LOCK_DIR")
+		ready := filepath.Join(dir, "ready-"+os.Getenv("APX_CONFIG_LOCK_PROC"))
+		if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				fmt.Fprintln(os.Stderr, "start signal missing")
+				os.Exit(1)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		cfg, _, err := Load(dir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("key %s\n", cfg.Server.LocalKey)
+		fmt.Printf("port %d\n", cfg.Server.Port)
+		return
+	}
+
+	dir := t.TempDir()
+	const procs = 2
+	var wg sync.WaitGroup
+	outs := make([]string, procs)
+	errCh := make(chan error, procs)
+	for p := range procs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestTwoProcessesCreatingConfigKeepTheFirstDefaults$")
+			cmd.Env = append(os.Environ(),
+				"APX_CONFIG_CREATE_HELPER=1",
+				"APX_CONFIG_LOCK_DIR="+dir,
+				fmt.Sprintf("APX_CONFIG_LOCK_PROC=%d", p),
+			)
+			out, err := cmd.CombinedOutput()
+			outs[p] = string(out)
+			if err != nil {
+				errCh <- fmt.Errorf("process %d: %w\n%s", p, err, out)
+			}
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ready := 0
+		for p := range procs {
+			if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("ready-%d", p))); err == nil {
+				ready++
+			}
+		}
+		if ready == procs {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("helpers did not become ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+	if t.Failed() {
+		return
+	}
+
+	var keys []string
+	for p := range procs {
+		key, port := parseCreateOutput(outs[p])
+		if key == "" || port != DefaultPort {
+			t.Fatalf("process %d output %q", p, outs[p])
+		}
+		keys = append(keys, key)
+	}
+	if keys[0] != keys[1] {
+		t.Fatalf("processes created different defaults: %q and %q", keys[0], keys[1])
+	}
+	got, created, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("file was missing after both processes created it")
+	}
+	if got.Server.LocalKey != keys[0] || got.Server.Port != DefaultPort {
+		t.Fatalf("file key %q port %d, processes saw %q", got.Server.LocalKey, got.Server.Port, keys[0])
+	}
+}
+
+func parseCreateOutput(out string) (string, int) {
+	var key string
+	var port int
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "key "); ok {
+			key = rest
+		}
+		if rest, ok := strings.CutPrefix(line, "port "); ok {
+			port, _ = strconv.Atoi(rest)
+		}
+	}
+	return key, port
+}
+
+func waitForLine(r io.Reader, want string, d time.Duration) error {
+	lines := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	deadline := time.After(d)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				return fmt.Errorf("output ended before %q", want)
+			}
+			if line == want {
+				return nil
+			}
+		case <-deadline:
+			return fmt.Errorf("holder did not take the lock")
+		}
 	}
 }

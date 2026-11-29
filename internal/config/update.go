@@ -57,27 +57,61 @@ func update(dataDir string, mutate func(*Config, bool) error) (*Config, error) {
 }
 
 func loadUnlocked(dataDir string) (*Config, bool, error) {
-	if err := EnsureDirs(dataDir); err != nil {
-		return nil, false, err
-	}
-	path := ConfigPath(dataDir)
-	data, err := os.ReadFile(path)
+	cfg, err := readConfigFile(dataDir)
 	if errors.Is(err, os.ErrNotExist) {
-		cfg := Default()
+		cfg = Default()
 		if err := saveUnlocked(dataDir, cfg); err != nil {
 			return nil, true, err
 		}
 		return cfg, true, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read config: %w", err)
+		return nil, false, err
+	}
+	return cfg, false, nil
+}
+
+// readConfigFile reads an existing config. It does not create the file and
+// does not take the lock.
+func readConfigFile(dataDir string) (*Config, error) {
+	if err := EnsureDirs(dataDir); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(ConfigPath(dataDir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("read config: %w", err)
 	}
 	cfg := Default()
 	if _, err := toml.Decode(string(data), cfg); err != nil {
-		return nil, false, fmt.Errorf("parse config.toml: %w", err)
+		return nil, fmt.Errorf("parse config.toml: %w", err)
 	}
 	cfg.Normalize()
-	return cfg, false, nil
+	return cfg, nil
+}
+
+// createIfAbsent writes defaults only when the file is still missing after the
+// lock is taken. Two processes starting together then share one file.
+func createIfAbsent(dataDir string) (*Config, bool, error) {
+	unlock, err := lockConfig(dataDir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	cfg, err := readConfigFile(dataDir)
+	if err == nil {
+		return cfg, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	cfg = Default()
+	if err := saveUnlocked(dataDir, cfg); err != nil {
+		return nil, true, err
+	}
+	return cfg, true, nil
 }
 
 func saveUnlocked(dataDir string, cfg *Config) error {

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -16,10 +17,19 @@ var (
 	procUnlockFileEx = kernel32.NewProc("UnlockFileEx")
 )
 
-const lockfileExclusiveLock = 0x00000002
+const (
+	lockfileExclusiveLock   = 0x00000002
+	lockfileFailImmediately = 0x00000001
+	errorLockViolation      = 33
+)
 
 func lockFile(f *os.File) error {
-	return callLock(procLockFileEx, f, true)
+	err := callLock(procLockFileEx, f, true)
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno == errorLockViolation {
+		return errLockBusy
+	}
+	return err
 }
 
 func unlockFile(f *os.File) error {
@@ -33,7 +43,7 @@ func callLock(proc *syscall.LazyProc, f *os.File, lock bool) error {
 	if lock {
 		r, _, err = proc.Call(
 			f.Fd(),
-			uintptr(lockfileExclusiveLock),
+			uintptr(lockfileExclusiveLock|lockfileFailImmediately),
 			0,
 			1,
 			0,

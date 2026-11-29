@@ -207,15 +207,24 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			}
 			return nil
 		})
+		// Swap in a new config. Writing the fields of the published struct races
+		// with readers that do not hold s.mu.
 		s.mu.Lock()
-		for i := range s.cfg.Accounts {
-			if s.cfg.Accounts[i].ID == accountID {
-				s.cfg.Accounts[i].Enabled = false
-				s.cfg.Accounts[i].DisabledReason = reason
-				break
+		next := config.Clone(s.cfg)
+		if next != nil {
+			for i := range next.Accounts {
+				if next.Accounts[i].ID == accountID {
+					next.Accounts[i].Enabled = false
+					next.Accounts[i].DisabledReason = reason
+					break
+				}
 			}
+			s.cfg = next
 		}
 		s.mu.Unlock()
+		if next != nil {
+			s.router.UpdateConfig(next)
+		}
 		if s.logs != nil {
 			s.logs.Warn("health", fmt.Sprintf("account %s auto-disabled: %s", accountID, reason))
 		}
@@ -311,32 +320,39 @@ func (s *Server) ApplyLoadedConfig(cfg *config.Config) {
 }
 
 func (s *Server) installConfig(cfg *config.Config) {
-	s.mu.Lock()
-	if s.cfg == nil {
-		s.cfg = config.Clone(cfg)
-	} else {
-		// Keep the pointer callers already hold.
-		*s.cfg = *config.Clone(cfg)
+	if cfg == nil {
+		return
 	}
-	s.base = config.Clone(s.cfg)
-	s.privacy = privacy.NewFilter(s.cfg.Privacy)
+	// Publish a new pointer. Overwriting *s.cfg in place is a data race: request
+	// handlers, the router, the pool and the health checker read fields without
+	// holding s.mu, and a struct copy is not one atomic write.
+	fresh := config.Clone(cfg)
+	s.mu.Lock()
+	s.cfg = fresh
+	s.base = config.Clone(fresh)
+	s.privacy = privacy.NewFilter(fresh.Privacy)
 	if s.logs != nil {
-		s.logs.RegisterSecret(s.cfg.Server.LocalKey)
-		for _, k := range s.cfg.Server.APIKeys {
+		s.logs.RegisterSecret(fresh.Server.LocalKey)
+		for _, k := range fresh.Server.APIKeys {
 			s.logs.RegisterSecret(k.Key)
 		}
 	}
-	installed := s.cfg
 	s.mu.Unlock()
 
-	s.router.UpdateConfig(installed)
-	s.pool.SyncAccounts(installed.Accounts)
-	s.acpBE.SetToolActivity(installed.ACP.ToolActivity)
+	// An account key replaced by another process lives in the secret store.
+	// Both ReloadConfig and ApplyLoadedConfig come through here, including the
+	// apx acp bridge watcher.
+	if s.secrets != nil {
+		s.secrets.Reload()
+	}
+	s.router.UpdateConfig(fresh)
+	s.pool.SyncAccounts(fresh.Accounts)
+	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
 	if s.health != nil {
-		s.health.UpdateConfig(installed.Health)
+		s.health.UpdateConfig(fresh.Health)
 	}
 	if s.alerts != nil {
-		s.alerts.UpdateConfig(installed.Alerts)
+		s.alerts.UpdateConfig(fresh.Alerts)
 	}
 }
 
@@ -1177,22 +1193,8 @@ func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 	for _, a := range s.cfg.Accounts {
 		prevAccounts[a.ID] = a
 	}
-	*s.cfg = *config.Clone(cfg)
-	s.base = config.Clone(s.cfg)
-	s.privacy = privacy.NewFilter(s.cfg.Privacy)
-	if s.logs != nil {
-		s.logs.RegisterSecret(cfg.Server.LocalKey)
-		for _, k := range cfg.Server.APIKeys {
-			s.logs.RegisterSecret(k.Key)
-		}
-	}
 	s.mu.Unlock()
-
-	if s.secrets != nil {
-		s.secrets.Reload()
-	}
-	s.router.UpdateConfig(cfg)
-	s.pool.SyncAccounts(cfg.Accounts)
+	s.installConfig(cfg)
 	// Stop stale ACP workers when an account is re-enabled or its profile mode changed so it picks up fresh auth.
 	for _, a := range cfg.Accounts {
 		if a.Kind != config.KindACP {
@@ -1202,13 +1204,6 @@ func (s *Server) handleAdminReload(w http.ResponseWriter, r *http.Request) {
 		if !existed || (!prev.Enabled && a.Enabled) || prev.UseHostProfile != a.UseHostProfile || (prev.DisabledReason != "" && a.DisabledReason == "") {
 			s.acpBE.StopAccount(a.ID)
 		}
-	}
-	s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
-	if s.health != nil {
-		s.health.UpdateConfig(cfg.Health)
-	}
-	if s.alerts != nil {
-		s.alerts.UpdateConfig(cfg.Alerts)
 	}
 	if s.logs != nil {
 		s.logs.Info("system", fmt.Sprintf("hot-reloaded config (%d accounts, %d models)", len(cfg.Accounts), len(s.router.ListModels(false))))

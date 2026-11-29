@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -653,13 +654,20 @@ func ConfigPath(dataDir string) string {
 	return filepath.Join(dataDir, "config.toml")
 }
 
+// Load reads config.toml. It does not take the cross-process lock: Save writes
+// a temp file and renames it into place, so a reader sees the previous file or
+// the new one. The first process to find no file creates it under the lock, and
+// a second process creating at the same time reads that file instead of
+// replacing it.
 func Load(dataDir string) (*Config, bool, error) {
-	unlock, err := lockConfig(dataDir)
+	cfg, err := readConfigFile(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return createIfAbsent(dataDir)
+	}
 	if err != nil {
 		return nil, false, err
 	}
-	defer unlock()
-	return loadUnlocked(dataDir)
+	return cfg, false, nil
 }
 
 // Save replaces config.toml with cfg. It does not reload first. A caller that
