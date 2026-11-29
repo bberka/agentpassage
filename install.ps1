@@ -30,10 +30,15 @@ try {
 
     Write-Host "Building apx.exe..."
     $OutExe = Join-Path $Tmp "apx.exe"
+    $Commit = ""
+    if (Test-Path (Join-Path $SrcDir ".git")) {
+        $Commit = "$(& git -C $SrcDir rev-parse --short HEAD 2>$null)".Trim()
+        if ($LASTEXITCODE -ne 0) { $Commit = "" }
+    }
     Push-Location $SrcDir
     try {
         $env:CGO_ENABLED = "0"
-        & go build -trimpath -ldflags="-s -w" -o $OutExe ./cmd/apx
+        & go build -trimpath -ldflags="-s -w -X github.com/bberka/agentpassage/internal/gateway.Commit=$Commit" -o $OutExe ./cmd/apx
         if ($LASTEXITCODE -ne 0) {
             throw "go build failed with exit code $LASTEXITCODE"
         }
