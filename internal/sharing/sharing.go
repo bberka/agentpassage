@@ -15,6 +15,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/hostmcp"
+	"github.com/bberka/agentpassage/internal/plugins"
 	"github.com/bberka/agentpassage/internal/skills"
 )
 
@@ -23,7 +24,10 @@ import (
 type Choices struct {
 	// MCP maps a server name to the answer for each fingerprint seen under it.
 	// A server with no answer is new and stays off.
-	MCP       map[string]map[string]bool `json:"mcp"`
+	MCP map[string]map[string]bool `json:"mcp"`
+	// Plugins maps a plugin name to the answer for each fingerprint seen under it.
+	// A plugin with no answer is new and stays off.
+	Plugins   map[string]map[string]bool `json:"plugins,omitempty"`
 	SkillsOff []string                   `json:"skills_off,omitempty"`
 	Notified  []string                   `json:"notified,omitempty"`
 }
@@ -37,8 +41,9 @@ const (
 
 // Item kinds.
 const (
-	KindMCP   = "mcp"
-	KindSkill = "skill"
+	KindMCP    = "mcp"
+	KindPlugin = "plugin"
+	KindSkill  = "skill"
 )
 
 // Item is one MCP server or skill and what apx does with it.
@@ -99,6 +104,9 @@ func Load(dataDir string) (Choices, error) {
 	if c.MCP == nil {
 		c.MCP = map[string]map[string]bool{}
 	}
+	if c.Plugins == nil {
+		c.Plugins = map[string]map[string]bool{}
+	}
 	return c, nil
 }
 
@@ -127,25 +135,44 @@ func Save(dataDir string, c Choices) error {
 }
 
 func (c *Choices) set(name, fingerprint string, on bool) {
+	if c.MCP == nil {
+		c.MCP = map[string]map[string]bool{}
+	}
 	if c.MCP[name] == nil {
 		c.MCP[name] = map[string]bool{}
 	}
 	c.MCP[name][fingerprint] = on
 }
 
+func (c *Choices) setPlugin(name, fingerprint string, on bool) {
+	if c.Plugins == nil {
+		c.Plugins = map[string]map[string]bool{}
+	}
+	if c.Plugins[name] == nil {
+		c.Plugins[name] = map[string]bool{}
+	}
+	c.Plugins[name][fingerprint] = on
+}
+
 // Allows reports whether the user approved this server.
 func (c Choices) Allows(name, fingerprint string) bool { return c.MCP[name][fingerprint] }
 
+// AllowsPlugin reports whether the user approved this plugin.
+func (c Choices) AllowsPlugin(name, fingerprint string) bool { return c.Plugins[name][fingerprint] }
+
 // Set records the answer for an item.
 func (c *Choices) Set(item Item, on bool) {
-	if item.Kind == KindMCP {
+	switch item.Kind {
+	case KindMCP:
 		c.set(item.Name, item.Fingerprint, on)
-		return
-	}
-	c.SkillsOff = slices.DeleteFunc(c.SkillsOff, func(n string) bool { return n == item.Name })
-	if !on {
-		c.SkillsOff = append(c.SkillsOff, item.Name)
-		slices.Sort(c.SkillsOff)
+	case KindPlugin:
+		c.setPlugin(item.Name, item.Fingerprint, on)
+	default:
+		c.SkillsOff = slices.DeleteFunc(c.SkillsOff, func(n string) bool { return n == item.Name })
+		if !on {
+			c.SkillsOff = append(c.SkillsOff, item.Name)
+			slices.Sort(c.SkillsOff)
+		}
 	}
 }
 
@@ -204,6 +231,40 @@ func List(c Choices, home, cwd string, agents []string) ([]Item, error) {
 			out = append(out, Item{Kind: KindMCP, Name: b.Name, State: state, Agents: slices.Clone(agents), Detail: b.Summary, Fingerprint: b.Fingerprint})
 		}
 	}
+	var pluginItems []Item
+	pluginIndex := make(map[string]int)
+	for _, agent := range agents {
+		found, err := plugins.Discover(home, agent)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		for _, p := range found {
+			key := p.Name + "\x00" + p.Fingerprint
+			if i, ok := pluginIndex[key]; ok {
+				pluginItems[i].Agents = append(pluginItems[i].Agents, agent)
+				continue
+			}
+			state := New
+			if on, answered := c.Plugins[p.Name][p.Fingerprint]; answered {
+				state = Off
+				if on {
+					state = On
+				}
+			}
+			pluginIndex[key] = len(pluginItems)
+			pluginItems = append(pluginItems, Item{
+				Kind:        KindPlugin,
+				Name:        p.Name,
+				State:       state,
+				Agents:      []string{agent},
+				Detail:      p.Summary,
+				Fingerprint: p.Fingerprint,
+			})
+		}
+	}
+	slices.SortStableFunc(pluginItems, func(a, b Item) int { return cmp.Compare(a.Name, b.Name) })
+	out = append(out, pluginItems...)
 	for _, s := range skills.Discover(home, cwd) {
 		item := Item{Kind: KindSkill, Name: s.Name, State: On, Project: inProject(s.Path, cwd)}
 		if !item.Project && slices.Contains(c.SkillsOff, s.Name) {
@@ -225,12 +286,12 @@ func Pending(items []Item) int {
 	return n
 }
 
-// PendingText is the one line apx shows when servers wait for an answer.
+// PendingText is the one line apx shows when tools wait for an answer.
 func PendingText(n int) string {
 	if n == 1 {
-		return "1 new MCP server to review"
+		return "1 new tool to review"
 	}
-	return fmt.Sprintf("%d new MCP servers to review", n)
+	return fmt.Sprintf("%d new tools to review", n)
 }
 
 // Unannounced returns how many servers wait for an answer when at least one of

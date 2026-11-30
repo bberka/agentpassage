@@ -106,19 +106,31 @@ The agent's own folder wins over `~/.agents/skills` for a shared name. apx never
 
 ## Choosing what is shared
 
-One choice covers every account. A new MCP server, or one whose command or address changed, stays off until you approve it. A new skill is on. Servers that your accounts already got before you upgraded stay on.
+One choice covers every account. A new MCP server or plugin, or one whose command, address, path or version changed, stays off until you approve it. A new skill is on. Servers that your accounts already got before you upgraded stay on.
 
-Review them on the TUI Accounts screen (`s`), which also opens after setup and at start when a server waits, or with the CLI:
+Review them on the TUI Accounts screen (`s`), which also opens after setup and at start when a tool waits, or with the CLI:
 
 ```bash
 apx tools list
 apx tools on browse
+apx tools on my-plugin@marketplace --plugin
 apx tools off pr --skill
 ```
 
 apx's own server, `apx`, is always in the list and is off until you turn it on. It gives an agent the [`generate_image` tool](api-reference.md#generate_image-for-agents).
 
-apx stores names and a fingerprint of each server's command or address in `tools.json` in its data directory, never env values or headers. A change applies to new sessions. Accounts that use your own agent setup aren't affected. Project skills are always on, and agents that read `~/.agents/skills` themselves (see the table above) still see a skill you switched off.
+apx stores names and a fingerprint of each server's command or address (and each plugin's path and version) in `tools.json` in its data directory, never env values or headers. A change applies to new sessions. Accounts that use your own agent setup or run in a sandbox aren't affected. Project skills are always on, and agents that read `~/.agents/skills` themselves (see the table above) still see a skill you switched off.
+
+## Plugins
+
+Claude and Codex plugins installed on the host can be shared with isolated, non-sandboxed accounts:
+
+| Agent | Discovered from | Shared into profile |
+|---|---|---|
+| Claude | `~/.claude/plugins/installed_plugins.json` and `~/.claude/plugins/<name>/` | `plugins/installed_plugins.json`, `settings.json` (`enabledPlugins`), and symlinks under `plugins/` |
+| Codex | `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/` and `~/.codex/plugins/<name>/` | Symlinks under `plugins/` and `plugins/cache/`, plus `[plugins.<name>]` in `config.toml` |
+
+Plugins start off until you approve them with `apx tools on <name> --plugin` or the TUI Accounts screen (`s`). Turning a plugin off removes its symlink and profile enablement entry without touching unrelated settings.
 
 ## MCP servers
 

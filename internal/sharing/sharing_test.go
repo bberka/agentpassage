@@ -113,3 +113,67 @@ func TestSkillsOffKeepsProjectSkills(t *testing.T) {
 		t.Fatalf("skills: %+v", got)
 	}
 }
+
+func TestPluginsRequireApprovalAndToggle(t *testing.T) {
+	home, data := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	write(t, filepath.Join(home, ".claude", "plugins", "helper", ".claude-plugin", "plugin.json"), `{"version":"1.0.0"}`)
+	write(t, filepath.Join(home, ".codex", "plugins", "cache", "openai", "rev", "0.2.0", "plugin.json"), `{}`)
+
+	accounts := []config.AccountConfig{
+		{Kind: config.KindACP, Backend: "claude"},
+		{Kind: config.KindACP, Backend: "codex"},
+		{Kind: config.KindACP, Backend: "claude", UseHostProfile: true},
+	}
+	c, err := Open(data, home, accounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := List(c, home, "", Agents(accounts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plugItems []Item
+	for _, it := range items {
+		if it.Kind == KindPlugin {
+			plugItems = append(plugItems, it)
+		}
+	}
+	if len(plugItems) != 2 {
+		t.Fatalf("got %d plugin items, want 2: %+v", len(plugItems), plugItems)
+	}
+	for _, it := range plugItems {
+		if it.State != New {
+			t.Fatalf("plugin %q state = %q, want %q", it.Name, it.State, New)
+		}
+		if c.AllowsPlugin(it.Name, it.Fingerprint) {
+			t.Fatalf("plugin %q should not be allowed before approval", it.Name)
+		}
+	}
+	if Pending(items) != 2 {
+		t.Fatalf("Pending = %d, want 2", Pending(items))
+	}
+
+	c.Set(plugItems[0], true)
+	c.Set(plugItems[1], false)
+	if err := Save(data, c); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.AllowsPlugin(plugItems[0].Name, plugItems[0].Fingerprint) {
+		t.Fatalf("expected %q allowed after save/load", plugItems[0].Name)
+	}
+	if reloaded.AllowsPlugin(plugItems[1].Name, plugItems[1].Fingerprint) {
+		t.Fatalf("expected %q denied after save/load", plugItems[1].Name)
+	}
+	items, err = List(reloaded, home, "", Agents(accounts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Pending(items) != 0 {
+		t.Fatalf("Pending after answers = %d, want 0", Pending(items))
+	}
+}
