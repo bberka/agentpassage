@@ -126,10 +126,25 @@ type quotaRow struct {
 }
 
 func (a *App) currentQuotaRows(accounts []quota.AccountQuota) []quotaRow {
+	var rows []quotaRow
 	if a.usageTotalView {
-		return totalQuotaRows(accounts)
+		rows = totalQuotaRows(accounts)
+	} else {
+		rows = accountQuotaRows(accounts)
 	}
-	return accountQuotaRows(accounts)
+	if a.filterText == "" {
+		return rows
+	}
+	q := strings.ToLower(a.filterText)
+	out := make([]quotaRow, 0, len(rows))
+	for _, r := range rows {
+		if strings.Contains(strings.ToLower(r.name), q) ||
+			strings.Contains(strings.ToLower(r.Backend), q) ||
+			strings.Contains(strings.ToLower(r.PlanType), q) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // accountQuotaRows expands accounts that report quota groups into one row per group.
@@ -475,7 +490,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 		viewLabel = "total"
 		col1Title = "PROVIDER"
 	}
-	qHeader := a.styles.Subtitle.Render(fmt.Sprintf("%s (%d)", qTitle, len(qRep.Accounts))) +
+	qHeader := a.styles.Subtitle.Render(fmt.Sprintf("%s (%d)", qTitle, totalQ)) +
 		a.styles.ColGap(2) + a.styles.Highlight.Render("["+viewLabel+"]") +
 		a.styles.ColGap(2) + a.styles.Muted.Render(qMeta)
 	if totalQ > maxQ {
@@ -495,7 +510,11 @@ func (a *App) viewUsage(bodyHeight int) string {
 	)
 	qLines = append(qLines, a.styles.JoinRow(2, headerCells...))
 	if totalQ == 0 {
-		qLines = append(qLines, a.styles.Muted.Render("No accounts configured yet."))
+		if a.filterText != "" {
+			qLines = append(qLines, a.styles.Muted.Render(fmt.Sprintf("No usage rows match %q.", a.filterText)))
+		} else {
+			qLines = append(qLines, a.styles.Muted.Render("No accounts configured yet."))
+		}
 	} else {
 		for _, q := range rows[startQ:endQ] {
 			plan := q.PlanType
@@ -560,6 +579,24 @@ func (a *App) viewUsage(bodyHeight int) string {
 	remH := max(bodyHeight-lipgloss.Height(topCard)-lipgloss.Height(quotaCard), 6)
 	totalReq := max(u.TotalRequests, 1)
 
+	// The bottom tables follow the same filter as the quota rows.
+	acctRows, modelRows := u.ByAccount, u.ByModel
+	if a.filterText != "" {
+		q := strings.ToLower(a.filterText)
+		acctRows = nil
+		for _, ac := range u.ByAccount {
+			if strings.Contains(strings.ToLower(ac.Account), q) {
+				acctRows = append(acctRows, ac)
+			}
+		}
+		modelRows = nil
+		for _, m := range u.ByModel {
+			if strings.Contains(strings.ToLower(m.Model), q) {
+				modelRows = append(modelRows, m)
+			}
+		}
+	}
+
 	renderAccountCard := func(w, h int) string {
 		inW := w - 4
 		contentH := max(h-2, 2)
@@ -571,7 +608,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 			acctW = max(inW-34, 8)
 		}
 		var lines []string
-		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Account (%d)", len(u.ByAccount))))
+		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Account (%d)", len(acctRows))))
 		hdr := []string{
 			fmt.Sprintf("%-*s", acctW, "ACCOUNT"),
 			fmt.Sprintf("%-6s", "REQS"),
@@ -583,10 +620,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 			hdr = append(hdr, "SHARE")
 		}
 		lines = append(lines, a.styles.TableHeader.Render(strings.Join(hdr, " ")))
-		if len(u.ByAccount) == 0 {
+		if len(acctRows) == 0 {
 			lines = append(lines, a.styles.Muted.Render("No traffic recorded yet."))
 		} else {
-			for i, ac := range u.ByAccount {
+			for i, ac := range acctRows {
 				if i >= maxRows {
 					break
 				}
@@ -615,7 +652,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 			modelW = max(inW-25, 8)
 		}
 		var lines []string
-		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Model (%d)", len(u.ByModel))))
+		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Model (%d)", len(modelRows))))
 		hdr := []string{
 			fmt.Sprintf("%-*s", modelW, "MODEL"),
 			fmt.Sprintf("%-6s", "REQS"),
@@ -626,10 +663,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 			hdr = append(hdr, "SHARE")
 		}
 		lines = append(lines, a.styles.TableHeader.Render(strings.Join(hdr, " ")))
-		if len(u.ByModel) == 0 {
+		if len(modelRows) == 0 {
 			lines = append(lines, a.styles.Muted.Render("No model traffic recorded yet."))
 		} else {
-			for i, m := range u.ByModel {
+			for i, m := range modelRows {
 				if i >= maxRows {
 					break
 				}

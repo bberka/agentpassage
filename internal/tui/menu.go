@@ -239,11 +239,11 @@ var screenKeys = map[Screen][]keyHelp{
 	},
 	ScreenUsage: {
 		{"v", "accounts/total"}, {"p", "period"}, {"t", "24h/14d"}, {"r", "refresh"},
-		{"u", "copy URL"}, {"o", "web page"},
+		{"u", "copy URL"}, {"o", "web page"}, {"/", "filter"},
 	},
 	ScreenSettings: {
 		{"enter", "edit"}, {"v", "show key"}, {"c", "copy key"}, {"g", "new key"},
-		{"S", "remove service"},
+		{"S", "remove service"}, {"/", "filter"},
 	},
 }
 
