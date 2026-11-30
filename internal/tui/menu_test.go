@@ -183,6 +183,7 @@ var menuCases = []menuCase{
 	{name: "accounts/health", screen: "2", path: []string{"Check health of all"}, key: "T",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
 	{name: "accounts/connect", screen: "2", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
+	{name: "accounts/shared_tools", screen: "2", path: []string{"Shared tools"}, opened: modalTools},
 
 	// Models, selected row
 	{name: "models/disable", screen: "3", path: []string{"Disable"}, key: " ",
@@ -249,6 +250,7 @@ var menuCases = []menuCase{
 	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
 	{name: "dashboard/free", screen: "1", path: []string{"Free model sources"}, key: "f", opened: modalFreeSources},
 	{name: "dashboard/connect", screen: "1", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
+	{name: "dashboard/shared_tools", screen: "1", path: []string{"Shared tools"}, opened: modalTools},
 	{name: "dashboard/service", screen: "1", path: []string{"Background service"}, key: "S", opened: modalService},
 	{name: "dashboard/health", screen: "1", path: []string{"Check health of all"}, key: "T",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},

@@ -115,6 +115,7 @@ func (a *App) accountMenu(id string) menuBuilder {
 			{label: "Find host logins", key: "c", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
 			{label: "Check health of all", key: "T", run: a.healthCheckAll},
 			{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+			{label: "Shared tools", run: func() tea.Cmd { a.openAllToolsModal(); return nil }},
 		}
 		found := a.srv.Config().FindAccount(id)
 		if found == nil {

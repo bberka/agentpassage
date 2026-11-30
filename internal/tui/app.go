@@ -119,11 +119,13 @@ type App struct {
 
 	limitsEditor *limitsEditorState
 
-	toolChoices sharing.Choices
-	toolItems   []sharing.Item
-	toolOn      []bool
-	toolTitle   string
-	toolCursor  int
+	toolChoices   sharing.Choices
+	toolItems     []sharing.Item
+	toolOn        []bool
+	toolTitle     string
+	toolCursor    int
+	toolSearch    textinput.Model
+	toolSearching bool
 
 	freeRows    []descriptors.FreeSourceStatus
 	freeCursor  int
@@ -893,11 +895,18 @@ func (a *App) renderFooter() string {
 				a.styles.KeyHint("esc", "close"),
 			}
 		case modalTools:
-			hints = []string{
-				a.styles.KeyHint("j/k", "move"),
-				a.styles.KeyHint("space", "on/off"),
-				a.styles.KeyHint("enter", "save"),
-				a.styles.KeyHint("esc", "cancel"),
+			if a.toolSearching {
+				hints = []string{
+					a.styles.KeyHint("enter/esc", "done"),
+				}
+			} else {
+				hints = []string{
+					a.styles.KeyHint("j/k", "move"),
+					a.styles.KeyHint("/", "search"),
+					a.styles.KeyHint("space", "on/off"),
+					a.styles.KeyHint("enter", "save"),
+					a.styles.KeyHint("esc", "cancel"),
+				}
 			}
 		case modalConnect:
 			if a.connectConfirmAction != "" {
