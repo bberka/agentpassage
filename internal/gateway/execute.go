@@ -300,6 +300,7 @@ func (s *Server) recordDirectUsage(model, acct, backendID string, status int, st
 		Backend:          backendID,
 		Model:            model,
 		Endpoint:         "acp",
+		Project:          projectFromCwd(req.Cwd),
 		Status:           status,
 		DurationMs:       time.Since(start).Milliseconds(),
 		PromptTokens:     u.PromptTokens,
