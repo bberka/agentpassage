@@ -25,7 +25,10 @@ func projectFromRequest(r *http.Request) string {
 			return proj
 		}
 	}
-	return headerFirst(r, "X-Apx-Project", "X-Acpx-Project")
+	if proj := headerFirst(r, "X-Apx-Project", "X-Acpx-Project"); proj != "" {
+		return proj
+	}
+	return projectFromCwd(headerFirst(r, "X-Apx-Cwd", "X-Acpx-Cwd"))
 }
 
 // shouldFallbackModel checks whether err is an eligible, configured failure kind for
