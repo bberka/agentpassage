@@ -20,11 +20,11 @@ func (a *App) openToolsModal(agent, title string) {
 	}
 	if agent != "" {
 		items = slices.DeleteFunc(items, func(i sharing.Item) bool {
-			return i.Kind == sharing.KindMCP && !slices.Contains(i.Agents, agent)
+			return (i.Kind == sharing.KindMCP || i.Kind == sharing.KindPlugin) && !slices.Contains(i.Agents, agent)
 		})
 	}
 	if len(items) == 0 {
-		a.setStatus("No MCP servers or skills found", false)
+		a.setStatus("No MCP servers, plugins or skills found", false)
 		return
 	}
 	a.toolChoices, a.toolItems, a.toolTitle, a.toolCursor = choices, items, title, 0
@@ -39,7 +39,7 @@ func (a *App) openToolsModal(agent, title string) {
 func (a *App) openAccountTools(acct config.AccountConfig) {
 	switch {
 	case acct.Kind != config.KindACP && acct.Kind != config.KindCLI:
-		a.setStatus("API-key accounts get no MCP servers or skills", false)
+		a.setStatus("API-key accounts get no MCP servers, plugins or skills", false)
 	case acct.UseHostProfile:
 		a.setStatus(acct.Name+" uses your own agent setup; apx adds nothing", false)
 	default:
@@ -93,7 +93,7 @@ func (a *App) viewToolsModal() string {
 	innerW := cardW - 6
 	lines := []string{
 		a.styles.Title.Render("◆ Shared tools: " + a.toolTitle),
-		a.styles.Muted.Render("One choice covers all accounts. New MCP servers stay off."),
+		a.styles.Muted.Render("One choice covers all accounts. New MCP servers and plugins stay off."),
 		a.styles.Divider.Render(strings.Repeat("─", innerW)),
 	}
 	rows := clamp(a.height-12, 4, 30)
@@ -105,7 +105,10 @@ func (a *App) viewToolsModal() string {
 			box = "[x]"
 		}
 		kind, note := "MCP", strings.Join(item.Agents, ",")+"  "+item.Detail
-		if item.Kind == sharing.KindSkill {
+		switch item.Kind {
+		case sharing.KindPlugin:
+			kind = "plugin"
+		case sharing.KindSkill:
 			kind, note = "skill", ""
 		}
 		if item.Project {
@@ -114,7 +117,7 @@ func (a *App) viewToolsModal() string {
 		if item.State == sharing.New {
 			note = "new  " + note
 		}
-		row := truncate(fmt.Sprintf("%s %-5s %-24s %s", box, kind, truncate(item.Name, 24), note), innerW-2)
+		row := truncate(fmt.Sprintf("%s %-6s %-24s %s", box, kind, truncate(item.Name, 24), note), innerW-2)
 		if i == a.toolCursor {
 			lines = append(lines, a.styles.Selected.Width(innerW).Render("> "+row))
 		} else {

@@ -20,6 +20,7 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/plugins"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
 )
@@ -182,6 +183,22 @@ func (m *Manager) shareSkills(acct config.AccountConfig, profileDir string) {
 	}
 }
 
+// sharePlugins shares approved host plugins for this agent into its isolated
+// profile. Sandboxed and host-profile accounts never call this.
+func (m *Manager) sharePlugins(acct config.AccountConfig, profileDir string) {
+	if acct.UseHostProfile || acct.Sandbox != "" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		choices, _ := sharing.Load(m.dataDir)
+		err = plugins.ShareWithProfile(acct.Backend, home, profileDir, choices.AllowsPlugin)
+	}
+	if err != nil && m.logs != nil {
+		m.logs.Warn("cli", fmt.Sprintf("share plugins with %s/%s: %v", acct.Backend, acct.Name, err))
+	}
+}
+
 func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error) {
 	var sb strings.Builder
 	var sessionID string
@@ -232,6 +249,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		_ = os.MkdirAll(filepath.Join(profileDir, ".gemini"), 0o700)
 		extraEnv = desc.ExpandEnv(profileDir, acct.Name, acct.CustomEnv)
 		m.shareSkills(acct, profileDir)
+		m.sharePlugins(acct, profileDir)
 		if err := recoverProfileMCP(ctx, acct.Backend, profileDir); err != nil && m.logs != nil {
 			m.logs.Warn("cli", fmt.Sprintf("recover MCP servers for %s/%s: %v", acct.Backend, acct.Name, err))
 		}
