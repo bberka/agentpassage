@@ -169,6 +169,9 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 	if !strings.Contains(string(body), "AgentPassage Dashboard") {
 		t.Fatalf("expected AgentPassage Dashboard HTML")
 	}
+	if !strings.Contains(string(body), `<header id="topBar" class="hidden">`) {
+		t.Fatalf("expected dashboard navbar to start hidden before unlock")
+	}
 
 	req, _ = http.NewRequest("GET", ts.URL+"/admin/usage", nil)
 	req.Header.Set("Authorization", "Bearer "+cfg.Server.LocalKey)

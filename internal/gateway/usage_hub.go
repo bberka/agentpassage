@@ -87,7 +87,7 @@ const usageHubHTML = `<!doctype html>
 </style>
 </head>
 <body>
-<header>
+<header id="topBar" class="hidden">
   <div class="brand"><span class="pill">◆ apx</span> AgentPassage Dashboard</div>
   <div class="controls">
     <span id="liveDot" class="muted" style="font-size:12px;">localhost</span>
@@ -108,8 +108,8 @@ const usageHubHTML = `<!doctype html>
 </header>
 
 <div id="authBox" class="card hidden">
-  <h2 style="justify-content:center;">Local API Key Required</h2>
-  <p class="muted">Paste your local <code>apx_...</code> key (from the TUI Dashboard or <code>apx export-env</code>).</p>
+  <h2 style="justify-content:center;">API Key Required</h2>
+  <p class="muted">Paste your admin <code>apx_...</code> key (from the TUI Dashboard or <code>apx export-env</code>).</p>
   <input id="keyInput" type="password" placeholder="apx_...">
   <button id="unlockBtn" class="primary" style="width:100%;">Unlock Dashboard</button>
   <p id="authErr" class="muted" style="color:var(--err);margin-top:8px;"></p>
@@ -197,6 +197,7 @@ const fmtDur = ms => {
 const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function showAuth(msg) {
+  $('topBar').classList.add('hidden');
   $('app').classList.add('hidden');
   $('logoutBtn').classList.add('hidden');
   $('authBox').classList.remove('hidden');
@@ -205,6 +206,7 @@ function showAuth(msg) {
 
 function showApp() {
   $('authBox').classList.add('hidden');
+  $('topBar').classList.remove('hidden');
   $('app').classList.remove('hidden');
   $('logoutBtn').classList.remove('hidden');
 }
@@ -219,10 +221,10 @@ async function fetchData() {
       fetch('/admin/health', { headers: h }),
       fetch('/admin/quota', { headers: h }),
     ]);
-    if (uRes.status === 401 || sRes.status === 401) {
+    if (uRes.status === 401 || sRes.status === 401 || uRes.status === 403 || sRes.status === 403) {
       sessionStorage.removeItem('apx_key');
       apiKey = '';
-      showAuth('Invalid local API key.');
+      showAuth(uRes.status === 403 || sRes.status === 403 ? 'Admin API key required.' : 'Invalid API key.');
       return;
     }
     lastUsage = await uRes.json();
