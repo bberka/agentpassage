@@ -38,6 +38,7 @@ type Manager struct {
 	registry *descriptors.Registry
 	logs     *logbuf.Buffer
 	sessions map[string]cliSession // by "<accountID>:<sessionKey>"
+	silence  time.Duration
 }
 
 func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer) *Manager {
@@ -46,7 +47,22 @@ func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer) 
 		registry: reg,
 		logs:     logs,
 		sessions: make(map[string]cliSession),
+		silence:  config.DefaultAgentSilenceTimeout,
 	}
+}
+
+// SetSilenceTimeout sets how long a CLI agent may go without output. Zero
+// disables the limit.
+func (m *Manager) SetSilenceTimeout(limit time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.silence = limit
+}
+
+func (m *Manager) silenceTimeout() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.silence
 }
 
 func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, error) {
@@ -283,6 +299,17 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		extraEnv = append(extraEnv, env...)
 	}
 
+	var watch *backend.SilenceWatch
+	if limit := m.silenceTimeout(); limit > 0 {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		watch = backend.NewSilenceWatch(limit, func() {
+			cancel(backend.SilenceLimitError(limit))
+		})
+		defer watch.Stop()
+	}
+
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
@@ -312,6 +339,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		watch.Touch()
 		delta, sid, isFinalFallback := parseCLIOutputLine(desc.OutputFormat, line)
 		if sid != "" {
 			discoveredSID = sid
@@ -337,6 +365,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	waitErr := cmd.Wait()
 	if streamErr != nil {
 		return streamErr
+	}
+	if cause := context.Cause(ctx); errors.Is(cause, backend.ErrSilent) {
+		return backend.ClassifyAgentError(cause)
 	}
 	if waitErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {

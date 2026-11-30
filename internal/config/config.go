@@ -232,6 +232,27 @@ type ServerConfig struct {
 	LocalKey    string      `toml:"local_key"`
 	APIKeys     []ClientKey `toml:"api_keys,omitempty"`
 	AllowRemote bool        `toml:"allow_remote"`
+
+	// AgentSilenceTimeoutSeconds is how long an ACP or CLI agent turn may go
+	// without output before apx cancels it. Waiting on a permission prompt
+	// does not count. 0 uses DefaultAgentSilenceTimeout; a negative value
+	// never times out.
+	AgentSilenceTimeoutSeconds int `toml:"agent_silence_timeout_seconds,omitzero"`
+}
+
+// DefaultAgentSilenceTimeout is the silence limit used when the setting is 0.
+const DefaultAgentSilenceTimeout = 10 * time.Minute
+
+// AgentSilenceTimeout is how long an ACP or CLI agent turn may stay silent.
+// Zero disables the limit.
+func (s ServerConfig) AgentSilenceTimeout() time.Duration {
+	if s.AgentSilenceTimeoutSeconds < 0 {
+		return 0
+	}
+	if s.AgentSilenceTimeoutSeconds == 0 {
+		return DefaultAgentSilenceTimeout
+	}
+	return time.Duration(s.AgentSilenceTimeoutSeconds) * time.Second
 }
 
 type UIConfig struct {

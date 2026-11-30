@@ -102,7 +102,9 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	rtr := router.New(cfg)
 	pm := pool.NewManager(cfg.Accounts)
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
+	acpMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
+	cliMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,

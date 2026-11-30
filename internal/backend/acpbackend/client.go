@@ -40,6 +40,7 @@ type Manager struct {
 	logs         *logbuf.Buffer
 	toolActivity string
 	permHandler  PermissionHandler
+	silence      time.Duration
 	workers      map[string]*worker
 	starting     sync.Map // account ID -> *sync.Mutex held while its process starts
 }
@@ -53,8 +54,23 @@ func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer, 
 		registry:     reg,
 		logs:         logs,
 		toolActivity: toolActivity,
+		silence:      config.DefaultAgentSilenceTimeout,
 		workers:      make(map[string]*worker),
 	}
+}
+
+// SetSilenceTimeout sets how long a turn may go without output. Zero disables
+// the limit.
+func (m *Manager) SetSilenceTimeout(limit time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.silence = limit
+}
+
+func (m *Manager) silenceTimeout() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.silence
 }
 
 func (m *Manager) SetToolActivity(mode string) {
@@ -565,6 +581,9 @@ type worker struct {
 	streamMu sync.RWMutex
 	streams  map[string]func(json.RawMessage)
 
+	silenceMu sync.Mutex
+	silence   map[string]*backend.SilenceWatch // upstream sessionId -> active turn watch
+
 	sessMu          sync.Mutex
 	sessions        map[string]*acpSession
 	permByID        map[string]string            // upstream ACP sessionId -> per-request permissionMode override
@@ -623,6 +642,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		pending:         make(map[string]chan rpcMessage),
 		late:            make(map[string]func(rpcMessage)),
 		streams:         make(map[string]func(json.RawMessage)),
+		silence:         make(map[string]*backend.SilenceWatch),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
 		permHandlerByID: make(map[string]PermissionHandler),
@@ -830,6 +850,18 @@ var cancelWait = 5 * time.Second
 // for the agent to end the turn; cancelled says the agent ended it with stop
 // reason "cancelled", which leaves the session usable.
 func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res json.RawMessage, cancelled bool, err error) {
+	if limit := w.mgr.silenceTimeout(); limit > 0 {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		watch := backend.NewSilenceWatch(limit, func() {
+			cancel(backend.SilenceLimitError(limit))
+		})
+		w.setSilence(params.SessionID, watch)
+		defer w.clearSilence(params.SessionID, watch)
+		defer watch.Stop()
+	}
+
 	id, reply, err := w.send("session/prompt", params)
 	if err != nil {
 		return nil, false, err
@@ -842,9 +874,29 @@ func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res js
 		return res, false, err
 	case <-ctx.Done():
 	}
+	cause := context.Cause(ctx)
+	if errors.Is(cause, backend.ErrSilent) {
+		// The agent may still answer the cancel, but a stuck one does not get
+		// to keep its process.
+		_ = w.notify("session/cancel", sessionCancelParams{SessionID: params.SessionID})
+		timer := time.NewTimer(cancelWait)
+		defer timer.Stop()
+		select {
+		case resp, ok := <-reply:
+			var end sessionPromptResult
+			if raw, err := replyResult(resp, ok); err == nil && json.Unmarshal(raw, &end) == nil {
+				cancelled = strings.EqualFold(end.StopReason, "cancelled")
+			}
+		case <-w.doneCh:
+		case <-timer.C:
+			w.abandon(id)
+			w.close()
+		}
+		return nil, false, cause
+	}
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		w.abandon(id)
-		return nil, false, ctx.Err()
+		return nil, false, cause
 	}
 	_ = w.notify("session/cancel", sessionCancelParams{SessionID: params.SessionID})
 	timer := time.NewTimer(cancelWait)
@@ -859,7 +911,39 @@ func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res js
 	case <-timer.C:
 		w.abandon(id)
 	}
-	return nil, cancelled, ctx.Err()
+	return nil, cancelled, cause
+}
+
+func (w *worker) setSilence(sessionID string, watch *backend.SilenceWatch) {
+	w.silenceMu.Lock()
+	w.silence[sessionID] = watch
+	w.silenceMu.Unlock()
+}
+
+func (w *worker) clearSilence(sessionID string, watch *backend.SilenceWatch) {
+	w.silenceMu.Lock()
+	if w.silence[sessionID] == watch {
+		delete(w.silence, sessionID)
+	}
+	w.silenceMu.Unlock()
+}
+
+func (w *worker) silenceWatch(sessionID string) *backend.SilenceWatch {
+	w.silenceMu.Lock()
+	defer w.silenceMu.Unlock()
+	return w.silence[sessionID]
+}
+
+func (w *worker) touchSilence(sessionID string) {
+	w.silenceWatch(sessionID).Touch()
+}
+
+func (w *worker) pauseSilence(sessionID string) {
+	w.silenceWatch(sessionID).Pause()
+}
+
+func (w *worker) resumeSilence(sessionID string) {
+	w.silenceWatch(sessionID).Resume()
 }
 
 func hasCapability(raw json.RawMessage) bool {
@@ -913,6 +997,7 @@ func (w *worker) readStdout(r io.Reader) {
 		case "session/update":
 			var p sessionUpdateParams
 			if err := json.Unmarshal(msg.Params, &p); err == nil {
+				w.touchSilence(p.SessionID)
 				w.noteCommands(p.SessionID, p.Update)
 				w.noteConfigOptions(p.SessionID, p.Update)
 				w.streamMu.RLock()
@@ -924,6 +1009,9 @@ func (w *worker) readStdout(r io.Reader) {
 			}
 
 		case "session/request_permission":
+			var p permissionParams
+			_ = json.Unmarshal(msg.Params, &p)
+			w.pauseSilence(p.SessionID)
 			go w.handlePermission(msg)
 
 		default:
@@ -961,6 +1049,7 @@ func (w *worker) readStderr(r io.Reader) {
 func (w *worker) handlePermission(msg rpcMessage) {
 	var p permissionParams
 	_ = json.Unmarshal(msg.Params, &p)
+	defer w.resumeSilence(p.SessionID)
 	acct := w.account()
 
 	opts := make([]backend.PermissionOption, 0, len(p.Options))
