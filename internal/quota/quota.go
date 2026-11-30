@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/usage"
 )
 
@@ -375,8 +375,8 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 		secretKey = f.getSecret(acct.ID)
 	}
 
-	if acct.Sandbox != "" && acct.Backend != "claude" && (acct.Kind == config.KindACP || acct.Kind == config.KindCLI) {
-		// The check would start the agent, and only Claude can be sandboxed.
+	if acct.Sandbox != "" && sandbox.Unsupported(acct.Backend, nil) != "" && (acct.Kind == config.KindACP || acct.Kind == config.KindCLI) {
+		// The check would start the agent, which cannot be sandboxed.
 		q.Source = "local-tracked"
 		q.Error = "sandbox not supported for this agent yet"
 		return q
@@ -716,8 +716,7 @@ func fetchCodexQuota(ctx context.Context, acct config.AccountConfig, dataDir str
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(qctx, bin, "app-server")
-	env := os.Environ()
+	env := checkEnv(acct)
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -728,6 +727,11 @@ func fetchCodexQuota(ctx context.Context, acct config.AccountConfig, dataDir str
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
 	}
+	argv, env, err := sandboxed(acct, dataDir, []string{bin, "app-server"}, env)
+	if err != nil {
+		return AccountQuota{}, err
+	}
+	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
@@ -789,7 +793,7 @@ func fetchCodexQuota(ctx context.Context, acct config.AccountConfig, dataDir str
 // --- Grok: billing endpoint, then `grok usage --json` ---
 
 func fetchGrokQuota(ctx context.Context, acct config.AccountConfig, dataDir string) (AccountQuota, error) {
-	env := os.Environ()
+	env := checkEnv(acct)
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -814,7 +818,11 @@ func fetchGrokQuota(ctx context.Context, acct config.AccountConfig, dataDir stri
 	}
 	qctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(qctx, bin, "usage", "--json")
+	argv, env, err := sandboxed(acct, dataDir, []string{bin, "usage", "--json"}, env)
+	if err != nil {
+		return AccountQuota{}, billErr
+	}
+	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

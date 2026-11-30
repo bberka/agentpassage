@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,46 @@ func TestLoadErrorHidesFileContent(t *testing.T) {
 	write(t, filepath.Join(home, ".grok/config.toml"), `token = "s3cret`)
 	if _, err := Load(home, "grok", ""); err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// An agent in a sandbox gets the user's servers without `apx mcp`, which
+// needs the apx folder, and without the session bus address, which the
+// sandbox keeps the agent away from.
+func TestSandboxedServersLoseTheBuiltInAndTheSessionBus(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+	servers := WithBuiltIn(map[string]server{
+		"files":  {Command: "no-such-program-apx-test", Args: []string{"/srv/files"}},
+		"remote": {URL: "https://mcp.example.com/mcp"},
+	})
+	env := func(merged []any, name string) map[string]string {
+		for _, raw := range merged {
+			if s := raw.(map[string]any); s["name"] == name {
+				out := map[string]string{}
+				for _, kv := range s["env"].([]map[string]string) {
+					out[kv["name"]] = kv["value"]
+				}
+				return out
+			}
+		}
+		return nil
+	}
+	caps := Capabilities{HTTP: true}
+	plain := Merge(nil, servers, caps)
+	if env(plain, "files")["DBUS_SESSION_BUS_ADDRESS"] == "" || env(plain, BuiltInName) == nil || len(plain) != 3 {
+		t.Fatalf("without a sandbox the servers changed: %v", plain)
+	}
+	boxed := Merge(nil, Sandboxed(servers), caps)
+	if len(boxed) != 2 || env(boxed, BuiltInName) != nil {
+		t.Errorf("sandboxed servers = %v, want the two user servers without %s", boxed, BuiltInName)
+	}
+	got := env(boxed, "files")
+	if _, has := got["DBUS_SESSION_BUS_ADDRESS"]; has || got["HOME"] == "" {
+		t.Errorf("sandboxed server environment = %v, want the home folder and no session bus", got)
+	}
+	// What the sandbox has to let the agent read: local programs only.
+	commands := Commands(servers)
+	if len(commands) != 1 || !slices.Equal(commands[0], []string{"no-such-program-apx-test", "/srv/files"}) {
+		t.Errorf("Commands = %v, want the one local server", commands)
 	}
 }

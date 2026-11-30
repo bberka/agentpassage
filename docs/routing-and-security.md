@@ -189,11 +189,31 @@ So `bwrap` on Linux 6.12 or newer closes both, and `landlock` closes the socket 
 Inside the sandbox the agent can:
 
 - write its own profile folder and the folders in `sandbox_folders`;
-- read the system folders (`/usr`, `/etc`, `/opt` and the like), the program it runs from (for a Node adapter: the adapter's package and `node`, even when they are under your home folder) and the folders in `sandbox_read_folders`.
+- read the system folders (`/usr`, `/etc`, `/opt` and the like), the program it runs from (for a Node adapter: the adapter's package and `node`, even when they are under your home folder) and the folders in `sandbox_read_folders`;
+- read, but not change, the skills and local MCP servers you share with accounts (see below).
 
 It cannot read or write the rest of your home folder, including `~/.ssh` and other agents' sign-ins. In the apx folder it reaches only its own profile, `profiles/<backend>/<account>/`: not `config.toml`, `secrets.json` or another account's profile.
 
 The agent also starts with a short list of environment variables instead of yours: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `TZ`, `TMPDIR`, the proxy variables (`HTTPS_PROXY` and the like), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, what apx sets for the agent and the account's `custom_env`. `SSH_AUTH_SOCK`, the desktop session variables and tokens exported in your shell are dropped. It runs in a terminal session of its own, so it has no terminal to send input to through the terminal device, and it is killed when apx stops. Typing into a terminal window through the X server is a separate route; see the table above.
+
+Which accounts can be sandboxed:
+
+| Agent | ACP account | CLI account |
+|---|---|---|
+| Claude, Codex, agy, Grok | yes | yes |
+| OpenCode | no | no: it hands its work to a background service that runs outside the sandbox |
+| Any other agent, custom commands | no | no: the files they need are not mapped |
+
+An account that cannot be sandboxed is refused with "sandbox not supported for this agent yet" and the reason, and its usage check does not start the agent. An agent that apx would start through `npx` or `uvx` is refused too, because those download into your home folder; this happens to a Grok ACP account when the `grok` command is not installed. Usage checks and the account test in the Accounts screen start the agent's own program, so for a sandboxed account they run inside its sandbox as well.
+
+**Shared skills and MCP servers.** A sandboxed account gets the same skills and MCP servers as any other account: the skills that are switched on and the MCP servers you approved in the Tools screen. Both live under your home folder, so apx lets the agent read exactly these and nothing around them:
+
+- each shared skill's folder;
+- for each approved MCP server that runs as a local program: the program's files (found the same way as the agent's own), and each file or folder its arguments name. For a script that is its project folder, found by a `package.json`, `pyproject.toml`, `go.mod` or `Cargo.toml` up to three levels above it, or else the script's own folder.
+
+None of it is writable. A skill or server file is left out, and logged, when it is your home folder or above it, when it holds or is inside the apx folder or a socket folder, or when it is reached through a link kept in one of the account's `sandbox_folders`: the agent can write there and could point the link at any file. Other accounts' profiles and `secrets.json` stay unreadable either way.
+
+What an MCP server still cannot do inside the sandbox: write outside the profile and `sandbox_folders`, read its own settings under your home folder unless you list that folder in `sandbox_read_folders`, reach the session bus, or download itself (`npx -y some-server` fails; install the server instead). `apx mcp`, apx's own server, is not given to a sandboxed account because it needs the apx folder. MCP servers the host sends are passed on as before; a local one starts inside the sandbox and fails if it needs files outside it. Remote (HTTP) servers work as they do without a sandbox.
 
 | | `landlock` | `bwrap` |
 |---|---|---|
@@ -207,19 +227,21 @@ The agent also starts with a short list of environment variables instead of your
 Rules:
 
 - If the sandbox can't be used (old kernel, `bwrap` missing, user namespaces restricted, macOS or Windows), apx refuses to start the agent and says why. It never starts it without the sandbox.
-- A session whose working folder is outside `sandbox_folders` is refused. One agent process serves every session of an account and its rules are fixed when it starts, so list each folder the account works in.
+- A session whose working folder is outside `sandbox_folders` is refused. One agent process serves every session of an ACP account and its rules are fixed when it starts, so list each folder the account works in. A CLI account starts one process per request, in the request's folder, and that folder has to be listed too.
 - An unknown `sandbox` value stops `config.toml` from loading.
 - A folder in `sandbox_folders` or `sandbox_read_folders` is refused when it is your home folder or above it (`~`, `/home`, `/`), or when it holds or is inside the apx folder. Either would open what the sandbox protects.
 - A folder is also refused when it is, holds or is inside `/run/user/<uid>` or `$XDG_RUNTIME_DIR`, or is `/run`, `/var/run`, `/dev`, `/proc` or `/sys` or inside one. The session bus, the SSH agent, container daemons and other terminals are files there. Mounted disks under `/run/media` and `/run/mount` are allowed.
 - `use_host_profile` cannot be combined with a sandbox; the account is refused.
-- Changing these settings replaces the account's running agent process on its next request.
+- Changing these settings replaces the account's running agent process on its next request. So does sharing a new skill or approving a new local MCP server, or removing one: the process can read only what was shared when it started.
 
 Limits today:
 
-- Only Claude and Codex ACP accounts (`backend = "claude"` or `"codex"`, kind `acp`) can be sandboxed. Any other account with `sandbox` set is refused with "sandbox not supported for this agent yet", and its usage check is skipped. For Codex the adapter's npm package (`@agentclientprotocol/codex-acp`) and the sibling packages it loads, `@openai/codex` with the codex binary among them, are found wherever the `codex-acp` command points, including a Node version manager's or a tool's own install tree.
-- A sandboxed account gets no shared skills and none of your own MCP servers, because both live in the home folder it is kept out of. MCP servers the host sends are still passed on; a local one starts inside the sandbox and fails if it needs files outside it.
+- For Codex ACP the adapter's npm package (`@agentclientprotocol/codex-acp`) and the sibling packages it loads, `@openai/codex` with the codex binary among them, are found wherever the `codex-acp` command points, including a Node version manager's or a tool's own install tree.
+- A sandboxed account gets no shared plugins. They live under your home folder and nothing makes them readable yet; skills and approved local MCP servers are shared.
+- Codex also reads `~/.agents/skills` by itself. A sandboxed Codex account cannot, and gets only the skills apx links into its profile.
+- For an ACP account the MCP servers Claude keeps for a single project are not made readable, because one process serves every folder; a CLI account gets them for the folder it runs in.
 - Tools the agent runs (git, compilers, package managers) see the same limits. A tool that needs a folder under your home, such as `~/.gitconfig` or `~/go`, needs it in `sandbox_read_folders`.
 - A tool that needs a variable outside the list above does not get it; set it per account in `custom_env`.
 - With `landlock` on a kernel older than Landlock version 9, sockets in `/run/user` such as the SSH agent stay reachable if the agent knows their path. The agent no longer gets `SSH_AUTH_SOCK`, but the path is easy to guess.
-- Signing in from the Accounts screen runs the agent's login command outside the sandbox, with your full environment, for ACP and CLI accounts alike. A CLI account with `sandbox` set can sign in but is refused when used.
-- Not checked yet: a signed-in account running a real turn with tool use. Only starting the agent and opening a session were checked.
+- Signing in from the Accounts screen runs the agent's login command outside the sandbox, with your full environment, for ACP and CLI accounts alike.
+- Not checked yet: a signed-in account running a real turn with tool use, a skill or an MCP server. Checked with real agents: Claude, Codex, agy and Grok start and answer up to the sign-in prompt under both modes, as ACP agents and from their command line. The file rules themselves are covered by tests with stand-in programs.

@@ -34,6 +34,9 @@ type server struct {
 	Enabled        *bool             `toml:"enabled"`
 	Disabled       bool              `json:"disabled"`
 	HTTPURL        string            `json:"httpUrl"` // Gemini's streamable HTTP address; its "url" is SSE
+
+	// sandboxed marks a server for an agent in a sandbox: see Sandboxed.
+	sandboxed bool
 }
 
 // hostAgents lists every agent whose MCP config Load can read. An empty agent
@@ -196,20 +199,56 @@ func Merge(sent []any, servers map[string]server, caps Capabilities) []any {
 		if args == nil {
 			args = []string{}
 		}
-		out = append(out, map[string]any{"name": name, "command": command, "args": args, "env": pairs(userEnv(s.Env))})
+		out = append(out, map[string]any{"name": name, "command": command, "args": args, "env": pairs(userEnv(s.Env, s.sandboxed))})
+	}
+	return out
+}
+
+// Sandboxed returns the servers an agent in a sandbox may be given. `apx mcp`
+// is left out, because it needs the apx folder the sandbox keeps the agent
+// out of, and the others are started without the session bus address.
+func Sandboxed(servers map[string]server) map[string]server {
+	out := make(map[string]server, len(servers))
+	for name, s := range servers {
+		if isBuiltIn(name, s) {
+			continue
+		}
+		s.sandboxed = true
+		out[name] = s
+	}
+	return out
+}
+
+// Commands lists the command and arguments of each server that runs as a
+// local program, sorted by server name. The command is the file apx would
+// start, as in Merge.
+func Commands(servers map[string]server) [][]string {
+	var out [][]string
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		s := servers[name]
+		if s.Command == "" || cmp.Or(s.URL, s.ServerURL) != "" || isBuiltIn(name, s) {
+			continue
+		}
+		command := s.Command
+		if path, err := exec.LookPath(command); err == nil {
+			command = path
+		}
+		out = append(out, append([]string{command}, s.Args...))
 	}
 	return out
 }
 
 // userEnv restores the user's own home for a server, which would otherwise
-// inherit the agent's isolated one and lose its settings and sign-ins.
-func userEnv(configured map[string]string) map[string]string {
+// inherit the agent's isolated one and lose its settings and sign-ins. A
+// sandboxed server does not get the session bus: the sandbox exists to keep
+// the agent, and what it starts, away from it.
+func userEnv(configured map[string]string, sandboxed bool) map[string]string {
 	env := make(map[string]string)
 	if home, err := os.UserHomeDir(); err == nil {
 		env["HOME"] = home
 		env["XDG_CONFIG_HOME"] = cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
 	}
-	if bus := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); bus != "" {
+	if bus := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); bus != "" && !sandboxed {
 		env["DBUS_SESSION_BUS_ADDRESS"] = bus
 	}
 	maps.Copy(env, configured)

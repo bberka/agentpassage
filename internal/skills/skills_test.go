@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -118,5 +119,55 @@ func TestOtherAgentsGetTheSkillsTheirProfileHides(t *testing.T) {
 				t.Errorf("%s profile lacks %s: %v", agent, w, err)
 			}
 		}
+	}
+}
+
+// A sandboxed agent is allowed to read exactly the folders that get linked
+// into its profile: the list is made from the user's folders, without the
+// skills that are switched off.
+func TestSharedFoldersListsWhatShareWithProfileLinks(t *testing.T) {
+	home, profile := t.TempDir(), t.TempDir()
+	for _, f := range []string{
+		".claude/skills/own/SKILL.md",
+		".claude/skills/both/SKILL.md",
+		".agents/skills/both/SKILL.md",
+		".agents/skills/common/SKILL.md",
+		".agents/skills/off/SKILL.md",
+		".agents/skills/not-a-skill/README.md",
+	} {
+		path := filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("---\nname: "+filepath.Base(filepath.Dir(path))+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	off := []string{"off"}
+	got := SharedFolders("claude", home, off)
+	want := []string{
+		filepath.Join(home, ".claude/skills/both"),
+		filepath.Join(home, ".claude/skills/own"),
+		filepath.Join(home, ".agents/skills/common"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SharedFolders = %v, want %v", got, want)
+	}
+	if err := ShareWithProfile("claude", home, profile, off); err != nil {
+		t.Fatal(err)
+	}
+	var linked []string
+	entries, _ := os.ReadDir(filepath.Join(profile, "skills"))
+	for _, e := range entries {
+		target, err := os.Readlink(filepath.Join(profile, "skills", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked = append(linked, target)
+	}
+	slices.Sort(linked)
+	slices.Sort(want)
+	if !slices.Equal(linked, want) {
+		t.Errorf("linked = %v, want the shared folders %v", linked, want)
 	}
 }

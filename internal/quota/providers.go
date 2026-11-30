@@ -199,6 +199,43 @@ type claudeLogSummary struct {
 	ScannedOK bool
 }
 
+// checkEnv is the environment a usage check starts the account's own program
+// with, before the profile's variables are added. A sandboxed account's
+// program inherits only what sandbox.Env allows.
+func checkEnv(acct config.AccountConfig) []string {
+	if acct.Sandbox != "" {
+		return sandbox.Env(os.Environ())
+	}
+	return os.Environ()
+}
+
+// sandboxed puts the program a usage check starts into the account's
+// sandbox, as its turns run: the check starts the agent's own program on the
+// account's profile. Without a sandbox setting argv and env come back as they
+// are. An error means the program must not be started.
+func sandboxed(acct config.AccountConfig, dataDir string, argv, env []string) ([]string, []string, error) {
+	if acct.Sandbox == "" {
+		return argv, env, nil
+	}
+	pdir := ""
+	if !acct.UseHostProfile {
+		var err error
+		if pdir, err = config.ProfileDir(dataDir, acct.Backend, acct.Name); err != nil {
+			return nil, nil, err
+		}
+	}
+	wrapped, extra, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: dataDir, ProfileDir: pdir}, argv)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, kv := range extra {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env = setEnvVar(env, k, v)
+		}
+	}
+	return wrapped, env, nil
+}
+
 func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir string) (AccountQuota, error) {
 	bin, err := exec.LookPath("claude-agent-acp")
 	if err != nil {
@@ -209,10 +246,7 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 
 	argv := []string{bin}
 	sessionDir := os.TempDir()
-	env := os.Environ()
-	if acct.Sandbox != "" {
-		env = sandbox.Env(env)
-	}
+	env := checkEnv(acct)
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -222,23 +256,15 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 		env = setEnvVar(env, "HOME", pdir)
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
 		if acct.Sandbox != "" {
-			// The check runs the agent, so it gets the account's sandbox too.
-			wrapped, extra, err := sandbox.AgentCommand(string(acct.Sandbox), dataDir, pdir, acct.SandboxFolders, acct.SandboxReadFolders, argv)
-			if err != nil {
-				return AccountQuota{}, err
-			}
-			argv, sessionDir = wrapped, pdir
-			for _, kv := range extra {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					env = setEnvVar(env, k, v)
-				}
-			}
+			sessionDir = pdir // the session's folder has to be one the agent can reach
 		}
-	} else if acct.Sandbox != "" {
-		return AccountQuota{}, errors.New("a sandboxed account cannot use your own agent profile")
 	}
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
+	}
+	argv, env, err = sandboxed(acct, dataDir, argv, env)
+	if err != nil {
+		return AccountQuota{}, err
 	}
 	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
 	cmd.Env = env
@@ -870,13 +896,7 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	qctx, cancel := context.WithTimeout(ctx, agyUsageTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(qctx, bin, "--print", "/usage", "--output-format", "json")
-	cmd.WaitDelay = time.Second      // don't wait on pipes held open by agy's children
-	cmd.Stdin = bytes.NewReader(nil) // never hang waiting for interactive auth code
-	env := os.Environ()
-	if acct.Sandbox != "" {
-		env = sandbox.Env(env)
-	}
+	env := checkEnv(acct)
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -890,6 +910,13 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
 	}
+	argv, env, err := sandboxed(acct, dataDir, []string{bin, "--print", "/usage", "--output-format", "json"}, env)
+	if err != nil {
+		return AccountQuota{}, false, err
+	}
+	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second      // don't wait on pipes held open by agy's children
+	cmd.Stdin = bytes.NewReader(nil) // never hang waiting for interactive auth code
 	cmd.Env = env
 
 	var stdout, stderr bytes.Buffer

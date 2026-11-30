@@ -45,7 +45,11 @@ func (m *Manager) hostMCP(ctx context.Context, acct config.AccountConfig, profil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		warn(err)
 	}
-	data, err := hostmcp.CLIConfig(acct.Backend, hostmcp.Keep(servers, choices.Allows))
+	servers = hostmcp.Keep(servers, choices.Allows)
+	if acct.Sandbox != "" {
+		servers = hostmcp.Sandboxed(servers)
+	}
+	data, err := hostmcp.CLIConfig(acct.Backend, servers)
 	if err != nil {
 		warn(err)
 		return

@@ -83,27 +83,31 @@ func fetchGrokBilling(ctx context.Context, acct config.AccountConfig, dataDir st
 	}
 	refreshed := false
 	if !exp.IsZero() && time.Until(exp) < time.Minute {
-		if t, _, rerr := refreshGrokLogin(ctx, home, env); rerr == nil {
+		if t, _, rerr := refreshGrokLogin(ctx, acct, dataDir, home, env); rerr == nil {
 			token, refreshed = t, true
 		}
 	}
 	q, status, err := getGrokBilling(ctx, token)
 	if status == http.StatusUnauthorized && !refreshed {
-		if t, _, rerr := refreshGrokLogin(ctx, home, env); rerr == nil {
+		if t, _, rerr := refreshGrokLogin(ctx, acct, dataDir, home, env); rerr == nil {
 			q, _, err = getGrokBilling(ctx, t)
 		}
 	}
 	return q, err
 }
 
-func refreshGrokLogin(ctx context.Context, home string, env []string) (string, time.Time, error) {
+func refreshGrokLogin(ctx context.Context, acct config.AccountConfig, dataDir, home string, env []string) (string, time.Time, error) {
 	bin, err := exec.LookPath("grok")
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("grok binary not on PATH")
 	}
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(rctx, bin, "models")
+	argv, env, err := sandboxed(acct, dataDir, []string{bin, "models"}, env)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	cmd := exec.CommandContext(rctx, argv[0], argv[1:]...)
 	cmd.Env = env
 	_ = cmd.Run()
 	return readGrokToken(home)
