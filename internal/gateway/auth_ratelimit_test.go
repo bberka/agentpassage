@@ -1,0 +1,137 @@
+package gateway
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/bberka/agentpassage/internal/config"
+)
+
+func authTestServer(clock *time.Time) *Server {
+	cfg := config.Default()
+	cfg.Server.LocalKey = "admin-key"
+	cfg.Server.APIKeys = []config.ClientKey{{ID: "client", Name: "client", Key: "client-key"}}
+	s := &Server{cfg: cfg}
+	s.authLimiter = newAuthLimiter(func() time.Time { return *clock })
+	return s
+}
+
+func authCall(s *Server, wrap func(http.HandlerFunc) http.HandlerFunc, remote, key string) *httptest.ResponseRecorder {
+	h := wrap(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.RemoteAddr = remote
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	return rec
+}
+
+func TestAuthLimiterBlocksRepeatedBadKeys(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	for i := 0; i < authMaxFailures; i++ {
+		if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "wrong"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	rec := authCall(s, s.withAuth, "203.0.113.9:5000", "wrong")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want 429", rec.Code)
+	}
+	wait, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	if err != nil || wait <= 0 || wait > int(authBlockFor.Seconds()) {
+		t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+	if rec := authCall(s, s.withAuth, "198.51.100.7:5000", "client-key"); rec.Code != http.StatusOK {
+		t.Fatalf("other IP = %d, want 200", rec.Code)
+	}
+}
+
+func TestAuthLimiterReleasesAfterBlock(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	for i := 0; i < authMaxFailures; i++ {
+		authCall(s, s.withAuth, "203.0.113.9:5000", "wrong")
+	}
+	clock = clock.Add(authBlockFor + time.Second)
+	if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusOK {
+		t.Fatalf("after block = %d, want 200", rec.Code)
+	}
+}
+
+func TestAuthLimiterValidKeyClearsFailures(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	for i := 0; i < authMaxFailures-1; i++ {
+		authCall(s, s.withAuth, "203.0.113.9:5000", "wrong")
+	}
+	if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusOK {
+		t.Fatalf("valid key = %d, want 200", rec.Code)
+	}
+	for i := 0; i < authMaxFailures-1; i++ {
+		if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "wrong"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d after clear = %d, want 401", i+1, rec.Code)
+		}
+	}
+}
+
+func TestAdminAuthFailuresCount(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	for i := 0; i < authMaxFailures; i++ {
+		if rec := authCall(s, s.withAdminAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusForbidden {
+			t.Fatalf("attempt %d = %d, want 403", i+1, rec.Code)
+		}
+	}
+	if rec := authCall(s, s.withAdminAuth, "203.0.113.9:5000", "admin-key"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked admin = %d, want 429", rec.Code)
+	}
+}
+
+func TestClientIPTrustsProxyHeadersOnlyFromLoopback(t *testing.T) {
+	cases := []struct {
+		name   string
+		remote string
+		cf     string
+		xff    string
+		want   string
+	}{
+		{"loopback uses CF", "127.0.0.1:5000", "198.51.100.4", "203.0.113.1, 10.0.0.1", "198.51.100.4"},
+		{"loopback falls back to XFF", "127.0.0.1:5000", "", "203.0.113.5, 10.0.0.1", "203.0.113.5"},
+		{"ipv6 loopback uses CF", "[::1]:5000", "198.51.100.6", "", "198.51.100.6"},
+		{"remote ignores spoofed headers", "192.0.2.50:5000", "198.51.100.7", "203.0.113.8", "192.0.2.50"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.RemoteAddr = tc.remote
+		if tc.cf != "" {
+			req.Header.Set("CF-Connecting-IP", tc.cf)
+		}
+		if tc.xff != "" {
+			req.Header.Set("X-Forwarded-For", tc.xff)
+		}
+		if got := clientIP(req); got != tc.want {
+			t.Errorf("%s: clientIP = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAuthLimiterMapIsBounded(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	l := newAuthLimiter(func() time.Time { return clock })
+	l.maxEntries = 32
+	for i := 0; i < 500; i++ {
+		l.recordFailure("198.51.100." + strconv.Itoa(i))
+	}
+	l.mu.Lock()
+	size := len(l.failures)
+	l.mu.Unlock()
+	if size > l.maxEntries {
+		t.Fatalf("map size = %d, want <= %d", size, l.maxEntries)
+	}
+}

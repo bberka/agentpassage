@@ -80,6 +80,8 @@ type Server struct {
 	cache         *cache.Store
 	// now is the clock for client key spend caps and periodic probes; tests replace it.
 	now func() time.Time
+	// authLimiter blocks IPs that repeat bad API keys.
+	authLimiter *authLimiter
 	// lastEffortProbe tracks when each ACP account last completed an effort probe (guarded by s.mu).
 	lastEffortProbe map[string]time.Time
 
@@ -116,6 +118,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		logs:            logs,
 		usage:           usageTrk,
 		now:             time.Now,
+		authLimiter:     newAuthLimiter(time.Now),
 		lastEffortProbe: make(map[string]time.Time),
 		privacy:         privacy.NewFilter(cfg.Privacy),
 		alerts:          alerts.New(cfg.Alerts),
@@ -1141,28 +1144,64 @@ func principalFromContext(ctx context.Context) *authPrincipal {
 	return p
 }
 
+// authBlock reports a rate-limit wait for the IP, tolerating a server built
+// without a limiter (tests that never reach auth).
+func (s *Server) authBlock(ip string) (time.Duration, bool) {
+	if s.authLimiter == nil {
+		return 0, false
+	}
+	return s.authLimiter.block(ip)
+}
+
+func (s *Server) authFail(ip string) {
+	if s.authLimiter != nil {
+		s.authLimiter.recordFailure(ip)
+	}
+}
+
+func (s *Server) authPass(ip string) {
+	if s.authLimiter != nil {
+		s.authLimiter.clear(ip)
+	}
+}
+
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if wait, blocked := s.authBlock(ip); blocked {
+			s.blockedResponse(w, r, wait)
+			return
+		}
 		p, ok := s.authenticateRequest(r)
 		if !ok {
+			s.authFail(ip)
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "Invalid or missing apx API key.")
 			return
 		}
+		s.authPass(ip)
 		next(w, r.WithContext(context.WithValue(r.Context(), authCtxKey{}, p)))
 	}
 }
 
 func (s *Server) withAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if wait, blocked := s.authBlock(ip); blocked {
+			s.blockedResponse(w, r, wait)
+			return
+		}
 		p, ok := s.authenticateRequest(r)
 		if !ok {
+			s.authFail(ip)
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "Invalid or missing apx API key.")
 			return
 		}
 		if p.Role != config.KeyRoleAdmin {
+			s.authFail(ip)
 			writeOpenAIError(w, http.StatusForbidden, "insufficient_scope", "This API key has 'client' role; admin endpoints require an 'admin' key.")
 			return
 		}
+		s.authPass(ip)
 		next(w, r.WithContext(context.WithValue(r.Context(), authCtxKey{}, p)))
 	}
 }
