@@ -237,6 +237,7 @@ Rules:
 Limits today:
 
 - For Codex ACP the adapter's npm package (`@agentclientprotocol/codex-acp`) and the sibling packages it loads, `@openai/codex` with the codex binary among them, are found wherever the `codex-acp` command points, including a Node version manager's or a tool's own install tree.
+- A sandboxed account gets no shared plugins. They live under your home folder and nothing makes them readable yet; skills and approved local MCP servers are shared.
 - Codex also reads `~/.agents/skills` by itself. A sandboxed Codex account cannot, and gets only the skills apx links into its profile.
 - For an ACP account the MCP servers Claude keeps for a single project are not made readable, because one process serves every folder; a CLI account gets them for the folder it runs in.
 - Tools the agent runs (git, compilers, package managers) see the same limits. A tool that needs a folder under your home, such as `~/.gitconfig` or `~/go`, needs it in `sandbox_read_folders`.

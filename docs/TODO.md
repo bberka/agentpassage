@@ -36,7 +36,6 @@
 
 ## Agent profiles
 
-- Share Claude and Codex plugins.
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
 
 ## Cleanup

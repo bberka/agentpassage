@@ -25,6 +25,7 @@ import (
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/plugins"
 	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
@@ -383,9 +384,14 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 	}
 	mcpServers := req.MCPServers
 	if !acct.UseHostProfile {
-		// Each request, so skills and MCP servers added later are picked up.
+		// Each request, so skills, plugins and MCP servers added later are picked up.
 		if dir, err := config.ProfileDir(m.dataDir, acct.Backend, acct.Name); err == nil {
 			m.shareSkills(acct, dir)
+			// A sandboxed agent cannot read plugins: they live in the home
+			// folder it is kept out of, and nothing makes them readable.
+			if acct.Sandbox == "" {
+				m.sharePlugins(acct, dir)
+			}
 		}
 		if req.HostTools {
 			mcpServers = m.withHostMCP(mcpServers, acct, cwd, w.mcpCaps)
@@ -439,6 +445,21 @@ func (m *Manager) shareSkills(acct config.AccountConfig, profileDir string) {
 	}
 }
 
+// sharePlugins shares approved host plugins for this agent into its isolated
+// profile. Sandboxed and host-profile accounts never call this.
+func (m *Manager) sharePlugins(acct config.AccountConfig, profileDir string) {
+	if acct.UseHostProfile || acct.Sandbox != "" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		err = plugins.ShareWithProfile(acct.Backend, home, profileDir, m.choices().AllowsPlugin)
+	}
+	if err != nil && m.logs != nil {
+		m.logs.Warn("acp", fmt.Sprintf("share plugins with %s/%s: %v", acct.Backend, acct.Name, err))
+	}
+}
+
 // getOrStartWorker returns the account's running agent process, starting one if
 // needed. hostTools says whether a new process may use the user's MCP servers.
 func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfig, hostTools bool) (*worker, error) {
@@ -488,6 +509,9 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 		// Ensure standard subdirs used by profile flags/env exist.
 		_ = os.MkdirAll(filepath.Join(profileDir, ".gemini"), 0o700)
 		_ = os.MkdirAll(filepath.Join(profileDir, ".config"), 0o700)
+		if acct.Sandbox == "" {
+			m.sharePlugins(acct, profileDir)
+		}
 
 		argv = desc.ExpandCommand(profileDir, acct.CustomCommand)
 		extraEnv = desc.ExpandEnv(profileDir, acct.CustomEnv)

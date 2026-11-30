@@ -38,7 +38,7 @@ func TestNewMCPServerIsReviewedOnStart(t *testing.T) {
 	app.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	view := app.View()
-	if app.modal != modalTools || !strings.Contains(view, "1 new MCP server to review") || !strings.Contains(view, "[ ] MCP   browse") || !strings.Contains(view, "on/off") {
+	if app.modal != modalTools || !strings.Contains(view, "1 new tool to review") || !strings.Contains(view, "[ ] MCP    browse") || !strings.Contains(view, "on/off") {
 		t.Fatalf("modal %v:\n%s", app.modal, view)
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})

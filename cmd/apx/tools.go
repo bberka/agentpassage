@@ -12,13 +12,19 @@ import (
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
-const toolsUsage = "usage: apx tools [list] [--json] | apx tools on|off <name>... [--skill]"
+const toolsUsage = "usage: apx tools [list] [--json] | apx tools on|off <name>... [--skill | --plugin]"
 
-// cmdTools lists the MCP servers and skills accounts get, and changes them.
+// cmdTools lists the MCP servers, plugins and skills accounts get, and changes them.
 func cmdTools(args []string) error {
 	asJSON := slices.Contains(args, "--json")
 	skill := slices.Contains(args, "--skill")
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--json" || a == "--skill" })
+	plugin := slices.Contains(args, "--plugin")
+	if skill && plugin {
+		return errors.New(toolsUsage)
+	}
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool {
+		return a == "--json" || a == "--skill" || a == "--plugin"
+	})
 	verb := "list"
 	if len(args) > 0 {
 		verb, args = args[0], args[1:]
@@ -52,7 +58,7 @@ func cmdTools(args []string) error {
 			return json.NewEncoder(os.Stdout).Encode(items)
 		}
 		if len(items) == 0 {
-			fmt.Println("No MCP servers or skills found for your agent accounts.")
+			fmt.Println("No MCP servers, plugins or skills found for your agent accounts.")
 			return nil
 		}
 		for _, i := range items {
@@ -74,6 +80,8 @@ func cmdTools(args []string) error {
 		kind := sharing.KindMCP
 		if skill {
 			kind = sharing.KindSkill
+		} else if plugin {
+			kind = sharing.KindPlugin
 		}
 		for _, name := range args {
 			found := false
@@ -88,8 +96,8 @@ func cmdTools(args []string) error {
 				found = true
 			}
 			if !found {
-				hint := " (add --skill for a skill)"
-				if skill {
+				hint := " (add --skill for a skill or --plugin for a plugin)"
+				if skill || plugin {
 					hint = ""
 				}
 				return fmt.Errorf("no %s named %q%s", kind, name, hint)
