@@ -32,58 +32,88 @@ const usageHubHTML = `<!doctype html>
   body { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; line-height: 1.45; }
   header {
     background: var(--surf); border-bottom: 1px solid var(--border);
-    padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    position: sticky; top: 0; z-index: 10;
+    padding: 10px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    position: sticky; top: 0; z-index: 10; flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
   .pill { background: var(--accent); color: #0d1117; padding: 2px 8px; border-radius: 6px; font-family: var(--mono); font-size: 12px; }
-  .controls { display: flex; align-items: center; gap: 10px; }
-  button, input {
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button, input, select {
     background: var(--elev); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 7px; padding: 6px 12px; font-size: 13px; font-family: inherit;
+    border-radius: 7px; padding: 7px 12px; font-size: 13px; font-family: inherit; min-height: 36px;
   }
+  select { cursor: pointer; }
   button { cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); color: #0d1117; border-color: var(--accent); font-weight: 600; }
-  main { max-width: 1240px; margin: 20px auto; padding: 0 20px 40px; display: grid; gap: 16px; }
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  main { max-width: 1280px; margin: 20px auto; padding: 0 20px 40px; display: grid; gap: 16px; }
+  .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
   .card { background: var(--surf); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
   .kpi-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-  .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; font-family: var(--mono); }
+  .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .kpi-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
-  h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .chart { display: flex; align-items: flex-end; gap: 4px; height: 140px; padding-top: 12px; border-bottom: 1px solid var(--border); }
   .bar-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; position: relative; }
   .bar { width: 100%; min-height: 2px; background: var(--accent); border-radius: 4px 4px 0 0; transition: height .2s; }
   .bar.err { background: var(--err); }
   .bar-lbl { font-size: 10px; color: var(--muted); margin-top: 6px; font-family: var(--mono); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 8px 6px; border-bottom: 1px solid var(--border); }
-  td { padding: 8px 6px; border-bottom: 1px solid #21262d; font-family: var(--mono); font-size: 12px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 460px; }
+  .table-wrap.wide table { min-width: 620px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 8px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 8px 6px; border-bottom: 1px solid #21262d; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
   tr:last-child td { border-bottom: none; }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
   .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
   .b-ok { background: rgba(63,185,80,.15); color: var(--ok); }
   .b-warn { background: rgba(210,153,34,.15); color: var(--warn); }
   .b-err { background: rgba(248,81,73,.15); color: var(--err); }
+  .b-muted { background: rgba(139,148,158,.15); color: var(--muted); }
   .share-bg { width: 80px; height: 6px; background: var(--elev); border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; }
-  .share-fg { height: 100%; background: var(--accent); }
-  .q-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-  .q-card { background: var(--elev); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
+  .share-fg { display: block; height: 100%; background: var(--accent); }
+  .q-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .q-card { background: var(--elev); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; align-content: start; }
   .q-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .q-name { font-family: var(--mono); font-weight: 600; font-size: 13px; }
-  .q-row { display: grid; gap: 4px; }
-  .q-meta { display: flex; justify-content: space-between; font-size: 12px; font-family: var(--mono); }
+  .q-name { font-family: var(--mono); font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+  .q-row { display: grid; gap: 5px; }
+  .q-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-family: var(--mono); }
+  .q-meta .q-reset { color: var(--muted); }
+  .q-row.exhausted .q-meta { color: var(--err); font-weight: 600; }
   .q-bar { width: 100%; height: 8px; background: var(--bg); border-radius: 5px; overflow: hidden; }
   .q-fill { height: 100%; border-radius: 5px; transition: width .25s; }
   .q-ok { background: var(--ok); }
   .q-warn { background: var(--warn); }
   .q-err { background: var(--err); }
+  .q-spent { background: repeating-linear-gradient(45deg, rgba(248,81,73,.55) 0 6px, rgba(248,81,73,.25) 6px 12px); }
+  .q-detail { font-size: 12px; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+  .q-empty { font-size: 13px; }
+  .more-btn { display: block; margin: 12px auto 0; font-size: 12px; padding: 5px 14px; min-height: 32px; }
   #authBox { max-width: 440px; margin: 80px auto; text-align: center; }
   #authBox input { width: 100%; margin: 14px 0 10px; font-family: var(--mono); }
   .muted { color: var(--muted); }
   .hidden { display: none !important; }
-  .err-banner { background: rgba(248,81,73,.14); border: 1px solid var(--err); color: var(--err); padding: 10px 14px; border-radius: 8px; }
+  .err-banner { background: rgba(248,81,73,.14); border: 1px solid var(--err); color: var(--err); padding: 10px 14px; border-radius: 8px; margin-bottom: 8px; }
+  @media (max-width: 1024px) {
+    .kpis { grid-template-columns: repeat(3, 1fr); }
+    .q-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 720px) {
+    header { padding: 10px 14px; }
+    .brand { flex: 1 1 auto; font-size: 14px; }
+    .controls { width: 100%; }
+    .controls button, .controls select { flex: 1 1 auto; }
+    main { margin: 12px auto; padding: 0 12px 32px; gap: 12px; }
+    .grid2 { grid-template-columns: 1fr; }
+    .kpi-val { font-size: 22px; }
+    #authBox { margin: 40px 12px; }
+  }
+  @media (max-width: 640px) {
+    .kpis { grid-template-columns: repeat(2, 1fr); }
+    .q-grid { grid-template-columns: 1fr; }
+    #liveDot { flex: 1 1 100%; order: -1; }
+  }
 </style>
 </head>
 <body>
@@ -91,7 +121,7 @@ const usageHubHTML = `<!doctype html>
   <div class="brand"><span class="pill">◆ apx</span> AgentPassage Dashboard</div>
   <div class="controls">
     <span id="liveDot" class="muted" style="font-size:12px;">localhost</span>
-    <select id="periodSel" style="background:var(--elev);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:6px 10px;font-size:13px;">
+    <select id="periodSel">
       <option value="all">Period: All</option>
       <option value="1h">Last 1h</option>
       <option value="24h">Last 24h</option>
@@ -126,7 +156,7 @@ const usageHubHTML = `<!doctype html>
   </section>
 
   <section class="card">
-    <h2><span>Subscription Limits &amp; Remaining Quota</span><span id="quotaMeta" class="muted" style="font-size:12px;font-weight:400;">hourly · weekly · monthly</span></h2>
+    <h2><span>Subscription Limits &amp; Remaining Quota</span><span id="quotaMeta" class="muted" style="font-size:12px;font-weight:400;"></span></h2>
     <div id="quotaGrid" class="q-grid"></div>
   </section>
 
@@ -138,28 +168,43 @@ const usageHubHTML = `<!doctype html>
   <section class="grid2">
     <div class="card">
       <h2><span>By Account &amp; Live Health</span><span id="healthMeta" class="muted" style="font-size:12px;font-weight:400;"></span></h2>
-      <table><thead><tr><th>Account</th><th>State</th><th>Probe</th><th>Reqs</th><th>Err</th><th>Tokens</th></tr></thead><tbody id="acctBody"></tbody></table>
+      <div class="table-wrap">
+        <table><thead><tr><th>Account</th><th>State</th><th>Probe</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">Tokens</th></tr></thead><tbody id="acctBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-acct" aria-expanded="false">Show more</button>
     </div>
     <div class="card">
       <h2>By Model</h2>
-      <table><thead><tr><th>Model</th><th>Reqs</th><th>Tokens</th><th>Est. Cost</th><th>Share</th></tr></thead><tbody id="modelBody"></tbody></table>
+      <div class="table-wrap">
+        <table><thead><tr><th>Model</th><th class="num">Reqs</th><th class="num">Tokens</th><th class="num">Est. Cost</th><th class="num">Share</th></tr></thead><tbody id="modelBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-model" aria-expanded="false">Show more</button>
     </div>
   </section>
 
   <section class="grid2">
     <div class="card">
       <h2>By API Key</h2>
-      <table><thead><tr><th>API Key</th><th>Reqs</th><th>Err</th><th>Tokens</th><th>Est. Cost</th></tr></thead><tbody id="keyBody"></tbody></table>
+      <div class="table-wrap">
+        <table><thead><tr><th>API Key</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">Tokens</th><th class="num">Est. Cost</th></tr></thead><tbody id="keyBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-key" aria-expanded="false">Show more</button>
     </div>
     <div class="card">
       <h2>By Project</h2>
-      <table><thead><tr><th>Project</th><th>Reqs</th><th>Err</th><th>Tokens</th><th>Est. Cost</th></tr></thead><tbody id="projBody"></tbody></table>
+      <div class="table-wrap">
+        <table><thead><tr><th>Project</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">Tokens</th><th class="num">Est. Cost</th></tr></thead><tbody id="projBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-proj" aria-expanded="false">Show more</button>
     </div>
   </section>
 
   <section class="card">
     <h2>Recent Requests (last 50)</h2>
-    <table><thead><tr><th>Time</th><th>Endpoint</th><th>Model</th><th>Account</th><th>Status</th><th>Tokens</th><th>Latency</th></tr></thead><tbody id="recentBody"></tbody></table>
+    <div class="table-wrap wide">
+      <table><thead><tr><th>Time</th><th>Endpoint</th><th>Model</th><th>Account</th><th>Status</th><th class="num">Tokens</th><th class="num">Latency</th></tr></thead><tbody id="recentBody"></tbody></table>
+    </div>
+    <button class="more-btn hidden" id="more-recent" aria-expanded="false">Show more</button>
   </section>
 </main>
 
@@ -177,6 +222,9 @@ let lastUsage = null;
 let lastState = null;
 let lastHealth = null;
 let lastQuota = null;
+
+const ROW_LIMIT = { acct: 8, model: 8, key: 8, proj: 8, recent: 10 };
+const expanded = { acct: false, model: false, key: false, proj: false, recent: false };
 
 const $ = id => document.getElementById(id);
 const fmtNum = n => {
@@ -261,46 +309,81 @@ function renderQuotaWindow(w) {
   if (!w) return '';
   const used = Math.max(0, Math.min(100, Number(w.used_percent || 0)));
   const left = Math.max(0, Math.min(100, Number(w.left_percent != null ? w.left_percent : (100 - used))));
-  const cls = used >= 90 ? 'q-err' : (used >= 70 ? 'q-warn' : 'q-ok');
-  const countTxt = w.limit_count ? (' (' + fmtNum(w.used_count) + '/' + fmtNum(w.limit_count) + ')') : '';
-  const resetTxt = fmtReset(w.resets_at);
+  const label = esc(w.label || 'Limit');
+  const reset = fmtReset(w.resets_at);
+  const resetTxt = reset ? '<span class="q-reset"> · ' + esc(reset) + '</span>' : '';
+  const countTxt = w.limit_count ? ' (' + fmtNum(w.used_count) + '/' + fmtNum(w.limit_count) + ')' : '';
+  if (left <= 0) {
+    return '<div class="q-row exhausted">' +
+      '<div class="q-meta"><span>' + label + countTxt + '</span><span>Exhausted' + resetTxt + '</span></div>' +
+      '<div class="q-bar"><div class="q-fill q-spent" style="width:100%"></div></div>' +
+      '</div>';
+  }
+  const cls = left <= 10 ? 'q-err' : (left <= 30 ? 'q-warn' : 'q-ok');
   return '<div class="q-row">' +
-    '<div class="q-meta"><span>' + esc(w.label) + countTxt + '</span><span><strong>' + left.toFixed(0) + '% left</strong>' + (resetTxt ? ' · <span class="muted">' + esc(resetTxt) + '</span>' : '') + '</span></div>' +
+    '<div class="q-meta"><span>' + label + countTxt + '</span><span>' + Math.round(left) + '% left' + resetTxt + '</span></div>' +
     '<div class="q-bar"><div class="q-fill ' + cls + '" style="width:' + left + '%"></div></div>' +
     '</div>';
+}
+
+function quotaBadge(q) {
+  if (q.source === 'unavailable') return '<span class="badge b-err">unavailable</span>';
+  const live = q.source && (q.source.endsWith('-live') || q.source === 'claude-logs');
+  if (live) return '<span class="badge b-ok">' + esc(q.plan_type || (q.source === 'claude-logs' ? 'claude' : 'live')) + '</span>';
+  if (q.source === 'local-budget') return '<span class="badge b-warn">budget</span>';
+  return '<span class="badge b-muted">local</span>';
+}
+
+function quotaDetails(q) {
+  const parts = [];
+  if (q.credits) {
+    parts.push(esc(q.credits));
+  } else if ((q.groups || []).some(g => g.primary)) {
+    const summary = q.groups.filter(g => g.primary).map(g =>
+      esc(g.name || g.id) + ' ' + Math.round(Number(g.primary.left_percent || 0)) + '%'
+    ).join(' · ');
+    if (summary) parts.push(summary);
+  }
+  (q.balances || []).forEach(b => {
+    const amt = Number(b.amount || 0);
+    parts.push(esc(b.currency === 'USD' || !b.currency ? '$' + amt.toFixed(2) : amt.toFixed(2) + ' ' + b.currency));
+  });
+  return parts.length ? '<div class="q-detail">' + parts.join(' · ') + '</div>' : '';
+}
+
+function renderQuotaCard(q) {
+  const windows = renderQuotaWindow(q.primary) + renderQuotaWindow(q.secondary);
+  let body = windows;
+  if (!windows) {
+    body = '<div class="q-empty muted">No live quota</div>';
+  }
+  body += quotaDetails(q);
+  return '<div class="q-card"><div class="q-head"><span class="q-name">' + esc(q.account_name) + '</span>' + quotaBadge(q) + '</div>' + body + '</div>';
+}
+
+function renderTable(key, tbodyId, rows, emptyHtml) {
+  const max = ROW_LIMIT[key];
+  const list = expanded[key] ? rows : rows.slice(0, max);
+  $(tbodyId).innerHTML = list.length ? list.join('') : emptyHtml;
+  const btn = $('more-' + key);
+  if (rows.length > max) {
+    btn.classList.remove('hidden');
+    btn.textContent = expanded[key] ? 'Show less' : 'Show more (' + (rows.length - max) + ')';
+    btn.setAttribute('aria-expanded', expanded[key] ? 'true' : 'false');
+  } else {
+    btn.classList.add('hidden');
+  }
 }
 
 function render() {
   const u = lastUsage || {};
   const s = lastState || {};
 
-  // Subscription Limits cards
   const qList = (lastQuota && lastQuota.accounts) || [];
   if (lastQuota && lastQuota.updated_at && !String(lastQuota.updated_at).startsWith('0001-')) {
     $('quotaMeta').textContent = 'updated ' + new Date(lastQuota.updated_at).toLocaleTimeString();
   }
-  $('quotaGrid').innerHTML = qList.map(q => {
-    const isLive = q.source && (q.source.endsWith('-live') || q.source === 'claude-logs');
-    const srcBadge = isLive
-      ? '<span class="badge b-ok">' + esc(q.plan_type ? q.plan_type : (q.source === 'claude-logs' ? 'claude' : 'live')) + '</span>'
-      : (q.source === 'local-budget'
-        ? '<span class="badge b-warn">budget</span>'
-        : '<span class="badge" style="background:rgba(139,148,158,.15);color:var(--muted);">local</span>');
-    const tokNote = (q.tokens_5h || q.tokens_7d) ? (' · tok 5h=' + fmtNum(q.tokens_5h) + ' 7d=' + fmtNum(q.tokens_7d)) : '';
-    let body = renderQuotaWindow(q.primary) + renderQuotaWindow(q.secondary);
-    if (!body && q.credits) {
-      body = '<div style="font-family:var(--mono);font-size:13px;font-weight:600;color:var(--ok);">' + esc(q.credits) + '</div>' +
-        '<div class="muted" style="font-size:11px;font-family:var(--mono);">5h: ' + fmtNum(q.local_5h_reqs) + ' reqs · 7d: ' + fmtNum(q.local_7d_reqs) + ' reqs' + tokNote + '</div>';
-    } else if (!body) {
-      body = '<div class="muted" style="font-size:12px;">' +
-        'Local traffic: <strong>' + fmtNum(q.local_5h_reqs) + '</strong> reqs (5h) · <strong>' + fmtNum(q.local_7d_reqs) + '</strong> reqs (7d)' + tokNote +
-        (q.error ? '<br><span style="color:var(--warn);">' + esc(q.error) + '</span>' : '<br>Provider has no live quota API — set hourly/weekly budgets in Accounts.') +
-        '</div>';
-    } else {
-      body += '<div class="muted" style="font-size:11px;font-family:var(--mono);">apx traffic: 1h=' + fmtNum(q.local_1h_reqs) + ' · 5h=' + fmtNum(q.local_5h_reqs) + ' · 7d=' + fmtNum(q.local_7d_reqs) + tokNote + (q.credits ? ' · ' + esc(q.credits) : '') + '</div>';
-    }
-    return '<div class="q-card"><div class="q-head"><span class="q-name">' + esc(q.account_name) + '</span>' + srcBadge + '</div>' + body + '</div>';
-  }).join('') || '<div class="muted">No accounts configured yet.</div>';
+  $('quotaGrid').innerHTML = qList.map(renderQuotaCard).join('') || '<div class="muted">No accounts configured yet.</div>';
 
   $('banners').innerHTML = (s.banners || []).map(b =>
     '<div class="err-banner">! ' + esc(b.account_name) + ': ' + esc(b.message) + '</div>'
@@ -360,29 +443,34 @@ function render() {
     if (p.status === 'healthy') return '<span class="badge b-ok">' + fmtDur(p.latency_ms) + '</span>';
     return '<span class="badge b-err" title="' + esc(p.error || '') + '">' + esc(p.status) + '</span>';
   };
-  $('acctBody').innerHTML = Array.from(mergedAccts.values()).map(a =>
-    '<tr><td>' + esc(a.account) + '</td><td>' + stateBadge(a.state) + '</td><td>' + probeBadge(probeByKey[a.account]) + '</td><td>' + fmtNum(a.requests) + '</td><td>' + fmtNum(a.errors) + '</td><td>' + fmtNum(a.total_tokens) + '</td></tr>'
-  ).join('') || '<tr><td colspan="6" class="muted">No accounts yet</td></tr>';
+  const acctRows = Array.from(mergedAccts.values()).map(a =>
+    '<tr><td>' + esc(a.account) + '</td><td>' + stateBadge(a.state) + '</td><td>' + probeBadge(probeByKey[a.account]) + '</td><td class="num">' + fmtNum(a.requests) + '</td><td class="num">' + fmtNum(a.errors) + '</td><td class="num">' + fmtNum(a.total_tokens) + '</td></tr>'
+  );
+  renderTable('acct', 'acctBody', acctRows, '<tr><td colspan="6" class="muted">No accounts yet</td></tr>');
 
   const totalReq = Math.max(1, u.total_requests || 1);
-  $('modelBody').innerHTML = (u.by_model || []).map(m => {
+  const modelRows = (u.by_model || []).map(m => {
     const share = Math.round((m.requests / totalReq) * 100);
-    return '<tr><td>' + esc(m.model) + '</td><td>' + fmtNum(m.requests) + '</td><td>' + fmtNum(m.total_tokens) + '</td><td>' + esc(fmtCost(m.estimated_cost_usd)) + '</td><td><span class="share-bg"><span class="share-fg" style="width:' + share + '%"></span></span> ' + share + '%</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="muted">No requests recorded yet</td></tr>';
+    return '<tr><td>' + esc(m.model) + '</td><td class="num">' + fmtNum(m.requests) + '</td><td class="num">' + fmtNum(m.total_tokens) + '</td><td class="num">' + esc(fmtCost(m.estimated_cost_usd)) + '</td><td class="num"><span class="share-bg"><span class="share-fg" style="width:' + share + '%"></span></span> ' + share + '%</td></tr>';
+  });
+  renderTable('model', 'modelBody', modelRows, '<tr><td colspan="5" class="muted">No requests recorded yet</td></tr>');
 
-  $('keyBody').innerHTML = (u.by_key || []).map(k =>
-    '<tr><td>' + esc(k.key) + '</td><td>' + fmtNum(k.requests) + '</td><td>' + fmtNum(k.errors) + '</td><td>' + fmtNum(k.total_tokens) + '</td><td>' + esc(fmtCost(k.estimated_cost_usd)) + '</td></tr>'
-  ).join('') || '<tr><td colspan="5" class="muted">No API-key traffic yet</td></tr>';
+  const keyRows = (u.by_key || []).map(k =>
+    '<tr><td>' + esc(k.key) + '</td><td class="num">' + fmtNum(k.requests) + '</td><td class="num">' + fmtNum(k.errors) + '</td><td class="num">' + fmtNum(k.total_tokens) + '</td><td class="num">' + esc(fmtCost(k.estimated_cost_usd)) + '</td></tr>'
+  );
+  renderTable('key', 'keyBody', keyRows, '<tr><td colspan="5" class="muted">No API-key traffic yet</td></tr>');
 
-  $('projBody').innerHTML = (u.by_project || []).map(p =>
-    '<tr><td>' + esc(p.project) + '</td><td>' + fmtNum(p.requests) + '</td><td>' + fmtNum(p.errors) + '</td><td>' + fmtNum(p.total_tokens) + '</td><td>' + esc(fmtCost(p.estimated_cost_usd)) + '</td></tr>'
-  ).join('') || '<tr><td colspan="5" class="muted">No project traffic yet</td></tr>';
+  const projRows = (u.by_project || []).map(p =>
+    '<tr><td>' + esc(p.project) + '</td><td class="num">' + fmtNum(p.requests) + '</td><td class="num">' + fmtNum(p.errors) + '</td><td class="num">' + fmtNum(p.total_tokens) + '</td><td class="num">' + esc(fmtCost(p.estimated_cost_usd)) + '</td></tr>'
+  );
+  renderTable('proj', 'projBody', projRows, '<tr><td colspan="5" class="muted">No project traffic yet</td></tr>');
 
-  $('recentBody').innerHTML = (u.recent || []).map(r => {
+  const recentRows = (u.recent || []).map(r => {
     const ok = r.status >= 200 && r.status < 400;
     const t = new Date(r.time).toLocaleTimeString();
-    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td><td>' + fmtNum(r.total_tokens) + (r.estimated ? '~' : '') + '</td><td>' + fmtDur(r.duration_ms) + '</td></tr>';
-  }).join('') || '<tr><td colspan="7" class="muted">Waiting for traffic...</td></tr>';
+    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td><td class="num">' + fmtNum(r.total_tokens) + (r.estimated ? '~' : '') + '</td><td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
+  });
+  renderTable('recent', 'recentBody', recentRows, '<tr><td colspan="7" class="muted">Waiting for traffic...</td></tr>');
 }
 
 $('unlockBtn').onclick = () => {
@@ -415,6 +503,9 @@ $('checkHealthBtn').onclick = async () => {
 $('periodSel').onchange = e => { periodMode = e.target.value; fetchData(); };
 $('toggleChart').onclick = () => { chartMode = chartMode === '24h' ? '14d' : '24h'; render(); };
 $('toggleAuto').onclick = () => { autoRefresh = !autoRefresh; $('toggleAuto').textContent = 'Auto: ' + (autoRefresh ? 'ON' : 'OFF'); };
+['acct', 'model', 'key', 'proj', 'recent'].forEach(k => {
+  $('more-' + k).onclick = () => { expanded[k] = !expanded[k]; render(); };
+});
 
 fetchData();
 setInterval(() => { if (autoRefresh && apiKey) fetchData(); }, 3000);
