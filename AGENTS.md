@@ -39,7 +39,7 @@ AgentPassage (`apx`) is a Go gateway that serves several AI accounts through HTT
 ## Delegation
 
 - Accept a delegated result only with evidence it ran: a diff, and test output. Check a smaller model's root-cause claim yourself.
-- API-key models (for example DeepSeek) get no tools through apx, so don't give them work that needs files or commands.
+- API-key models on `apx acp` get workspace tools and MCP tools over stdio, HTTP and SSE, so they can do file and command work like agent backends.
 
 ## Safety
 

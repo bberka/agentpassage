@@ -537,6 +537,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if prev == modalWelcome || prev == modalHostAuth || prev == modalAddAccount || prev == modalLoginPrompt {
 				a.reviewNewTools()
 			}
+			// A window opened from the action menu goes back to it, refreshed.
+			if a.menu != nil && a.modal == modalNone {
+				a.returnToMenu()
+			}
 			return model, cmd
 		}
 
@@ -567,7 +571,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return a, tea.Quit
 		case "/":
-			if a.screen == ScreenAccounts || a.screen == ScreenModels || a.screen == ScreenRouting || a.screen == ScreenLogs {
+			if a.screen == ScreenAccounts || a.screen == ScreenModels || a.screen == ScreenRouting || a.screen == ScreenLogs || a.screen == ScreenUsage || a.screen == ScreenSettings {
 				a.filtering = true
 				a.filterInput.Focus()
 				return a, textinput.Blink
@@ -923,8 +927,12 @@ func (a *App) renderFooter() string {
 				a.styles.KeyHint("esc", back),
 			}
 		default:
+			esc := "close"
+			if a.menu != nil {
+				esc = "back"
+			}
 			hints = []string{
-				a.styles.KeyHint("esc", "close"),
+				a.styles.KeyHint("esc", esc),
 				a.styles.KeyHint("ctrl+c", "quit"),
 			}
 		}
@@ -950,9 +958,9 @@ func (a *App) renderFooter() string {
 				back,
 			}
 		case ScreenUsage:
-			hints = []string{enter, help, back}
+			hints = []string{enter, filter, help, back}
 		case ScreenSettings:
-			hints = []string{a.styles.KeyHint("enter", "edit"), help, back}
+			hints = []string{a.styles.KeyHint("enter", "edit"), filter, help, back}
 		}
 	}
 

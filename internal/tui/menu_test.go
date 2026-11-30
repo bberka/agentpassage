@@ -144,7 +144,9 @@ var menuCases = []menuCase{
 			return a.srv.Config().FindAccount(keyAccount) == nil && len(a.srv.Config().Accounts) == 3
 		}},
 	{name: "accounts/delete cancelled", screen: "2", down: 1, path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
-		ok: func(a *App) bool { return a.modal == modalNone && len(a.srv.Config().Accounts) == 4 }},
+		ok: func(a *App) bool {
+			return (a.modal == modalNone || a.modal == modalMenu) && len(a.srv.Config().Accounts) == 4
+		}},
 	// Accounts, More…
 	{name: "accounts/model names", screen: "2", path: []string{"More…", "Model names"}, key: "m",
 		ok: func(a *App) bool { return account(a, acpAccount).ExposeMode == config.ExposePool }},
@@ -197,7 +199,7 @@ var menuCases = []menuCase{
 	{name: "models/disable all", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{runes("y")},
 		ok: func(a *App) bool { return len(a.srv.Router().ListModels(false)) == 0 && hiddenModels(a) > 1 }},
 	{name: "models/disable all cancelled", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{escKey},
-		ok: func(a *App) bool { return a.modal == modalNone && hiddenModels(a) == 0 }},
+		ok: func(a *App) bool { return (a.modal == modalNone || a.modal == modalMenu) && hiddenModels(a) == 0 }},
 	{name: "models/show disabled", screen: "3", path: []string{"Show disabled"}, key: "H",
 		ok: func(a *App) bool { return a.showHidden }},
 	{name: "models/hide disabled", screen: "3", path: []string{"Hide disabled"}, key: "H",
@@ -237,7 +239,9 @@ var menuCases = []menuCase{
 	{name: "routing/delete", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{enterKey},
 		ok: func(a *App) bool { return len(a.srv.Config().Routing) == 0 }},
 	{name: "routing/delete cancelled", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
-		ok: func(a *App) bool { return a.modal == modalNone && len(a.srv.Config().Routing) == 1 }},
+		ok: func(a *App) bool {
+			return (a.modal == modalNone || a.modal == modalMenu) && len(a.srv.Config().Routing) == 1
+		}},
 	// Routing, whole screen
 	{name: "routing/add", screen: "4", path: []string{"Add rule"}, key: "a", opened: modalEditText, title: "Add Routing Rule"},
 
@@ -446,6 +450,13 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 			app.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 		}
 	}
+	// closeMenu leaves the menu an applied edit came back to, so enter opens
+	// the screen's menu again.
+	closeMenu := func(app *App) {
+		for app.modal == modalMenu {
+			app.Update(escKey)
+		}
+	}
 
 	// Sandbox folders keep quoted folders with spaces as one entry, and a
 	// blank box clears the list.
@@ -463,6 +474,7 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 		t.Errorf("sandbox folders saved: %q", got.SandboxFolders)
 	}
 
+	closeMenu(app)
 	app.Update(enterKey)
 	pickMenuItem(t, app, "More…")
 	pickMenuItem(t, app, "Sandbox folders")
@@ -490,6 +502,7 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 		t.Errorf("start command saved: %q", got.StartCommand)
 	}
 
+	closeMenu(app)
 	app.Update(enterKey)
 	pickMenuItem(t, app, "More…")
 	pickMenuItem(t, app, "Start command")
@@ -504,6 +517,7 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 	cfg.Accounts[1].BaseURL = "https://api.deepseek.com/v1"
 	cfg.Accounts[1].StartCommand = []string{"llama-server"}
 	_ = app.srv.ReloadConfig(cfg)
+	closeMenu(app)
 	app.Update(enterKey)
 	pickMenuItem(t, app, "More…")
 	for _, l := range menuLabels(app) {
@@ -610,16 +624,71 @@ func TestMenuNavigation(t *testing.T) {
 		t.Errorf("esc did not close the menu: modal=%v", app.modal)
 	}
 
-	// An action closes the menu, whether it changes a value in place, from the
-	// top list or from a submenu.
-	for _, path := range [][]string{{"Disable"}, {"More…", "Permissions"}} {
-		app = newMenuApp(t, "2", 0)
-		app.Update(enterKey)
-		for _, label := range path {
-			pickMenuItem(t, app, label)
-		}
-		if app.modal != modalNone || app.menu != nil {
-			t.Errorf("%v left the menu open: modal=%v", path, app.modal)
+	// An action keeps the menu open and refreshes it, from the top list or a
+	// submenu, so the new value shows at once.
+	app = newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Disable")
+	if app.modal != modalMenu || app.menu == nil {
+		t.Fatalf("Disable closed the menu: modal=%v", app.modal)
+	}
+	if got := app.menu.items[app.menu.cursor].label; got != "Enable" {
+		t.Errorf("account row shows %q after Disable, want Enable", got)
+	}
+
+	app = newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	pickMenuItem(t, app, "Permissions")
+	if app.modal != modalMenu || app.menu == nil {
+		t.Fatalf("Permissions closed the menu: modal=%v", app.modal)
+	}
+	if got := app.menu.items[app.menu.cursor].value; got != config.PermDeny {
+		t.Errorf("Permissions shows %q after cycling, want %q", got, config.PermDeny)
+	}
+}
+
+// TestMenuReturnsFromChildWindows checks that an edit box or confirm dialog
+// opened from the menu comes back to the same menu, refreshed, whether it is
+// submitted or cancelled.
+func TestMenuReturnsFromChildWindows(t *testing.T) {
+	app := newMenuApp(t, "4", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Project")
+	for range 20 {
+		app.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	app.Update(runes("web"))
+	app.Update(enterKey)
+	if app.modal != modalMenu || app.menu == nil {
+		t.Fatalf("submitted edit left modal=%v, menu=%v", app.modal, app.menu)
+	}
+	if got := app.menu.items[app.menu.cursor].value; got != "web" {
+		t.Errorf("Project shows %q after the edit, want web", got)
+	}
+
+	// Esc in the same edit box also returns, without changing the value.
+	app.Update(enterKey)
+	if app.modal != modalEditText {
+		t.Fatalf("enter on Project opened modal=%v", app.modal)
+	}
+	app.Update(escKey)
+	if app.modal != modalMenu || app.menu == nil {
+		t.Fatalf("cancelled edit left modal=%v, menu=%v", app.modal, app.menu)
+	}
+	if got := app.menu.items[app.menu.cursor].value; got != "web" {
+		t.Errorf("Project shows %q after cancelling, want web", got)
+	}
+
+	// A confirm dialog returns to the menu after yes.
+	app = newMenuApp(t, "3", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Disable all")
+	app.Update(runes("y"))
+	if app.modal != modalMenu || app.menu == nil || hiddenModels(app) == 0 {
+		t.Errorf("confirmed Disable all: modal=%v hidden=%d", app.modal, hiddenModels(app))
+		if app.menu != nil {
+			t.Errorf("menu after confirm: %v", menuLabels(app))
 		}
 	}
 }

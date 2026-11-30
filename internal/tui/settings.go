@@ -28,13 +28,18 @@ var (
 )
 
 func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	rows := a.filteredSettings()
+	if a.settingCursor >= len(rows) {
+		a.settingCursor = max(len(rows)-1, 0)
+	}
+
 	switch msg.String() {
 	case "up", "k":
 		if a.settingCursor > 0 {
 			a.settingCursor--
 		}
 	case "down", "j":
-		if a.settingCursor < settingsCount-1 {
+		if a.settingCursor < len(rows)-1 {
 			a.settingCursor++
 		}
 	case "v":
@@ -44,20 +49,52 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "g":
 		a.rotateLocalKey()
 	case "enter", " ":
-		switch a.settingCursor {
+		if len(rows) == 0 {
+			return a, nil
+		}
+		idx := rows[a.settingCursor].idx
+		switch idx {
 		case settingLocalKey:
 			a.openMenu("Local Key", a.localKeyMenu)
 		case settingService:
 			a.openMenu("Background Service", a.serviceMenu)
 		default:
-			return a, a.runSetting(a.settingCursor)
+			return a, a.runSetting(idx)
 		}
 	case "S":
-		if a.settingCursor == settingService || a.settingCursor == settingService+1 {
+		if len(rows) == 0 {
+			return a, nil
+		}
+		idx := rows[a.settingCursor].idx
+		if idx == settingService || idx == settingService+1 {
 			a.uninstallService()
 		}
 	}
 	return a, nil
+}
+
+// settingRow is one settings line and the index runSetting uses for it.
+type settingRow struct {
+	label string
+	value string
+	idx   int
+}
+
+// filteredSettings returns the settings rows that match the current filter,
+// keeping their real indices so actions reach the same setting.
+func (a *App) filteredSettings() []settingRow {
+	rows := a.settingsRows()
+	if a.filterText == "" {
+		return rows
+	}
+	q := strings.ToLower(a.filterText)
+	var out []settingRow
+	for _, r := range rows {
+		if strings.Contains(strings.ToLower(r.label), q) || strings.Contains(strings.ToLower(r.value), q) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (a *App) localKeyMenu() (row, screen []menuItem) {
@@ -320,10 +357,9 @@ func enableAlertDestination(cfg *config.Config) {
 	}
 }
 
-func (a *App) viewSettings(bodyHeight int) string {
+// settingsRows builds every settings row with its action index.
+func (a *App) settingsRows() []settingRow {
 	cfg := a.srv.Config()
-	fullW := max(a.width-2, 40)
-	innerW := fullW - 4
 
 	keyDisp := secrets.Mask(cfg.Server.LocalKey)
 	if a.revealKey {
@@ -385,37 +421,48 @@ func (a *App) viewSettings(bodyHeight int) string {
 		waitVal = "ON (wait for quota reset on same account)"
 	}
 
-	rows := []struct {
-		label string
-		value string
-	}{
-		{"Port", strconv.Itoa(cfg.Server.Port)},
-		{"Bind Address", cfg.Server.Bind},
-		{"Local Key", keyDisp},
-		{"Theme", cfg.UI.Theme},
-		{"ACP Tool Activity", cfg.ACP.ToolActivity},
-		{"Data Directory", a.srv.DataDir() + "  (" + a.srv.Secrets().Backend() + ")"},
-		{"Background Service", svcVal},
-		{"Auto-Start on Login", autoStartVal},
-		{"Health Check", healthVal},
-		{"API Keys", fmt.Sprintf("1 primary + %d client key(s)", len(cfg.Server.APIKeys))},
-		{"Remote Access", "Tailscale Serve & Cloudflare Tunnel"},
-		{"Privacy Filter", privVal},
-		{"Alerts", alertsVal},
-		{"Alerts Webhook", webhookVal},
-		{"Quota Alert %", quotaVal},
-		{"Low Balance Alert", balanceVal},
-		{"Balance Reminder", reminderVal},
-		{"Response Cache", cacheVal},
-		{"Decision Model", decVal},
-		{"Wait on Quota", waitVal},
-		{"Usage Limits", limitsSummary(cfg.Limits)},
+	rows := []settingRow{
+		{"Port", strconv.Itoa(cfg.Server.Port), 0},
+		{"Bind Address", cfg.Server.Bind, 1},
+		{"Local Key", keyDisp, 2},
+		{"Theme", cfg.UI.Theme, 3},
+		{"ACP Tool Activity", cfg.ACP.ToolActivity, 4},
+		{"Data Directory", a.srv.DataDir() + "  (" + a.srv.Secrets().Backend() + ")", 5},
+		{"Background Service", svcVal, 6},
+		{"Auto-Start on Login", autoStartVal, 7},
+		{"Health Check", healthVal, 8},
+		{"API Keys", fmt.Sprintf("1 primary + %d client key(s)", len(cfg.Server.APIKeys)), 9},
+		{"Remote Access", "Tailscale Serve & Cloudflare Tunnel", 10},
+		{"Privacy Filter", privVal, 11},
+		{"Alerts", alertsVal, 12},
+		{"Alerts Webhook", webhookVal, 13},
+		{"Quota Alert %", quotaVal, 14},
+		{"Low Balance Alert", balanceVal, 15},
+		{"Balance Reminder", reminderVal, 16},
+		{"Response Cache", cacheVal, 17},
+		{"Decision Model", decVal, 18},
+		{"Wait on Quota", waitVal, 19},
+		{"Usage Limits", limitsSummary(cfg.Limits), 20},
+	}
+	return rows
+}
+
+func (a *App) viewSettings(bodyHeight int) string {
+	fullW := max(a.width-2, 40)
+	innerW := fullW - 4
+	rows := a.filteredSettings()
+	if a.settingCursor >= len(rows) {
+		a.settingCursor = max(len(rows)-1, 0)
 	}
 
 	var lines []string
 	lines = append(lines, a.styles.Title.Render("Settings"))
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
 	lines = append(lines, "")
+	if len(rows) == 0 {
+		lines = append(lines, "  "+a.styles.Muted.Render(fmt.Sprintf("No settings match %q", a.filterText)))
+		return a.styles.Card.Width(fullW).Height(bodyHeight - 2).Render(strings.Join(lines, "\n"))
+	}
 	// Scroll so the selected row stays visible on short terminals (the card
 	// border and the three header lines take the rest of the height).
 	visible := min(max(bodyHeight-7, 1), len(rows))

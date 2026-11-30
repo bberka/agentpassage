@@ -241,6 +241,10 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				},
 				"agentCapabilities": map[string]any{
 					"loadSession": true,
+					"mcpCapabilities": map[string]any{
+						"http": true,
+						"sse":  true,
+					},
 					"sessionCapabilities": map[string]any{
 						"load":   map[string]any{},
 						"list":   map[string]any{},
@@ -726,7 +730,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					rt := newToolRuntime(
 						promptCtx, bs.id, reqCwd, s.caps, callHost, notify,
 						s.apiKeyPermMode(reqModel, permMode), permHandler, allowAlways,
-						s.apiKeyMCPServers(reqMCP),
+						s.apiKeyMCPServers(reqMCP, reqCwd),
 					)
 					defer rt.close()
 
@@ -970,7 +974,7 @@ func (s *Server) apiKeyPermMode(model, hostPermMode string) string {
 	return config.PermAutoApprove
 }
 
-func (s *Server) apiKeyMCPServers(sent []any) []any {
+func (s *Server) apiKeyMCPServers(sent []any, cwd string) []any {
 	if !s.hostTools() || s.gw == nil || s.gw.DataDir() == "" {
 		return sent
 	}
@@ -978,11 +982,22 @@ func (s *Server) apiKeyMCPServers(sent []any) []any {
 	if err != nil {
 		return sent
 	}
-	servers := hostmcp.Keep(hostmcp.WithBuiltIn(nil), choices.Allows)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return sent
+	}
+	// API-key models have no agent config of their own, so they get the
+	// approved servers from every host config the user shares, plus `apx mcp`.
+	servers, err := hostmcp.Load(home, "", cwd)
+	if err != nil {
+		return sent
+	}
+	servers = hostmcp.WithBuiltIn(servers)
+	servers = hostmcp.Keep(servers, choices.Allows)
 	if len(servers) == 0 {
 		return sent
 	}
-	return hostmcp.Merge(sent, servers, hostmcp.Capabilities{})
+	return hostmcp.Merge(sent, servers, hostmcp.Capabilities{HTTP: true, SSE: true})
 }
 
 func (s *Server) watchConfig(ctx context.Context, dataDir string, notify func(string, any)) {

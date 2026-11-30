@@ -6,7 +6,7 @@ To reach your `apx` gateway safely from a laptop, phone, VPS, or work machine, k
 
 ## Step 1: Create a dedicated client API key
 
-A `client` key reaches API-key models only. It can call the `/v1` endpoints, but gets `403 Forbidden` from `/admin/*`, which is where the Usage Hub gets its data, and from ACP and CLI models, which it also doesn't see in `/v1/models`.
+A `client` key reaches API-key models only. It can call the `/v1` endpoints, but gets `403 Forbidden` from `/admin/*`, which is where the AgentPassage Dashboard gets its data, and from ACP and CLI models, which it also doesn't see in `/v1/models`.
 
 > **Warning:** `apx keys agents <name> on` lets a client key run your ACP and CLI accounts (Claude, AGY, Codex, Grok). Those agents act on the host with the account's `permission_mode` (default `auto-approve`), and the caller can choose their working folder with `X-Apx-Cwd`. Treat such a key like shell access. Admin keys, including the primary key, always have this access.
 >
@@ -113,7 +113,7 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 ### Recommended Cloudflare hardening
 - Use a `client`-role key (`apx keys create cf-client --role client`). `/admin/*` returns `403` even if someone guesses an admin path.
-- Block `/usage` and `/admin/*` at Cloudflare WAF (Custom Rule: if `URI Path starts with /admin` or `URI Path equals /usage`, then Block), keeping the Usage Hub local-only or Tailscale-only.
+- Block `/usage` and `/admin/*` at Cloudflare WAF (Custom Rule: if `URI Path starts with /admin` or `URI Path equals /usage`, then Block), keeping the AgentPassage Dashboard local-only or Tailscale-only.
 - Add a Cloudflare Access Service Token or IP allowlist if you want an extra authentication layer before traffic even reaches `apx`.
 
 ## Remote client examples

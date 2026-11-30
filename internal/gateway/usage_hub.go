@@ -19,7 +19,7 @@ const usageHubHTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>apx — Usage Report Hub</title>
+<title>apx — AgentPassage Dashboard</title>
 <style>
   :root {
     --bg: #0d1117; --surf: #161b22; --elev: #1c2128; --border: #30363d;
@@ -88,7 +88,7 @@ const usageHubHTML = `<!doctype html>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="pill">◆ apx</span> AgentPassage Usage Hub</div>
+  <div class="brand"><span class="pill">◆ apx</span> AgentPassage Dashboard</div>
   <div class="controls">
     <span id="liveDot" class="muted" style="font-size:12px;">localhost</span>
     <select id="periodSel" style="background:var(--elev);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:6px 10px;font-size:13px;">
@@ -111,7 +111,7 @@ const usageHubHTML = `<!doctype html>
   <h2 style="justify-content:center;">Local API Key Required</h2>
   <p class="muted">Paste your local <code>apx_...</code> key (from the TUI Dashboard or <code>apx export-env</code>).</p>
   <input id="keyInput" type="password" placeholder="apx_...">
-  <button id="unlockBtn" class="primary" style="width:100%;">Unlock Usage Hub</button>
+  <button id="unlockBtn" class="primary" style="width:100%;">Unlock Dashboard</button>
   <p id="authErr" class="muted" style="color:var(--err);margin-top:8px;"></p>
 </div>
 
