@@ -2,10 +2,13 @@ package clibackend
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bberka/agentpassage/internal/backend"
@@ -14,6 +17,97 @@ import (
 	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
+
+func TestConcurrentHostRunsRestoreProfileMCP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake CLI is a shell script")
+	}
+	home, bin, data := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profileDir := filepath.Join(data, "profiles", "agy", "a")
+	path := filepath.Join(profileDir, ".gemini", "config", "mcp_config.json")
+	original := `{"mcpServers":{"original":{"command":"/bin/original"}}}`
+	write(path, original, 0o600)
+	write(filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		`{"mcpServers":{"mine":{"command":"/bin/agy-mcp"}}}`, 0o600)
+
+	// Each run captures the profile config while it is in place, then stays
+	// alive long enough for the other run to overlap without the lock.
+	captures := filepath.Join(home, "captures")
+	if err := os.MkdirAll(captures, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(bin, "agy"), "#!/bin/sh\ncat \""+path+"\" > \""+captures+"/$$.json\"\nsleep 0.1\n", 0o700)
+
+	acct := config.AccountConfig{ID: "agy/a", Kind: config.KindCLI, Backend: "agy", Name: "a"}
+	if _, err := sharing.Open(data, home, []config.AccountConfig{acct}); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := descriptors.LoadRegistry(data)
+	m := NewManager(data, reg, nil)
+	run := func() error {
+		req := backend.ChatRequest{
+			Messages:  []backend.Message{{Role: "user", Content: "hi"}},
+			HostTools: true,
+			Cwd:       home,
+		}
+		return m.Stream(context.Background(), acct, req, func(backend.StreamChunk) error { return nil })
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = run()
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, err := filepath.Glob(filepath.Join(captures, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("captured configs = %d, want 2", len(files))
+	}
+	for _, name := range files {
+		body, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"/bin/agy-mcp", "/bin/original"} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("run did not see %s in its profile: %s", want, body)
+			}
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Errorf("profile config = %s, want the original %s", got, original)
+	}
+	if _, err := os.Stat(profileMCPPathBackup(path)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("backup left behind: %v", err)
+	}
+}
 
 func TestOnlyHostRunsGetTheUsersMCPServers(t *testing.T) {
 	if runtime.GOOS == "windows" {
