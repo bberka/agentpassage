@@ -83,16 +83,16 @@ func (a *App) toggleUsageView() {
 }
 
 func (a *App) copyUsageURL() {
-	a.copyToClipboard("Usage Hub URL", a.srv.UsageHubURL(true))
+	a.copyToClipboard("Dashboard URL", a.srv.UsageHubURL(true))
 }
 
 func (a *App) openUsagePage() {
 	url := a.srv.UsageHubURL(true)
 	if err := openBrowser(url); err != nil {
-		a.copyToClipboard("Usage Hub URL", url)
+		a.copyToClipboard("Dashboard URL", url)
 		a.setStatus("Browser open failed; copied URL: "+a.srv.UsageHubURL(false), false)
 	} else {
-		a.setStatus("Opened Usage Hub in browser: "+a.srv.UsageHubURL(false), false)
+		a.setStatus("Opened AgentPassage Dashboard in browser: "+a.srv.UsageHubURL(false), false)
 	}
 }
 
