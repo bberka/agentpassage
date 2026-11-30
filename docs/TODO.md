@@ -24,9 +24,9 @@
 
 ## Security
 
-- Agent sandbox: agy, Grok and CLI accounts are unmapped; Codex ACP is supported.
 - Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
-- Agent sandbox: check signed-in Claude and Codex accounts running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).
+- Agent sandbox: check signed-in Claude, Codex, agy and Grok accounts running a real turn with tools, a shared skill and a local MCP server. Only start-up to the sign-in prompt was checked with the real agents.
+- Agent sandbox: OpenCode, Gemini, Cursor and custom commands are refused; their files are unmapped, and OpenCode uses a background service outside the sandbox.
 
 ## Reliability
 
