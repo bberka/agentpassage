@@ -24,21 +24,27 @@ type menuBuilder func() (row, screen []menuItem)
 type menuState struct {
 	title  string
 	build  menuBuilder
+	screen Screen // screen the menu was opened on
 	items  []menuItem
 	split  int // items[split:] act on the whole screen
 	cursor int
 	parent *menuState
+	// dropped is true when the last reload lost the row items it had, as a
+	// delete does. The menu closes then, rather than naming a gone row.
+	dropped bool
 }
 
 func (m *menuState) reload() {
+	hadRow := m.split > 0
 	row, screen := m.build()
 	m.items = append(append([]menuItem{}, row...), screen...)
 	m.split = len(row)
+	m.dropped = hadRow && len(row) == 0
 	m.cursor = clamp(m.cursor, 0, max(len(m.items)-1, 0))
 }
 
 func (a *App) openMenu(title string, build menuBuilder) {
-	m := &menuState{title: title, build: build}
+	m := &menuState{title: title, build: build, screen: a.screen}
 	m.reload()
 	if len(m.items) == 0 {
 		return
@@ -75,19 +81,57 @@ func (a *App) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			sub := &menuState{
 				title:  m.title + " · " + strings.TrimSuffix(it.label, "…"),
 				build:  func() ([]menuItem, []menuItem) { return it.sub(), nil },
+				screen: m.screen,
 				parent: m,
 			}
 			sub.reload()
 			a.menu = sub
 			break
 		}
-		// Every action closes the menu. One that needs more input opens its
-		// own window.
-		a.menu = nil
-		a.modal = modalNone
-		return a, it.run()
+		// An action keeps the menu open and refreshes it, except one that
+		// switches screens. One that needs more input opens its own window and
+		// comes back here afterwards.
+		before := a.screen
+		cmd := it.run()
+		// A window was opened; it returns to this menu when it closes.
+		if a.modal != modalMenu {
+			return a, cmd
+		}
+		if a.screen != before {
+			a.menu = nil
+			a.modal = modalNone
+			return a, cmd
+		}
+		a.reloadMenuOrClose()
+		return a, cmd
 	}
 	return a, nil
+}
+
+// reloadMenuOrClose redraws the open menu after an action. It closes the menu
+// when the row is gone or nothing is left to show.
+func (a *App) reloadMenuOrClose() {
+	if a.menu == nil {
+		return
+	}
+	if a.screen != a.menu.screen {
+		a.menu = nil
+		a.modal = modalNone
+		return
+	}
+	a.menu.reload()
+	if a.menu.dropped || len(a.menu.items) == 0 {
+		a.menu = nil
+		a.modal = modalNone
+		return
+	}
+	a.modal = modalMenu
+}
+
+// returnToMenu brings back the menu a child window was opened from, unless the
+// action deleted its row.
+func (a *App) returnToMenu() {
+	a.reloadMenuOrClose()
 }
 
 func (a *App) viewMenu() string {
