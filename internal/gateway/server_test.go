@@ -159,15 +159,15 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 		t.Fatalf("unexpected /v1/messages SSE body: %s", body)
 	}
 
-	// 7. Usage Report Hub HTML (/usage) and JSON (/admin/usage)
+	// 7. AgentPassage Dashboard HTML (/usage) and JSON (/admin/usage)
 	res, err = http.Get(ts.URL + "/usage")
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("GET /usage failed: %v %d", err, res.StatusCode)
 	}
 	body, _ = io.ReadAll(res.Body)
 	res.Body.Close()
-	if !strings.Contains(string(body), "Usage Report Hub") {
-		t.Fatalf("expected Usage Report Hub HTML")
+	if !strings.Contains(string(body), "AgentPassage Dashboard") {
+		t.Fatalf("expected AgentPassage Dashboard HTML")
 	}
 
 	req, _ = http.NewRequest("GET", ts.URL+"/admin/usage", nil)
