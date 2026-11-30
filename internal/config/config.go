@@ -343,6 +343,12 @@ type AccountConfig struct {
 	// process. Zero seconds never stops it.
 	StopCommand          []string `toml:"stop_command,omitempty"`
 	StopAfterIdleSeconds int      `toml:"stop_after_idle_seconds,omitzero"`
+
+	// PermissionModeExplicit records that permission_mode came from the config
+	// rather than the Normalize default, so an ACP host with no mode of its own
+	// can decide which requests to forward. It is not read from or written to
+	// config.toml.
+	PermissionModeExplicit bool `toml:"-" json:"-"`
 }
 
 const (
@@ -1022,6 +1028,9 @@ func (c *Config) Normalize() {
 		}
 		if len(a.AvailableModels) == 0 && len(a.Models) > 0 {
 			a.AvailableModels = append([]string(nil), a.Models...)
+		}
+		if a.PermissionMode != "" {
+			a.PermissionModeExplicit = true
 		}
 		if a.Kind == KindACP || a.Kind == KindCLI {
 			if a.MaxConcurrency <= 0 {

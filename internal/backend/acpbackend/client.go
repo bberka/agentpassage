@@ -1723,8 +1723,12 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	}
 
 	w.sessMu.Lock()
-	if req.PermissionMode != "" {
+	switch {
+	case req.PermissionMode != "":
 		w.permByID[sess.id] = req.PermissionMode
+	case req.HostDecidesPermissions && !w.account().PermissionModeExplicit:
+		// No host mode and no account override: ask the host.
+		w.permByID[sess.id] = config.PermAsk
 	}
 	if req.PermissionHandler != nil {
 		w.permHandlerByID[sess.id] = req.PermissionHandler

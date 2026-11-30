@@ -79,20 +79,27 @@ func runFakeMCPServer() {
 
 func newAPIKeyTestGateway(t *testing.T, baseURL string, exposeModes bool) *gateway.Server {
 	t.Helper()
+	return newAPIKeyTestGatewayPerm(t, baseURL, exposeModes, config.PermAutoApprove, true)
+}
+
+func newAPIKeyTestGatewayPerm(t *testing.T, baseURL string, exposeModes bool, permMode string, explicit bool) *gateway.Server {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.ACP.ExposeModes = exposeModes
 	cfg.Accounts = []config.AccountConfig{{
-		ID:             "ds",
-		Name:           "main",
-		Kind:           config.KindAPIKey,
-		Backend:        "deepseek",
-		Enabled:        true,
-		BaseURL:        baseURL + "/v1",
-		AuthStyle:      config.AuthNone,
-		ExposeMode:     config.ExposePool,
-		Models:         []string{"deepseek-chat"},
-		MaxConcurrency: 2,
+		ID:                     "ds",
+		Name:                   "main",
+		Kind:                   config.KindAPIKey,
+		Backend:                "deepseek",
+		Enabled:                true,
+		BaseURL:                baseURL + "/v1",
+		AuthStyle:              config.AuthNone,
+		ExposeMode:             config.ExposePool,
+		Models:                 []string{"deepseek-chat"},
+		MaxConcurrency:         2,
+		PermissionMode:         permMode,
+		PermissionModeExplicit: explicit,
 	}}
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)

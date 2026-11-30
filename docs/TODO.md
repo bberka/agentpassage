@@ -24,8 +24,6 @@
 
 ## Security
 
-- Check whether `apx acp` should forward permission requests to the host when the host sets no mode.
-
 - Agent sandbox: agy, Grok and CLI accounts are unmapped; Codex ACP is supported.
 - Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
 - Agent sandbox: check signed-in Claude and Codex accounts running a real turn with tools, and decide how skills and local MCP servers reach a sandboxed account (read-only access to their folders).

@@ -66,7 +66,11 @@ type ChatRequest struct {
 	PermissionMode    string // optional per-request override ("auto-approve", "deny", "ask") from ACP host
 	ACPMode           string // optional ACP session mode override (e.g. "default", "acceptEdits", "auto", "bypassPermissions", "plan")
 	PermissionHandler func(ctx context.Context, req PermissionRequest) PermissionDecision
-	MCPServers        []any
+	// HostDecidesPermissions means the ACP host set no mode of its own, so a
+	// permission request goes to PermissionHandler unless the account
+	// explicitly set permission_mode.
+	HostDecidesPermissions bool
+	MCPServers             []any
 	// HostTools adds the MCP servers from the user's own agent config. Only
 	// local ACP hosts set it, so API callers can't use those servers.
 	HostTools bool
