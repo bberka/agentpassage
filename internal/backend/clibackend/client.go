@@ -95,8 +95,7 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 	}
 	cmd := exec.Command(expanded[0], expanded[1:]...)
 	// Signing in runs outside the sandbox and needs the browser, so it keeps
-	// the full environment, as it does for ACP accounts. Using the account
-	// afterwards is still refused while its sandbox setting is on.
+	// the full environment, as it does for ACP accounts.
 	loginAcct := acct
 	loginAcct.Sandbox = ""
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, loginAcct)
@@ -105,9 +104,6 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 
 // TestAccount verifies the CLI binary exists and fetches live models when supported (e.g. `agy models`, `opencode models`).
 func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([]string, error) {
-	if acct.Sandbox != "" {
-		return nil, backend.SandboxUnsupported(acct)
-	}
 	desc, ok := m.registry.GetCLI(acct.Backend)
 	if !ok {
 		return nil, fmt.Errorf("unknown CLI backend %q", acct.Backend)
@@ -124,21 +120,29 @@ func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([
 		return nil, fmt.Errorf("CLI binary %q not found on PATH", bin)
 	}
 
+	var profileDir string
 	var extraEnv []string
 	if !acct.UseHostProfile {
-		profileDir, err := config.EnsureProfileDir(m.dataDir, acct.Backend, acct.Name)
+		var err error
+		profileDir, err = config.EnsureProfileDir(m.dataDir, acct.Backend, acct.Name)
 		if err != nil {
 			return nil, err
 		}
 		extraEnv = desc.ExpandEnv(profileDir, acct.Name, acct.CustomEnv)
 	}
+	// The test runs the agent's own program, so it gets the account's sandbox.
+	start := backend.SandboxStart{DataDir: m.dataDir, ProfileDir: profileDir}
 
 	// If descriptor supports a models command (e.g. `agy models`, `opencode models`), run it to discover real models.
 	if len(desc.ModelsCmd) > 0 {
 		tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(tctx, desc.ModelsCmd[0], desc.ModelsCmd[1:]...)
-		cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
+		argv, sandboxEnv, err := backend.SandboxCommand(acct, start, desc.ModelsCmd)
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(tctx, argv[0], argv[1:]...)
+		cmd.Env = backend.SanitizeChildEnv(os.Environ(), append(extraEnv, sandboxEnv...), acct)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			msg := strings.TrimSpace(string(out))
@@ -161,8 +165,12 @@ func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([
 	// Fallback: verify binary runs `--version`.
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, bin, "--version")
-	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
+	argv, sandboxEnv, err := backend.SandboxCommand(acct, start, []string{bin, "--version"})
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(tctx, argv[0], argv[1:]...)
+	cmd.Env = backend.SanitizeChildEnv(os.Environ(), append(extraEnv, sandboxEnv...), acct)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%s --version failed: %s (%w)", bin, strings.TrimSpace(string(out)), err)
 	}
@@ -208,12 +216,24 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
-	if acct.Sandbox != "" {
-		return backend.SandboxUnsupported(acct)
-	}
 	desc, ok := m.registry.GetCLI(acct.Backend)
 	if !ok {
 		return fmt.Errorf("unknown CLI backend %q", acct.Backend)
+	}
+
+	cwd := strings.TrimSpace(req.Cwd)
+	if cwd == "" {
+		cwd = strings.TrimSpace(acct.DefaultCwd)
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	// Before anything is written or started for a run that will be refused.
+	if err := backend.SandboxCheck(acct, nil); err != nil {
+		return err
+	}
+	if err := backend.SandboxFolder(acct, cwd); err != nil {
+		return err
 	}
 
 	var profileDir string
@@ -235,14 +255,6 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		if err := recoverProfileMCP(ctx, acct.Backend, profileDir); err != nil && m.logs != nil {
 			m.logs.Warn("cli", fmt.Sprintf("recover MCP servers for %s/%s: %v", acct.Backend, acct.Name, err))
 		}
-	}
-
-	cwd := strings.TrimSpace(req.Cwd)
-	if cwd == "" {
-		cwd = strings.TrimSpace(acct.DefaultCwd)
-	}
-	if cwd == "" {
-		cwd, _ = os.Getwd()
 	}
 
 	var existingSID, history string
@@ -309,6 +321,18 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		})
 		defer watch.Stop()
 	}
+
+	// Each run is its own process, so its rules follow the folder it works in
+	// and what is shared right now.
+	shared, left := backend.SandboxShared(acct, m.dataDir, cwd)
+	if len(left) > 0 && m.logs != nil {
+		m.logs.Warn("cli", fmt.Sprintf("sandbox of %s/%s: not shared, because it would open the sandbox: %s", acct.Backend, acct.Name, strings.Join(left, ", ")))
+	}
+	argv, sandboxEnv, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: m.dataDir, ProfileDir: profileDir, Dir: cwd, Shared: shared}, argv)
+	if err != nil {
+		return err
+	}
+	extraEnv = append(extraEnv, sandboxEnv...)
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = cwd

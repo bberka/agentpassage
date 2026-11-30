@@ -181,7 +181,7 @@ func (m *Manager) DiscoverAccount(ctx context.Context, acct config.AccountConfig
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	if err := sandboxFolder(acct, cwd); err != nil {
+	if err := backend.SandboxFolder(acct, cwd); err != nil {
 		return backend.DiscoveryResult{}, err
 	}
 	w, err := m.getOrStartWorker(ctx, acct, false)
@@ -369,7 +369,7 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	if err := sandboxFolder(acct, cwd); err != nil {
+	if err := backend.SandboxFolder(acct, cwd); err != nil {
 		return nil, nil, false, err
 	}
 
@@ -382,15 +382,13 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 		w.forgetSession(req.SessionKey)
 	}
 	mcpServers := req.MCPServers
-	// A sandboxed agent cannot read the user's skills or run their MCP servers,
-	// which live in the home folder it is kept out of, so it gets neither.
-	if !acct.UseHostProfile && acct.Sandbox == "" {
+	if !acct.UseHostProfile {
 		// Each request, so skills and MCP servers added later are picked up.
 		if dir, err := config.ProfileDir(m.dataDir, acct.Backend, acct.Name); err == nil {
 			m.shareSkills(acct, dir)
 		}
 		if req.HostTools {
-			mcpServers = m.withHostMCP(mcpServers, acct.Backend, cwd, w.mcpCaps)
+			mcpServers = m.withHostMCP(mcpServers, acct, cwd, w.mcpCaps)
 		}
 	}
 	sess, reused, err := w.acquireSession(ctx, req, cwd, mcpServers, prepare)
@@ -403,17 +401,20 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 
 // withHostMCP adds the MCP servers configured in the user's own copy of the
 // agent. A server the host sent wins over one with the same name.
-func (m *Manager) withHostMCP(sent []any, agent, cwd string, caps hostmcp.Capabilities) []any {
+func (m *Manager) withHostMCP(sent []any, acct config.AccountConfig, cwd string, caps hostmcp.Capabilities) []any {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return sent
 	}
-	servers, err := hostmcp.Load(home, agent, cwd)
+	servers, err := hostmcp.Load(home, acct.Backend, cwd)
 	if err != nil && m.logs != nil {
 		m.logs.Warn("acp", err.Error())
 	}
-	servers = hostmcp.WithBuiltIn(servers)
-	return hostmcp.Merge(sent, hostmcp.Keep(servers, m.choices().Allows), caps)
+	servers = hostmcp.Keep(hostmcp.WithBuiltIn(servers), m.choices().Allows)
+	if acct.Sandbox != "" {
+		servers = hostmcp.Sandboxed(servers)
+	}
+	return hostmcp.Merge(sent, servers, caps)
 }
 
 // choices reads which tools the user shares. When that can't be read, no MCP
@@ -447,8 +448,15 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 	startLock.(*sync.Mutex).Lock()
 	defer startLock.(*sync.Mutex).Unlock()
 
+	// Read on each request: the agent's rules are fixed when it starts, so a
+	// skill or MCP server shared later has to replace it. Servers kept for a
+	// single project are not counted, because one process serves every folder
+	// of the account.
+	shared, left := backend.SandboxShared(acct, m.dataDir, "")
+	key := workerKey(acct, shared)
+
 	m.mu.Lock()
-	if existing, ok := m.workers[acct.ID]; ok && existing.alive() && existing.sandboxKey == sandboxKey(acct) {
+	if existing, ok := m.workers[acct.ID]; ok && existing.alive() && existing.sandboxKey == key {
 		existing.setAccount(acct)
 		m.mu.Unlock()
 		return existing, nil
@@ -496,7 +504,10 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 	}
 
 	launch := launchSum(argv, extraEnv, hostTools, sandboxKey(acct))
-	argv, sandboxEnv, err := sandboxCommand(acct, m.dataDir, profileDir, argv)
+	if len(left) > 0 && m.logs != nil {
+		m.logs.Warn("acp", fmt.Sprintf("sandbox of %s/%s: not shared, because it would open the sandbox: %s", acct.Backend, acct.Name, strings.Join(left, ", ")))
+	}
+	argv, sandboxEnv, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: m.dataDir, ProfileDir: profileDir, Shared: shared}, argv)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +518,7 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 		return nil, err
 	}
 	w.hostTools = hostTools
-	w.sandboxKey = sandboxKey(acct)
+	w.sandboxKey = key
 	w.launch = launch
 
 	m.mu.Lock()
@@ -590,7 +601,7 @@ type worker struct {
 	permHandlerByID map[string]PermissionHandler // upstream ACP sessionId -> per-request interactive permission handler
 
 	hostTools  bool                 // set once at start
-	sandboxKey string               // set once at start, see sandboxKey
+	sandboxKey string               // set once at start, see workerKey
 	launch     string               // set once at start, see launchSum
 	promptCaps promptCapabilities   // set once at initialize
 	mcpCaps    hostmcp.Capabilities // set once at initialize

@@ -14,7 +14,9 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/sandbox"
+	"github.com/bberka/agentpassage/internal/sharing"
 )
 
 func TestMain(m *testing.M) {
@@ -26,14 +28,15 @@ func TestMain(m *testing.M) {
 // check for the length of a test.
 func sandboxTest(t *testing.T, available func(string) error) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir()) // a sandboxed account is given the skills and MCP servers found there
 	oldAvailable := sandbox.Available
 	if available != nil {
 		sandbox.Available = available
 	}
-	sandboxAgents["custom-acp"] = true
+	sandbox.Agents["custom-acp"] = true
 	t.Cleanup(func() {
 		sandbox.Available = oldAvailable
-		delete(sandboxAgents, "custom-acp")
+		delete(sandbox.Agents, "custom-acp")
 	})
 }
 
@@ -85,14 +88,14 @@ func TestSandboxOffLeavesTheCommandAlone(t *testing.T) {
 	argv := []string{"agent", "--flag"}
 	acct := sandboxedAccount(t.TempDir())
 	acct.Sandbox = ""
-	got, env, err := sandboxCommand(acct, t.TempDir(), t.TempDir(), argv)
+	got, env, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: t.TempDir(), ProfileDir: t.TempDir()}, argv)
 	if err != nil || env != nil || !reflect.DeepEqual(got, []string{"agent", "--flag"}) {
-		t.Errorf("sandboxCommand = %v, %v, %v; want the command unchanged and no environment", got, env, err)
+		t.Errorf("SandboxCommand = %v, %v, %v; want the command unchanged and no environment", got, env, err)
 	}
-	if err := sandboxFolder(acct, "/anywhere"); err != nil {
+	if err := backend.SandboxFolder(acct, "/anywhere"); err != nil {
 		t.Errorf("an account without a sandbox had a folder refused: %v", err)
 	}
-	if sandboxKey(acct) != "" {
+	if sandboxKey(acct) != "" || workerKey(acct, []string{"/shared"}) != "" {
 		t.Error("an account without a sandbox has a sandbox key")
 	}
 }
@@ -237,16 +240,16 @@ func TestSandboxSupportsTheCodexAgent(t *testing.T) {
 	work, data, profile := t.TempDir(), t.TempDir(), t.TempDir()
 	acct := sandboxedAccount(work)
 	acct.Backend = "codex"
-	wrapped, _, err := sandboxCommand(acct, data, profile, []string{"codex-acp"})
+	wrapped, _, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: data, ProfileDir: profile}, []string{"codex-acp"})
 	if err != nil {
-		t.Fatalf("sandboxCommand for codex: %v", err)
+		t.Fatalf("SandboxCommand for codex: %v", err)
 	}
 	if wrapped[0] == "codex-acp" {
-		t.Errorf("sandboxCommand = %v; the agent did not start wrapped", wrapped)
+		t.Errorf("SandboxCommand = %v; the agent did not start wrapped", wrapped)
 	}
 	for _, want := range []string{"ro=" + pkg, "ro=" + codex} {
 		if !slices.Contains(wrapped, want) {
-			t.Errorf("sandboxCommand = %v; missing %q", wrapped, want)
+			t.Errorf("SandboxCommand = %v; missing %q", wrapped, want)
 		}
 	}
 }
@@ -336,5 +339,139 @@ func TestSandboxedAgentRunsATurnAndReplacesAnUnprotectedProcess(t *testing.T) {
 	hostProfile.UseHostProfile = true
 	if err := streamIn(mgr, hostProfile, work); err == nil || !strings.Contains(err.Error(), "use_host_profile") {
 		t.Errorf("turn after use_host_profile was switched on: err = %v, want the host profile refusal", err)
+	}
+}
+
+// agy and Grok accounts start wrapped like Claude and Codex ones. Grok's
+// registry entry falls back to npx when its own command is missing, and npx
+// downloads into the home folder the sandbox hides, so that start is refused.
+func TestSandboxSupportsAgyAndGrokButNotAStartThroughNpx(t *testing.T) {
+	sandboxTest(t, func(string) error { return nil })
+	bin := t.TempDir()
+	for _, name := range []string{"agy", "grok"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	work, data, profile := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, agent := range []string{"agy", "grok"} {
+		acct := sandboxedAccount(work)
+		acct.Backend, acct.CustomCommand = agent, nil
+		wrapped, _, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: data, ProfileDir: profile}, []string{agent, "acp"})
+		if err != nil || !slices.Contains(wrapped, sandbox.HelperArg) || !slices.Contains(wrapped, "ro="+filepath.Join(sandbox.Resolve(bin), agent)) {
+			t.Errorf("%s: SandboxCommand = %v, %v; want the agent wrapped with its program readable", agent, wrapped, err)
+		}
+	}
+
+	t.Setenv("PATH", t.TempDir()) // no grok command: the registry starts it through npx
+	mgr := newTestManager(t)
+	acct := sandboxedAccount(work)
+	acct.ID, acct.Backend, acct.CustomCommand, acct.CustomEnv = "grok-boxed", "grok", nil, nil
+	err := streamIn(mgr, acct, work)
+	if err == nil || !strings.Contains(err.Error(), "npx") || !strings.Contains(err.Error(), "install the agent") {
+		t.Errorf("grok through npx: err = %v, want a refusal that names npx", err)
+	}
+	if workerCount(mgr) != 0 {
+		t.Error("an agent was started through npx although its account is sandboxed")
+	}
+}
+
+// A sandboxed agent's rules include the skills shared with it. They are fixed
+// when the process starts, so a skill added later replaces the process, and
+// nothing else does.
+func TestSandboxedAgentReadsSharedSkillsAndRestartsWhenTheyChange(t *testing.T) {
+	if err := sandbox.Available(sandbox.ModeLandlock); err != nil {
+		t.Skipf("landlock cannot run here: %v", err)
+	}
+	sandboxTest(t, nil)
+	home := sandbox.Resolve(t.TempDir())
+	t.Setenv("HOME", home)
+	addSkill := func(name string) string {
+		dir := filepath.Join(home, ".config", "agents", "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	first := addSkill("review")
+	mgr := newTestManager(t)
+	work := t.TempDir()
+	acct := sandboxedAccount(work)
+	running := func() (int, []string) {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		cmd := mgr.workers[acct.ID].cmd
+		return cmd.Process.Pid, cmd.Args
+	}
+
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("turn inside the sandbox: %v", err)
+	}
+	pid, args := running()
+	if !slices.Contains(args, "ro="+first) {
+		t.Errorf("agent rules = %v; the shared skill %s is not readable", args, first)
+	}
+	profile, err := config.ProfileDir(mgr.dataDir, acct.Backend, acct.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(filepath.Join(profile, ".config", "agents", "skills", "review")); err != nil || target != first {
+		t.Errorf("skill link in the profile = %q, %v; want %s", target, err, first)
+	}
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := running(); again != pid {
+		t.Error("the agent was restarted although nothing shared changed")
+	}
+
+	second := addSkill("deploy")
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("turn after a skill was added: %v", err)
+	}
+	newPid, args := running()
+	if newPid == pid || !slices.Contains(args, "ro="+second) {
+		t.Errorf("after a skill was added: process reused = %v, rules = %v; want a new process that reads %s", newPid == pid, args, second)
+	}
+}
+
+// A sandboxed session still gets the user's approved MCP servers, without
+// apx's own, which needs the apx folder the agent is kept out of.
+func TestSandboxedSessionGetsApprovedServersWithoutTheBuiltIn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"files":{"command":"no-such-program-apx-test"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newTestManager(t)
+	servers, err := hostmcp.LoadAll(home, "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices := sharing.Choices{MCP: map[string]map[string]bool{}}
+	for _, s := range append(servers, hostmcp.BuiltIn()) {
+		choices.Set(sharing.Item{Kind: sharing.KindMCP, Name: s.Name, Fingerprint: s.Fingerprint}, true)
+	}
+	if err := sharing.Save(mgr.dataDir, choices); err != nil {
+		t.Fatal(err)
+	}
+	names := func(acct config.AccountConfig) []string {
+		var out []string
+		for _, raw := range mgr.withHostMCP(nil, acct, "", hostmcp.Capabilities{}) {
+			out = append(out, raw.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	acct := config.AccountConfig{Name: "work", Kind: config.KindACP, Backend: "claude"}
+	if got := names(acct); !slices.Equal(got, []string{"apx", "files"}) {
+		t.Fatalf("without a sandbox the session gets %v, want apx and files", got)
+	}
+	acct.Sandbox = sandbox.ModeLandlock
+	if got := names(acct); !slices.Equal(got, []string{"files"}) {
+		t.Errorf("a sandboxed session gets %v, want only files", got)
 	}
 }

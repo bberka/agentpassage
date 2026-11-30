@@ -34,6 +34,34 @@ func ValidMode(mode string) bool {
 type Policy struct {
 	ReadOnly  []string
 	ReadWrite []string
+	// Dir is where the process starts. Empty means the first writable folder.
+	Dir string
+}
+
+// Agents are the agents checked to start inside the sandbox, as an ACP agent
+// and through their own command line: each keeps everything it writes in the
+// account's profile folder. Tests add to it.
+var Agents = map[string]bool{"claude": true, "codex": true, "agy": true, "grok": true}
+
+// downloaders start an agent by fetching it first, into a cache under the
+// home folder that the sandbox hides.
+var downloaders = map[string]bool{"npx": true, "bunx": true, "pnpx": true, "uvx": true}
+
+// Unsupported returns why agent, started with argv, cannot be sandboxed, or ""
+// when it can.
+func Unsupported(agent string, argv []string) string {
+	switch {
+	case agent == "opencode":
+		return "OpenCode hands its work to a background service that runs outside the sandbox"
+	case !Agents[agent]:
+		return "the files it needs have not been mapped yet"
+	}
+	if len(argv) > 0 {
+		if tool := filepath.Base(argv[0]); downloaders[tool] {
+			return fmt.Sprintf("apx would start it through %s, which downloads into your home folder; install the agent so its own command is on PATH", tool)
+		}
+	}
+	return ""
 }
 
 // systemReadOnly are readable and executable in every sandbox. Paths that do
@@ -84,23 +112,153 @@ func Command(mode string, pol Policy, argv []string) (wrapped []string, env []st
 // file view and could not do that under Landlock file rules.
 const scopeRule = "scope"
 
+// Agent describes one start of an account's agent.
+type Agent struct {
+	Mode       string
+	DataDir    string // the apx storage folder
+	ProfileDir string
+	// Folders and ReadFolders are the account's sandbox_folders and
+	// sandbox_read_folders. One that would undo the sandbox is an error.
+	Folders     []string
+	ReadFolders []string
+	// Shared are the skill folders and local MCP server files apx found for
+	// the account. They are readable only, and one that would undo the
+	// sandbox is left out: see Shareable.
+	Shared []string
+	// Dir is where the agent starts. Empty means its profile.
+	Dir string
+}
+
 // AgentCommand is Command with the policy every agent gets: its profile and
-// the account's folders writable, and its own runtime and the account's
-// read-only folders readable. The profile comes first, so it is where the
-// agent starts and keeps its temporary files. dataDir is the apx storage
-// folder; see CheckFolders for the folders that are refused.
-func AgentCommand(mode, dataDir, profileDir string, folders, readFolders, argv []string) ([]string, []string, error) {
+// the account's folders writable, and its own runtime, the account's
+// read-only folders and what apx shares with it readable. The profile comes
+// first, so it is where the agent keeps its temporary files. See CheckFolders
+// for the folders that are refused.
+func AgentCommand(a Agent, argv []string) ([]string, []string, error) {
 	if len(argv) == 0 {
 		return nil, nil, fmt.Errorf("sandbox: no command to run")
 	}
-	if err := CheckFolders(dataDir, folders, readFolders); err != nil {
+	if err := CheckFolders(a.DataDir, a.Folders, a.ReadFolders); err != nil {
 		return nil, nil, err
 	}
+	shared, _ := Shareable(a.DataDir, a.Folders, a.Shared)
 	pol := Policy{
-		ReadOnly:  append(RuntimePaths(argv[0]), ExpandPaths(readFolders)...),
-		ReadWrite: append([]string{Resolve(profileDir)}, ExpandPaths(folders)...),
+		ReadOnly:  append(append(RuntimePaths(argv[0]), ExpandPaths(a.ReadFolders)...), shared...),
+		ReadWrite: append([]string{Resolve(a.ProfileDir)}, ExpandPaths(a.Folders)...),
+		Dir:       a.Dir,
 	}
-	return Command(mode, pol, argv)
+	return Command(a.Mode, pol, argv)
+}
+
+// Shareable splits the paths apx would share read-only with a sandboxed
+// agent into the ones it may read and the ones left out. Nobody typed these
+// paths into the config: they come from the user's skill folders and MCP
+// server settings, so one is left out, and the agent goes without it, when
+// it is the home folder or above it, holds or is inside the apx folder or a
+// socket folder, or is reached through a link stored in one of folders. The
+// agent can write those folders, and could point such a link at any file it
+// wants to read after its next start.
+func Shareable(dataDir string, folders, paths []string) (keep, dropped []string) {
+	writable := ExpandPaths(folders)
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if followsLinkIn(p, writable) || CheckFolders(dataDir, nil, []string{p}) != nil {
+			dropped = append(dropped, p)
+			continue
+		}
+		keep = append(keep, p)
+	}
+	return keep, dropped
+}
+
+// followsLinkIn reports whether opening path follows a link stored in one of
+// folders, which must be resolved already. A path that cannot be walked
+// counts as one.
+func followsLinkIn(path string, folders []string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return true
+	}
+	rest := strings.Split(strings.Trim(abs, "/"), "/")
+	cur := "/" // links followed up to here
+	for links := 0; len(rest) > 0; {
+		next := filepath.Join(cur, rest[0])
+		rest = rest[1:]
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return true
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		for _, f := range folders {
+			if next == f || strings.HasPrefix(next, strings.TrimSuffix(f, "/")+"/") {
+				return true
+			}
+		}
+		target, err := os.Readlink(next)
+		if links++; err != nil || links > 40 {
+			return true
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cur, target)
+		}
+		rest = append(strings.Split(strings.Trim(filepath.Clean(target), "/"), "/"), rest...)
+		if len(rest) > 0 && rest[0] == "" {
+			rest = rest[1:] // the link points at /
+		}
+		cur = "/"
+	}
+	return false
+}
+
+// ServerPaths lists what a local MCP server started as command with args
+// needs to read: the command's own runtime (see RuntimePaths), and for each
+// argument that names a file or folder, that folder, or the file's project
+// folder when one is found within a few levels above it. The file itself is
+// listed too, for when Shareable leaves its folder out.
+func ServerPaths(command string, args []string) []string {
+	out := RuntimePaths(command)
+	for _, arg := range args {
+		if !filepath.IsAbs(arg) {
+			continue
+		}
+		fi, err := os.Stat(arg)
+		if err != nil {
+			continue
+		}
+		if fi.IsDir() {
+			out = append(out, arg)
+			continue
+		}
+		out = append(out, projectFolder(arg), arg)
+	}
+	return out
+}
+
+// projectMarkers are the files that sit at the top of a program's source.
+var projectMarkers = []string{"package.json", "pyproject.toml", "go.mod", "Cargo.toml"}
+
+// projectFolder returns the nearest folder above file that holds a project
+// marker, looking at most three levels up, or the file's own folder.
+func projectFolder(file string) string {
+	dir := filepath.Dir(file)
+	for d, i := dir, 0; i < 3 && d != filepath.Dir(d); d, i = filepath.Dir(d), i+1 {
+		for _, marker := range projectMarkers {
+			if _, err := os.Stat(filepath.Join(d, marker)); err == nil {
+				return d
+			}
+		}
+	}
+	return dir
 }
 
 // socketFolders are where the system keeps sockets and devices. An agent that
@@ -273,7 +431,9 @@ func bwrapCommand(pol Policy, argv []string) []string {
 	for _, p := range pol.ReadWrite {
 		out = append(out, "--bind-try", p, p)
 	}
-	if len(pol.ReadWrite) > 0 {
+	if pol.Dir != "" {
+		out = append(out, "--chdir", pol.Dir)
+	} else if len(pol.ReadWrite) > 0 {
 		out = append(out, "--chdir", pol.ReadWrite[0])
 	}
 	// The link the command was found through may not exist inside, so run the

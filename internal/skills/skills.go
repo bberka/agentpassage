@@ -141,32 +141,90 @@ var agentDirs = map[string]struct {
 	"muse-code": {[]string{".config/muse/skills", ".claude/skills", ".codex/skills"}, ".config/muse/skills", true},
 }
 
-// ShareWithProfile links the user's skills for agent into its isolated profile.
-// Skills added to the agent itself win over same-named ones in
-// ~/.agents/skills. Any other agent gets the skills under ~/.config that its
-// profile hides: its own and the shared ~/.config/agents/skills.
-func ShareWithProfile(agent, home, profileDir string, off []string) error {
+// group is one folder in a profile and the user's folders whose skills are
+// linked into it. Both are relative: dest to the profile, sources to the home.
+type group struct {
+	dest    string
+	sources []string
+}
+
+// groups returns what agent's profile gets. Skills added to the agent itself
+// win over same-named ones in ~/.agents/skills. An agent apx has no entry for
+// gets the skills under ~/.config that its profile hides: its own and the
+// shared ~/.config/agents/skills.
+func groups(agent string) []group {
 	d, ok := agentDirs[agent]
 	if !ok {
+		var out []group
 		for _, name := range []string{strings.TrimSuffix(agent, "-acp"), "agents"} {
-			dir := filepath.Join(".config", name, "skills")
-			if !validName.MatchString(name) {
-				continue
-			}
-			if err := Share(filepath.Join(profileDir, dir), off, filepath.Join(home, dir)); err != nil {
-				return err
+			if validName.MatchString(name) {
+				dir := filepath.Join(".config", name, "skills")
+				out = append(out, group{dir, []string{dir}})
 			}
 		}
-		return nil
+		return out
 	}
-	var sources []string
-	for _, own := range d.own {
-		sources = append(sources, filepath.Join(home, own))
-	}
+	sources := slices.Clone(d.own)
 	if d.agents {
-		sources = append(sources, filepath.Join(home, ".agents", "skills"))
+		sources = append(sources, filepath.Join(".agents", "skills"))
 	}
-	return Share(filepath.Join(profileDir, d.dest), off, sources...)
+	return []group{{d.dest, sources}}
+}
+
+func (g group) under(home string) []string {
+	out := make([]string, len(g.sources))
+	for i, s := range g.sources {
+		out[i] = filepath.Join(home, s)
+	}
+	return out
+}
+
+// ShareWithProfile links the user's skills for agent into its isolated profile.
+func ShareWithProfile(agent, home, profileDir string, off []string) error {
+	for _, g := range groups(agent) {
+		if err := Share(filepath.Join(profileDir, g.dest), off, g.under(home)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SharedFolders lists the skill folders ShareWithProfile links for agent, so
+// a sandboxed agent can be allowed to read them. It reads the user's folders,
+// never the profile, which the agent can write.
+func SharedFolders(agent, home string, off []string) []string {
+	var out []string
+	for _, g := range groups(agent) {
+		folders, _ := shared(off, g.under(home))
+		out = append(out, folders...)
+	}
+	return out
+}
+
+// shared lists the skill folders in sources, without the skills named in off.
+// The first source with a folder name wins.
+func shared(off, sources []string) ([]string, error) {
+	var out []string
+	seen := make(map[string]bool)
+	for _, source := range sources {
+		entries, err := os.ReadDir(source)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		for _, e := range entries {
+			target := filepath.Join(source, e.Name())
+			sk, ok := read(filepath.Join(target, "SKILL.md"), e.Name())
+			if sk.Path == "" || (ok && slices.Contains(off, sk.Name)) || seen[e.Name()] {
+				continue
+			}
+			seen[e.Name()] = true
+			out = append(out, target)
+		}
+	}
+	return out, nil
 }
 
 // Share links each skill found in the source folders into dir, except the ones
@@ -177,33 +235,21 @@ func Share(dir string, off []string, sources ...string) error {
 	if err := prune(dir, off, sources); err != nil {
 		return err
 	}
-	for _, source := range sources {
-		entries, err := os.ReadDir(source)
-		if os.IsNotExist(err) {
+	// A source that cannot be read still leaves the earlier ones linked.
+	targets, readErr := shared(off, sources)
+	for _, target := range targets {
+		link := filepath.Join(dir, filepath.Base(target))
+		if _, err := os.Lstat(link); err == nil {
 			continue
 		}
-		if err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		for _, e := range entries {
-			target := filepath.Join(source, e.Name())
-			sk, ok := read(filepath.Join(target, "SKILL.md"), e.Name())
-			if sk.Path == "" || (ok && slices.Contains(off, sk.Name)) {
-				continue
-			}
-			link := filepath.Join(dir, e.Name())
-			if _, err := os.Lstat(link); err == nil {
-				continue
-			}
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return err
-			}
-			if err := os.Symlink(target, link); err != nil && !os.IsExist(err) {
-				return err
-			}
+		if err := os.Symlink(target, link); err != nil && !os.IsExist(err) {
+			return err
 		}
 	}
-	return nil
+	return readErr
 }
 
 func prune(dir string, off, sources []string) error {

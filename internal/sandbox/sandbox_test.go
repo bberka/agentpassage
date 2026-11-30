@@ -308,7 +308,7 @@ func TestCheckFoldersRefusesFoldersThatDefeatTheSandbox(t *testing.T) {
 	Available = func(string) error { return nil }
 	defer func() { Available = old }()
 	profile := filepath.Join(data, "profiles", "claude", "work")
-	if argv, _, err := AgentCommand(ModeLandlock, data, profile, []string{"~"}, nil, []string{"agent"}); err == nil || argv != nil {
+	if argv, _, err := AgentCommand(Agent{Mode: ModeLandlock, DataDir: data, ProfileDir: profile, Folders: []string{"~"}}, []string{"agent"}); err == nil || argv != nil {
 		t.Errorf("AgentCommand with the home folder allowed = %v, %v; want a refusal", argv, err)
 	}
 }
@@ -414,7 +414,7 @@ echo x >> "$1/config.toml"
 cat "$1/profiles/claude/work/token" && echo
 echo x > "$1/profiles/claude/work/new" && echo WROTE_OWN
 true`
-			argv, env, err := AgentCommand(mode, data, own, []string{work}, nil, []string{"sh", "-c", script, "sh", data})
+			argv, env, err := AgentCommand(Agent{Mode: mode, DataDir: data, ProfileDir: own, Folders: []string{work}}, []string{"sh", "-c", script, "sh", data})
 			if err != nil {
 				t.Fatal(err)
 			}
