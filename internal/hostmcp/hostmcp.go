@@ -36,12 +36,32 @@ type server struct {
 	HTTPURL        string            `json:"httpUrl"` // Gemini's streamable HTTP address; its "url" is SSE
 }
 
+// hostAgents lists every agent whose MCP config Load can read. An empty agent
+// means all of them, which is what an API-key model needs: it has no agent
+// config of its own and shares the servers the user approved anywhere.
+var hostAgents = []string{
+	"claude", "agy", "codex", "grok", "cursor", "gemini", "cline",
+	"muse-code", "pi", "opencode", "kilo", "goose", "amp-acp",
+}
+
 // Load returns the MCP servers the user configured for agent ("claude",
 // "codex", "agy", "grok", "cursor", "gemini", "opencode", "cline",
-// "muse-code", "pi", "kilo", "goose" or "amp-acp"), keyed by name. cwd adds Claude's
-// servers for that project. Errors name only the file, because its content can
-// hold secrets.
+// "muse-code", "pi", "kilo", "goose" or "amp-acp"), keyed by name. An empty
+// agent reads all of them. cwd adds Claude's servers for that project. Errors
+// name only the file, because its content can hold secrets.
 func Load(home, agent, cwd string) (map[string]server, error) {
+	if agent == "" {
+		out := make(map[string]server)
+		for _, name := range hostAgents {
+			// One unreadable host config should not hide the others.
+			servers, err := Load(home, name, cwd)
+			if err != nil {
+				continue
+			}
+			maps.Copy(out, servers)
+		}
+		return out, nil
+	}
 	var path string
 	switch agent {
 	case "claude":

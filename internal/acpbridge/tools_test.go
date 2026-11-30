@@ -16,6 +16,7 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/secrets"
 )
 
@@ -393,6 +394,109 @@ func TestACPBridgeAPIKeyMCPServer(t *testing.T) {
 	}
 	if reply.String() != "mcp ok" {
 		t.Fatalf("reply = %q, want mcp ok", reply.String())
+	}
+}
+
+func TestACPBridgeAPIKeySharedHostMCP(t *testing.T) {
+	mcpURL, _ := newSSEMCPTestServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(fmt.Sprintf(
+		`{"mcpServers":{"shared":{"type":"sse","url":%q}}}`, mcpURL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var round int
+	var gotPong bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &req)
+
+		mu.Lock()
+		round++
+		cur := round
+		for _, m := range req.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "pong:hi") {
+				gotPong = true
+			}
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if cur == 1 {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_s","type":"function","function":{"name":"mcp__shared__ping","arguments":"{\"msg\":\"hi\"}"}}]}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+		} else {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"shared ok"}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		}
+		fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer upstream.Close()
+
+	workDir := t.TempDir()
+	gw := newAPIKeyTestGateway(t, upstream.URL, false)
+
+	servers, err := hostmcp.LoadAll(home, "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := ""
+	for _, s := range servers {
+		if s.Name == "shared" {
+			fingerprint = s.Fingerprint
+		}
+	}
+	if fingerprint == "" {
+		t.Fatal("shared MCP server not found in host config")
+	}
+	choices := fmt.Sprintf(`{"mcp":{"shared":{%q:true}}}`, fingerprint)
+	if err := os.WriteFile(filepath.Join(gw.DataDir(), "tools.json"), []byte(choices), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var reply strings.Builder
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q}}`, workDir))
+		var sid string
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 2 {
+				res, _ := m["result"].(map[string]any)
+				sid, _ = res["sessionId"].(string)
+				break
+			}
+		}
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"ping shared"}]}}`, sid))
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 3 {
+				break
+			}
+			params, _ := m["params"].(map[string]any)
+			upd, _ := params["update"].(map[string]any)
+			if kind, _ := upd["sessionUpdate"].(string); kind == "agent_message_chunk" {
+				content, _ := upd["content"].(map[string]any)
+				text, _ := content["text"].(string)
+				reply.WriteString(text)
+			}
+		}
+	})
+
+	if !gotPong {
+		t.Fatal("expected pong:hi from approved shared host MCP server")
+	}
+	if reply.String() != "shared ok" {
+		t.Fatalf("reply = %q, want shared ok", reply.String())
 	}
 }
 
