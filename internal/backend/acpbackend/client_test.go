@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -108,6 +109,24 @@ func TestHelperACPProcess(t *testing.T) {
 			text := ""
 			if len(p.Prompt) > 0 {
 				text = p.Prompt[0].Text
+			}
+
+			if strings.Contains(text, "SILENT_STUCK") {
+				continue
+			}
+			if strings.Contains(text, "CHUNK_FOREVER") {
+				for i := 0; i < 100; i++ {
+					upd, _ := json.Marshal(map[string]any{
+						"sessionId": p.SessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "tick"},
+						},
+					})
+					writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: upd})
+					time.Sleep(10 * time.Millisecond)
+				}
+				continue
 			}
 
 			// Optional permission roundtrip test

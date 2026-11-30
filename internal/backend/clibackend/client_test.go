@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -39,6 +40,13 @@ func TestHelperCLIProcess(t *testing.T) {
 		fmt.Printf(`{"type":"item.completed","item":{"type":"agent_message","text":"Codex reply: %s"}}`+"\n", prompt)
 	case "opencode":
 		fmt.Printf(`{"type":"text","sessionID":"oc-sess-7","part":{"type":"text","text":"OpenCode reply: %s"}}`+"\n", prompt)
+	case "silent":
+		time.Sleep(time.Hour)
+	case "chunks":
+		for i := 0; i < 100; i++ {
+			fmt.Printf(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"tick"}}}` + "\n")
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	os.Exit(0)
 }

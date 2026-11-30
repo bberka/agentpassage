@@ -171,8 +171,9 @@ func (c CatalogConfig) EffectiveMode() string {
 }
 
 const (
-	KeyRoleClient = "client" // /v1/* inference endpoints only (recommended for remote devices/tunnels)
-	KeyRoleAdmin  = "admin"  // full access including /admin/* and Usage Hub
+	KeyRoleClient    = "client"    // /v1/* inference endpoints only (recommended for remote devices/tunnels)
+	KeyRoleAdmin     = "admin"     // full access including /admin/* and Usage Hub
+	KeyRoleDashboard = "dashboard" // read-only /admin/* dashboard and /usage, never /v1/* or agents
 )
 
 type ClientKey struct {
@@ -190,10 +191,14 @@ type ClientKey struct {
 }
 
 func (k ClientKey) EffectiveRole() string {
-	if strings.EqualFold(k.Role, KeyRoleAdmin) {
+	switch strings.ToLower(strings.TrimSpace(k.Role)) {
+	case KeyRoleAdmin:
 		return KeyRoleAdmin
+	case KeyRoleDashboard:
+		return KeyRoleDashboard
+	default:
+		return KeyRoleClient
 	}
-	return KeyRoleClient
 }
 
 // AllowsAgents reports whether the key may call ACP and CLI accounts, which
@@ -227,6 +232,27 @@ type ServerConfig struct {
 	LocalKey    string      `toml:"local_key"`
 	APIKeys     []ClientKey `toml:"api_keys,omitempty"`
 	AllowRemote bool        `toml:"allow_remote"`
+
+	// AgentSilenceTimeoutSeconds is how long an ACP or CLI agent turn may go
+	// without output before apx cancels it. Waiting on a permission prompt
+	// does not count. 0 uses DefaultAgentSilenceTimeout; a negative value
+	// never times out.
+	AgentSilenceTimeoutSeconds int `toml:"agent_silence_timeout_seconds,omitzero"`
+}
+
+// DefaultAgentSilenceTimeout is the silence limit used when the setting is 0.
+const DefaultAgentSilenceTimeout = 10 * time.Minute
+
+// AgentSilenceTimeout is how long an ACP or CLI agent turn may stay silent.
+// Zero disables the limit.
+func (s ServerConfig) AgentSilenceTimeout() time.Duration {
+	if s.AgentSilenceTimeoutSeconds < 0 {
+		return 0
+	}
+	if s.AgentSilenceTimeoutSeconds == 0 {
+		return DefaultAgentSilenceTimeout
+	}
+	return time.Duration(s.AgentSilenceTimeoutSeconds) * time.Second
 }
 
 type UIConfig struct {
@@ -317,6 +343,12 @@ type AccountConfig struct {
 	// process. Zero seconds never stops it.
 	StopCommand          []string `toml:"stop_command,omitempty"`
 	StopAfterIdleSeconds int      `toml:"stop_after_idle_seconds,omitzero"`
+
+	// PermissionModeExplicit records that permission_mode came from the config
+	// rather than the Normalize default, so an ACP host with no mode of its own
+	// can decide which requests to forward. It is not read from or written to
+	// config.toml.
+	PermissionModeExplicit bool `toml:"-" json:"-"`
 }
 
 const (
@@ -997,6 +1029,9 @@ func (c *Config) Normalize() {
 		if len(a.AvailableModels) == 0 && len(a.Models) > 0 {
 			a.AvailableModels = append([]string(nil), a.Models...)
 		}
+		if a.PermissionMode != "" {
+			a.PermissionModeExplicit = true
+		}
 		if a.Kind == KindACP || a.Kind == KindCLI {
 			if a.MaxConcurrency <= 0 {
 				if a.Kind == KindACP {
@@ -1136,9 +1171,12 @@ func (c *Config) AddAPIKey(name, role string, models []string) (ClientKey, error
 			return ClientKey{}, fmt.Errorf("API key %q already exists", name)
 		}
 	}
-	if strings.EqualFold(role, KeyRoleAdmin) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case KeyRoleAdmin:
 		role = KeyRoleAdmin
-	} else {
+	case KeyRoleDashboard:
+		role = KeyRoleDashboard
+	default:
 		role = KeyRoleClient
 	}
 	var cleanModels []string

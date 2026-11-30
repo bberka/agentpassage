@@ -102,7 +102,9 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	rtr := router.New(cfg)
 	pm := pool.NewManager(cfg.Accounts)
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
+	acpMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
+	cliMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,
@@ -768,13 +770,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /usage", s.handleUsageHub)
-	mux.HandleFunc("GET /admin/state", s.withAdminAuth(s.handleAdminState))
+	mux.HandleFunc("GET /admin/state", s.withDashboardReadAuth(s.handleAdminState))
 	mux.HandleFunc("GET /admin/logs", s.withAdminAuth(s.handleAdminLogs))
-	mux.HandleFunc("GET /admin/usage", s.withAdminAuth(s.handleAdminUsage))
-	mux.HandleFunc("GET /admin/quota", s.withAdminAuth(s.handleAdminQuota))
+	mux.HandleFunc("GET /admin/usage", s.withDashboardReadAuth(s.handleAdminUsage))
+	mux.HandleFunc("GET /admin/quota", s.withDashboardReadAuth(s.handleAdminQuota))
 	mux.HandleFunc("GET /admin/route/explain", s.withAdminAuth(s.handleAdminRouteExplain))
 	mux.HandleFunc("POST /admin/quota/refresh", s.withAdminAuth(s.handleAdminQuotaRefresh))
-	mux.HandleFunc("GET /admin/health", s.withAdminAuth(s.handleAdminHealth))
+	mux.HandleFunc("GET /admin/health", s.withDashboardReadAuth(s.handleAdminHealth))
 	mux.HandleFunc("POST /admin/health/check", s.withAdminAuth(s.handleAdminHealthCheck))
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
@@ -1178,6 +1180,34 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "Invalid or missing apx API key.")
 			return
 		}
+		if p.Role == config.KeyRoleDashboard {
+			s.authFail(ip)
+			writeOpenAIError(w, http.StatusForbidden, "insufficient_scope", "This API key has 'dashboard' role, which is read-only; /v1 endpoints require a 'client' key.")
+			return
+		}
+		s.authPass(ip)
+		next(w, r.WithContext(context.WithValue(r.Context(), authCtxKey{}, p)))
+	}
+}
+
+func (s *Server) withDashboardReadAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if wait, blocked := s.authBlock(ip); blocked {
+			s.blockedResponse(w, r, wait)
+			return
+		}
+		p, ok := s.authenticateRequest(r)
+		if !ok {
+			s.authFail(ip)
+			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", "Invalid or missing apx API key.")
+			return
+		}
+		if p.Role != config.KeyRoleAdmin && p.Role != config.KeyRoleDashboard {
+			s.authFail(ip)
+			writeOpenAIError(w, http.StatusForbidden, "insufficient_scope", "This API key has 'client' role; dashboard endpoints require an 'admin' or 'dashboard' key.")
+			return
+		}
 		s.authPass(ip)
 		next(w, r.WithContext(context.WithValue(r.Context(), authCtxKey{}, p)))
 	}
@@ -1254,8 +1284,14 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 	running := s.running
 	s.mu.RUnlock()
 
+	role := ""
+	if p := principalFromContext(r.Context()); p != nil {
+		role = p.Role
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"running":         running,
+		"role":            role,
 		"address":         listenOn,
 		"bind":            cfg.Server.Bind,
 		"port":            cfg.Server.Port,

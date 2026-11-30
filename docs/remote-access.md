@@ -8,6 +8,8 @@ To reach your `apx` gateway safely from a laptop, phone, VPS, or work machine, k
 
 A `client` key reaches API-key models only. It can call the `/v1` endpoints, but gets `403 Forbidden` from `/admin/*`, which is where the AgentPassage Dashboard gets its data, and from ACP and CLI models, which it also doesn't see in `/v1/models`.
 
+A `dashboard` key is read-only. It can open `/usage` and the dashboard's `GET /admin/usage`, `GET /admin/state`, `GET /admin/health`, and `GET /admin/quota` routes, but it gets `403 Forbidden` from every `/v1/*` route (so it can never call a model or run an agent) and from admin actions such as `POST /admin/reload`, `POST /admin/quota/refresh`, and `GET /admin/logs`. Use it to share the dashboard without handing over model or agent access.
+
 > **Warning:** `apx keys agents <name> on` lets a client key run your ACP and CLI accounts (Claude, AGY, Codex, Grok). Those agents act on the host with the account's `permission_mode` (default `auto-approve`), and the caller can choose their working folder with `X-Apx-Cwd`. Treat such a key like shell access. Admin keys, including the primary key, always have this access.
 >
 > A client key that can call a model of an account with a [start command](routing-and-security.md#local-servers-that-start-on-request) can make apx run that command on the host. It runs only that fixed command, with no input from the caller.
@@ -17,6 +19,9 @@ Create a separate `client` key per remote device so you can revoke one device wi
 ```bash
 # API-key models only:
 apx keys create laptop --role client
+
+# Read-only dashboard access (no models, no agents):
+apx keys create dash --role dashboard
 
 # Optional: restrict a key to specific models:
 apx keys create work-ide --role client --models "deepseek/*"

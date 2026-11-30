@@ -817,15 +817,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 					}
 				} else {
 					_, err = s.gw.StreamDirect(promptCtx, backend.ChatRequest{
-						Model:             reqModel,
-						ReasoningEffort:   reqEffort,
-						PermissionMode:    permMode,
-						ACPMode:           upstreamACPMode,
-						PermissionHandler: permHandler,
-						MCPServers:        reqMCP,
-						HostTools:         s.hostTools(),
-						OnCommands:        onCommands,
-						ResumeSession:     resume,
+						Model:                  reqModel,
+						ReasoningEffort:        reqEffort,
+						PermissionMode:         permMode,
+						HostDecidesPermissions: permMode == "",
+						ACPMode:                upstreamACPMode,
+						PermissionHandler:      permHandler,
+						MCPServers:             reqMCP,
+						HostTools:              s.hostTools(),
+						OnCommands:             onCommands,
+						ResumeSession:          resume,
 						OnSession: func(as backend.AgentSession) {
 							s.sessMu.Lock()
 							kept = &as
@@ -965,13 +966,13 @@ func (s *Server) apiKeyPermMode(model, hostPermMode string) string {
 				byID[acct.ID] = acct
 			}
 			for _, id := range plan.CandidateIDs {
-				if acct, ok := byID[id]; ok && acct.PermissionMode != "" {
+				if acct, ok := byID[id]; ok && acct.PermissionModeExplicit {
 					return acct.PermissionMode
 				}
 			}
 		}
 	}
-	return config.PermAutoApprove
+	return config.PermAsk
 }
 
 func (s *Server) apiKeyMCPServers(sent []any, cwd string) []any {
