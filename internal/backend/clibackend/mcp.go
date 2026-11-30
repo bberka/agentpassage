@@ -1,6 +1,7 @@
 package clibackend
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/filelock"
 	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
@@ -19,7 +22,7 @@ import (
 // a cleanup to call once the run ends. Nothing it writes is read by a later run,
 // so API requests, which share the profile, never get these servers. A failure
 // is logged and the run goes on without them.
-func (m *Manager) hostMCP(acct config.AccountConfig, profileDir, cwd string) (args, env []string, cleanup func()) {
+func (m *Manager) hostMCP(ctx context.Context, acct config.AccountConfig, profileDir, cwd string) (args, env []string, cleanup func()) {
 	cleanup = func() {}
 	warn := func(err error) {
 		if m.logs != nil {
@@ -57,7 +60,7 @@ func (m *Manager) hostMCP(acct config.AccountConfig, profileDir, cwd string) (ar
 	// place they read MCP config from, so add the servers there for this run and
 	// put the file back afterwards.
 	if path := profileMCPPath(acct.Backend, profileDir); path != "" {
-		cleanup, err = writeProfileMCP(path, acct.Backend, data)
+		cleanup, err = writeProfileMCP(ctx, path, acct.Backend, data)
 		if err != nil {
 			warn(err)
 			cleanup = func() {}
@@ -111,35 +114,75 @@ func profileMCPPath(backend, profileDir string) string {
 	return ""
 }
 
+// profileMCPLockPath is a stable sidecar file for the lock. The config beside it
+// is rewritten, so locking the config itself would let a later run take a lock
+// on a different inode.
+func profileMCPLockPath(path string) string { return path + ".apx-lock" }
+
+// lockProfileMCP waits for the profile's MCP config across goroutines and
+// processes. filelock opens a fresh descriptor each time, so two goroutines
+// conflict exactly like two processes.
+func lockProfileMCP(ctx context.Context, path string) (func(), error) {
+	// The config can sit in a subdirectory the agent profile has not made yet.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	for {
+		release, err := filelock.Acquire(profileMCPLockPath(path), time.Second)
+		if err == nil {
+			return release, nil
+		}
+		if !errors.Is(err, filelock.ErrBusy) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // writeProfileMCP merges data into the config file at path and returns a cleanup
-// that restores the file as it was. A crash would leave the servers in the
-// profile, so the previous file is saved first and restored at the start of any
-// later run.
-func writeProfileMCP(path, backend string, data []byte) (func(), error) {
+// that restores the file as it was. The lock is held for the whole run, so a
+// second host run on the same account waits instead of backing up and restoring
+// over this one. A crash would leave the servers in the profile, so the previous
+// file is saved first and restored at the start of any later run.
+func writeProfileMCP(ctx context.Context, path, backend string, data []byte) (func(), error) {
+	release, err := lockProfileMCP(ctx, path)
+	if err != nil {
+		return nil, err
+	}
 	old, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		release()
 		return nil, err
 	}
 	merged, err := hostmcp.MergeCLIConfig(backend, old, data)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		release()
 		return nil, err
 	}
 	saved, err := json.Marshal(profileMCPBackup{Existed: existed, Data: old})
 	if err != nil {
+		release()
 		return nil, err
 	}
 	if err := os.WriteFile(profileMCPPathBackup(path), saved, 0o600); err != nil {
+		release()
 		return nil, err
 	}
 	if err := os.WriteFile(path, merged, 0o600); err != nil {
 		_ = os.Remove(profileMCPPathBackup(path))
+		release()
 		return nil, err
 	}
-	return func() { _ = restoreProfileMCP(path) }, nil
+	return func() { _ = restoreProfileMCP(path); release() }, nil
 }
 
 // profileMCPBackup is the config file a run replaced, or that it did not exist.
@@ -153,11 +196,17 @@ func profileMCPPathBackup(path string) string { return path + ".apx-backup" }
 
 // recoverProfileMCP puts back a config file that an interrupted run left with
 // the shared servers in it.
-func recoverProfileMCP(backend, profileDir string) error {
-	if path := profileMCPPath(backend, profileDir); path != "" {
-		return restoreProfileMCP(path)
+func recoverProfileMCP(ctx context.Context, backend, profileDir string) error {
+	path := profileMCPPath(backend, profileDir)
+	if path == "" {
+		return nil
 	}
-	return nil
+	release, err := lockProfileMCP(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return restoreProfileMCP(path)
 }
 
 // restoreProfileMCP undoes a writeProfileMCP and removes its backup.

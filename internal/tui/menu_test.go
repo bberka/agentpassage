@@ -265,7 +265,7 @@ var menuCases = []menuCase{
 
 	// Usage
 	{name: "usage/view", screen: "6", path: []string{"View"}, key: "v",
-		ok: func(a *App) bool { return a.usageTotalView }},
+		ok: func(a *App) bool { return a.usageView == usageViewTotal }},
 	{name: "usage/period", screen: "6", path: []string{"Period"}, key: "p",
 		ok: func(a *App) bool { return a.usagePeriod == "1h" }},
 	{name: "usage/chart range", screen: "6", path: []string{"Chart range"}, key: "t",

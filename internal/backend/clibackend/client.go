@@ -216,7 +216,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		_ = os.MkdirAll(filepath.Join(profileDir, ".gemini"), 0o700)
 		extraEnv = desc.ExpandEnv(profileDir, acct.Name, acct.CustomEnv)
 		m.shareSkills(acct, profileDir)
-		if err := recoverProfileMCP(acct.Backend, profileDir); err != nil && m.logs != nil {
+		if err := recoverProfileMCP(ctx, acct.Backend, profileDir); err != nil && m.logs != nil {
 			m.logs.Warn("cli", fmt.Sprintf("recover MCP servers for %s/%s: %v", acct.Backend, acct.Name, err))
 		}
 	}
@@ -277,7 +277,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	}
 
 	if req.HostTools && !acct.UseHostProfile && len(acct.CustomCommand) == 0 {
-		args, env, cleanup := m.hostMCP(acct, profileDir, cwd)
+		args, env, cleanup := m.hostMCP(ctx, acct, profileDir, cwd)
 		defer cleanup()
 		argv = slices.Insert(argv, 1, args...)
 		extraEnv = append(extraEnv, env...)

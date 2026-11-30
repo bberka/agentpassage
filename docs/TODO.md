@@ -40,7 +40,6 @@
 ## Agent profiles
 
 - Share Claude and Codex plugins.
-- Stop two host runs on one `agy`, `grok`, `cursor` or `gemini` account from overwriting each other's profile MCP file. None of the four has a per-run MCP flag, so apx merges the servers into the profile config for the run and restores it afterwards.
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
 
 ## Cleanup
