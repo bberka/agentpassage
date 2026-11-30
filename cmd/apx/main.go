@@ -158,7 +158,7 @@ Usage:
   apx privacy <cmd>               Configure & test reversible privacy filter (status|enable|disable|config|test)
   apx tools [list|on|off]         Choose the MCP servers and skills accounts get
   apx limits [list|set|allow]     Ration weekly, monthly and balance limits per day
-  apx keys <cmd>                  Manage scoped client/admin/project API keys (list|create|enable|disable|revoke)
+  apx keys <cmd>                  Manage scoped client/admin/dashboard API keys (list|create|enable|disable|revoke)
   apx usage [--period 1h|24h|7d|30d|all] [--refresh] [--json]
                                   Print usage, estimated costs, and live subscription limits
   apx free                        List free model sources, their catch and whether they are ready
@@ -1677,7 +1677,7 @@ func cmdKeys(args []string) error {
 			}
 		}
 		if name == "" {
-			return fmt.Errorf("usage: apx keys create <name> [--role client|admin] [--agents] [--project name] [--models a,b] [--json]")
+			return fmt.Errorf("usage: apx keys create <name> [--role client|admin|dashboard] [--agents] [--project name] [--models a,b] [--json]")
 		}
 		var ck config.ClientKey
 		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
@@ -1804,7 +1804,7 @@ func cmdKeys(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx keys [list [--reveal|--json] | create <name> [--role client|admin] [--agents] [--models a,b] | agents <name> on|off | models <name> <a,b|all> | enable <name> | disable <name> | revoke <name>]")
+		return fmt.Errorf("usage: apx keys [list [--reveal|--json] | create <name> [--role client|admin|dashboard] [--agents] [--models a,b] | agents <name> on|off | models <name> <a,b|all> | enable <name> | disable <name> | revoke <name>]")
 	}
 }
 
@@ -1847,6 +1847,8 @@ Keep apx bound to 127.0.0.1 — let Tailscale or Cloudflare terminate HTTPS safe
 
 1. Create a dedicated client-role key per remote device (blocks /admin/* & /usage):
    apx keys create laptop --role client
+   Read-only dashboard access without admin rights:
+   apx keys create dash --role dashboard
    A client key reaches API-key models only. "apx keys agents laptop on" also
    lets it run your agent accounts, which can act on this machine.
 

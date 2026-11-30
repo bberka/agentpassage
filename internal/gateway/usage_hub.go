@@ -139,7 +139,7 @@ const usageHubHTML = `<!doctype html>
 
 <div id="authBox" class="card hidden">
   <h2 style="justify-content:center;">API Key Required</h2>
-  <p class="muted">Paste your admin <code>apx_...</code> key (from the TUI Dashboard or <code>apx export-env</code>).</p>
+  <p class="muted">Paste your admin or dashboard <code>apx_...</code> key (from the TUI Dashboard or <code>apx keys create</code>).</p>
   <input id="keyInput" type="password" placeholder="apx_...">
   <button id="unlockBtn" class="primary" style="width:100%;">Unlock Dashboard</button>
   <p id="authErr" class="muted" style="color:var(--err);margin-top:8px;"></p>
@@ -272,7 +272,7 @@ async function fetchData() {
     if (uRes.status === 401 || sRes.status === 401 || uRes.status === 403 || sRes.status === 403) {
       sessionStorage.removeItem('apx_key');
       apiKey = '';
-      showAuth(uRes.status === 403 || sRes.status === 403 ? 'Admin API key required.' : 'Invalid API key.');
+      showAuth(uRes.status === 403 || sRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
       return;
     }
     lastUsage = await uRes.json();
@@ -375,9 +375,16 @@ function renderTable(key, tbodyId, rows, emptyHtml) {
   }
 }
 
+function applyRole(role) {
+  const readOnly = role === 'dashboard';
+  $('refreshQuotaBtn').classList.toggle('hidden', readOnly);
+  $('checkHealthBtn').classList.toggle('hidden', readOnly);
+}
+
 function render() {
   const u = lastUsage || {};
   const s = lastState || {};
+  applyRole(s.role);
 
   const qList = (lastQuota && lastQuota.accounts) || [];
   if (lastQuota && lastQuota.updated_at && !String(lastQuota.updated_at).startsWith('0001-')) {
@@ -484,7 +491,8 @@ $('refreshQuotaBtn').onclick = async () => {
   if (!apiKey) return;
   $('refreshQuotaBtn').textContent = 'Refreshing...';
   try {
-    await fetch('/admin/quota/refresh', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    const res = await fetch('/admin/quota/refresh', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    if (res.status === 403) applyRole('dashboard');
     await fetchData();
   } finally {
     $('refreshQuotaBtn').textContent = 'Refresh Limits';
@@ -494,7 +502,8 @@ $('checkHealthBtn').onclick = async () => {
   if (!apiKey) return;
   $('checkHealthBtn').textContent = 'Checking...';
   try {
-    await fetch('/admin/health/check', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    const res = await fetch('/admin/health/check', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    if (res.status === 403) applyRole('dashboard');
     await fetchData();
   } finally {
     $('checkHealthBtn').textContent = 'Check Health';

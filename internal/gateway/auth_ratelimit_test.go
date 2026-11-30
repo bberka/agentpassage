@@ -13,7 +13,10 @@ import (
 func authTestServer(clock *time.Time) *Server {
 	cfg := config.Default()
 	cfg.Server.LocalKey = "admin-key"
-	cfg.Server.APIKeys = []config.ClientKey{{ID: "client", Name: "client", Key: "client-key"}}
+	cfg.Server.APIKeys = []config.ClientKey{
+		{ID: "client", Name: "client", Key: "client-key"},
+		{ID: "dash", Name: "dash", Key: "dashboard-key", Role: config.KeyRoleDashboard},
+	}
 	s := &Server{cfg: cfg}
 	s.authLimiter = newAuthLimiter(func() time.Time { return *clock })
 	return s
@@ -133,5 +136,21 @@ func TestAuthLimiterMapIsBounded(t *testing.T) {
 	l.mu.Unlock()
 	if size > l.maxEntries {
 		t.Fatalf("map size = %d, want <= %d", size, l.maxEntries)
+	}
+}
+
+func TestDashboardReadAuthFailuresCount(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	for i := 0; i < authMaxFailures; i++ {
+		if rec := authCall(s, s.withDashboardReadAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusForbidden {
+			t.Fatalf("attempt %d = %d, want 403", i+1, rec.Code)
+		}
+	}
+	if rec := authCall(s, s.withDashboardReadAuth, "203.0.113.9:5000", "dashboard-key"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked dashboard key = %d, want 429", rec.Code)
+	}
+	if rec := authCall(s, s.withDashboardReadAuth, "198.51.100.7:5000", "dashboard-key"); rec.Code != http.StatusOK {
+		t.Fatalf("dashboard key from another IP = %d, want 200", rec.Code)
 	}
 }

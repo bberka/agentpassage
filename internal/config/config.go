@@ -171,8 +171,9 @@ func (c CatalogConfig) EffectiveMode() string {
 }
 
 const (
-	KeyRoleClient = "client" // /v1/* inference endpoints only (recommended for remote devices/tunnels)
-	KeyRoleAdmin  = "admin"  // full access including /admin/* and Usage Hub
+	KeyRoleClient    = "client"    // /v1/* inference endpoints only (recommended for remote devices/tunnels)
+	KeyRoleAdmin     = "admin"     // full access including /admin/* and Usage Hub
+	KeyRoleDashboard = "dashboard" // read-only /admin/* dashboard and /usage, never /v1/* or agents
 )
 
 type ClientKey struct {
@@ -190,10 +191,14 @@ type ClientKey struct {
 }
 
 func (k ClientKey) EffectiveRole() string {
-	if strings.EqualFold(k.Role, KeyRoleAdmin) {
+	switch strings.ToLower(strings.TrimSpace(k.Role)) {
+	case KeyRoleAdmin:
 		return KeyRoleAdmin
+	case KeyRoleDashboard:
+		return KeyRoleDashboard
+	default:
+		return KeyRoleClient
 	}
-	return KeyRoleClient
 }
 
 // AllowsAgents reports whether the key may call ACP and CLI accounts, which
@@ -1136,9 +1141,12 @@ func (c *Config) AddAPIKey(name, role string, models []string) (ClientKey, error
 			return ClientKey{}, fmt.Errorf("API key %q already exists", name)
 		}
 	}
-	if strings.EqualFold(role, KeyRoleAdmin) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case KeyRoleAdmin:
 		role = KeyRoleAdmin
-	} else {
+	case KeyRoleDashboard:
+		role = KeyRoleDashboard
+	default:
 		role = KeyRoleClient
 	}
 	var cleanModels []string
