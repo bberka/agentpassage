@@ -282,7 +282,7 @@ var screenKeys = map[Screen][]keyHelp{
 		{"enter", "inspect"}, {"l", "level"}, {"/", "filter"},
 	},
 	ScreenUsage: {
-		{"v", "accounts/total"}, {"p", "period"}, {"t", "24h/14d"}, {"r", "refresh"},
+		{"v", "accounts/total/keys"}, {"p", "period"}, {"t", "24h/14d"}, {"r", "refresh"},
 		{"u", "copy URL"}, {"o", "web page"}, {"/", "filter"},
 	},
 	ScreenSettings: {

@@ -146,7 +146,7 @@ type App struct {
 	logLevel         string
 	logInspect       bool
 	usageShow14d     bool
-	usageTotalView   bool
+	usageView        usageViewKind
 	usagePeriod      string
 	usageQuotaOffset int
 	settingCursor    int

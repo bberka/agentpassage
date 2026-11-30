@@ -14,6 +14,26 @@ import (
 	"github.com/bberka/agentpassage/internal/usage"
 )
 
+// usageViewKind selects what the Usage screen's limits table shows.
+type usageViewKind int
+
+const (
+	usageViewAccounts usageViewKind = iota
+	usageViewTotal
+	usageViewKeys
+)
+
+func (v usageViewKind) String() string {
+	switch v {
+	case usageViewTotal:
+		return "total"
+	case usageViewKeys:
+		return "keys"
+	default:
+		return "accounts"
+	}
+}
+
 func (a *App) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "up", "k":
@@ -50,10 +70,7 @@ func (a *App) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // usageMenu has no row to act on, so every item is for the whole screen.
 func (a *App) usageMenu() (row, screen []menuItem) {
-	view := "accounts"
-	if a.usageTotalView {
-		view = "total"
-	}
+	view := a.usageView.String()
 	period := a.usagePeriod
 	if period == "" {
 		period = "all"
@@ -73,11 +90,14 @@ func (a *App) usageMenu() (row, screen []menuItem) {
 }
 
 func (a *App) toggleUsageView() {
-	a.usageTotalView = !a.usageTotalView
+	a.usageView = (a.usageView + 1) % 3
 	a.usageQuotaOffset = 0
-	if a.usageTotalView {
+	switch a.usageView {
+	case usageViewTotal:
 		a.setStatus("Usage view -> total (pooled by provider)", false)
-	} else {
+	case usageViewKeys:
+		a.setStatus("Usage view -> keys (per API key)", false)
+	default:
 		a.setStatus("Usage view -> accounts (per account)", false)
 	}
 }
@@ -127,7 +147,7 @@ type quotaRow struct {
 
 func (a *App) currentQuotaRows(accounts []quota.AccountQuota) []quotaRow {
 	var rows []quotaRow
-	if a.usageTotalView {
+	if a.usageView == usageViewTotal {
 		rows = totalQuotaRows(accounts)
 	} else {
 		rows = accountQuotaRows(accounts)
@@ -145,6 +165,33 @@ func (a *App) currentQuotaRows(accounts []quota.AccountQuota) []quotaRow {
 		}
 	}
 	return out
+}
+
+// filteredKeyRows keeps the API keys whose name matches the filter.
+func (a *App) filteredKeyRows(keys []usage.KeyUsage) []usage.KeyUsage {
+	if a.filterText == "" {
+		return keys
+	}
+	q := strings.ToLower(a.filterText)
+	out := make([]usage.KeyUsage, 0, len(keys))
+	for _, k := range keys {
+		if strings.Contains(strings.ToLower(k.Key), q) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// formatCostUSD renders an estimated cost compactly for a table cell.
+func formatCostUSD(usd float64) string {
+	switch {
+	case usd <= 0:
+		return "$0.00"
+	case usd < 0.01:
+		return fmt.Sprintf("~$%.4f", usd)
+	default:
+		return fmt.Sprintf("~$%.2f", usd)
+	}
 }
 
 // accountQuotaRows expands accounts that report quota groups into one row per group.
@@ -364,6 +411,88 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int)
 	return st.Render(bar) + a.styles.ColGap(1) + a.surfaceText(truncate(meta, metaW))
 }
 
+// renderKeyCard shows one line per API key: requests, errors, tokens, the
+// estimated cost and the average latency. It takes the limits card's slot, so
+// j/k scroll it with the same offset.
+func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) string {
+	innerW := width - 4
+	reqW, errW, tokW, costW, avgW := 6, 5, 8, 9, 7
+	keyW := clamp(innerW-(reqW+errW+tokW+costW+avgW)-5, 12, 40)
+	barW := 0
+	if innerW >= 90 {
+		barW = clamp(innerW-keyW-(reqW+errW+tokW+costW+avgW)-6, 0, 14)
+	}
+
+	total := len(keys)
+	maxRows := max(avail-2, 1)
+	start := 0
+	if total > maxRows {
+		// Reserve one line for the scroll indicator.
+		maxRows = max(avail-3, 1)
+		start = clamp(a.usageQuotaOffset, 0, max(total-maxRows, 0))
+		a.usageQuotaOffset = start
+	} else {
+		a.usageQuotaOffset = 0
+	}
+	end := min(start+maxRows, total)
+
+	var lines []string
+	head := a.styles.Subtitle.Render(fmt.Sprintf("By API Key (%d)", total)) +
+		a.styles.ColGap(2) + a.styles.Highlight.Render("[keys]") +
+		a.styles.ColGap(2) + a.styles.Muted.Render("press v for accounts/total")
+	if total > maxRows {
+		head += a.styles.ColGap(2) + a.styles.Highlight.Render(fmt.Sprintf("[%d–%d of %d]", start+1, end, total))
+	}
+	lines = append(lines, head)
+
+	hdr := []string{
+		fmt.Sprintf("%-*s", keyW, "KEY"),
+		fmt.Sprintf("%-*s", reqW, "REQS"),
+		fmt.Sprintf("%-*s", errW, "ERR"),
+		fmt.Sprintf("%-*s", tokW, "TOKENS"),
+		fmt.Sprintf("%-*s", costW, "COST"),
+		fmt.Sprintf("%-*s", avgW, "AVG"),
+	}
+	if barW > 0 {
+		hdr = append(hdr, "SHARE")
+	}
+	lines = append(lines, a.styles.TableHeader.Render(strings.Join(hdr, " ")))
+
+	if total == 0 {
+		if a.filterText != "" {
+			lines = append(lines, a.styles.Muted.Render(fmt.Sprintf("No API keys match %q.", a.filterText)))
+		} else {
+			lines = append(lines, a.styles.Muted.Render("No API key traffic recorded yet."))
+		}
+	} else {
+		for _, k := range keys[start:end] {
+			cells := []string{
+				fmt.Sprintf("%-*s", keyW, truncate(k.Key, keyW)),
+				fmt.Sprintf("%-*s", reqW, usage.FormatCount(k.Requests)),
+				fmt.Sprintf("%-*s", errW, usage.FormatCount(k.Errors)),
+				fmt.Sprintf("%-*s", tokW, usage.FormatCount(k.TotalTokens)),
+				fmt.Sprintf("%-*s", costW, formatCostUSD(k.EstimatedCostUSD)),
+				fmt.Sprintf("%-*s", avgW, usage.FormatLatency(k.AvgLatencyMs)),
+			}
+			if barW > 0 {
+				cells = append(cells, a.styles.Highlight.Render(renderShareBar(k.Requests, totalReq, barW)))
+			}
+			lines = append(lines, strings.Join(cells, " "))
+		}
+		if total > maxRows {
+			var navParts []string
+			if start > 0 {
+				navParts = append(navParts, fmt.Sprintf("↑ %d above", start))
+			}
+			if end < total {
+				navParts = append(navParts, fmt.Sprintf("↓ %d more", total-end))
+			}
+			lines = append(lines, a.styles.Muted.Render("  "+strings.Join(navParts, " · ")))
+		}
+	}
+	return a.styles.Card.Width(width).Render(strings.Join(lines, "\n"))
+}
+
 func (a *App) viewUsage(bodyHeight int) string {
 	period := a.usagePeriod
 	if period == "" {
@@ -441,140 +570,145 @@ func (a *App) viewUsage(bodyHeight int) string {
 	}
 
 	var qLines []string
-	qMeta := "press R to refresh live limits"
-	qTitle := "Subscription Limits (Hourly / Weekly)"
-	if a.width < 104 {
-		qMeta = "press R to refresh"
-		qTitle = "Subscription Limits"
-	}
-	if !qRep.UpdatedAt.IsZero() {
-		qMeta = "updated " + qRep.UpdatedAt.Format("15:04:05")
-	}
-	rows := a.currentQuotaRows(qRep.Accounts)
-	totalQ := len(rows)
-	nameW, planW, primW, secW, apxW := 16, 8, 34, 26, 8
-	if a.width < 104 {
-		// ACCOUNT keeps one name line, the window cells keep bar and reset;
-		// PLAN is a wide-screen column.
-		nameW, planW, primW, secW = 15, 0, 21, 21
-		apxW = max(innerW-(nameW+primW+secW)-2*3, 8)
+	quotaCard := ""
+	if a.usageView == usageViewKeys {
+		quotaCard = a.renderKeyCard(a.filteredKeyRows(u.ByKey), max(u.TotalRequests, 1), fullW, availForQuota)
 	} else {
-		for _, r := range rows {
-			if len(r.Groups) > 0 || a.usageTotalView {
-				nameW = clamp(lipgloss.Width(r.name), nameW, 30)
-			}
+		qMeta := "press R to refresh live limits"
+		qTitle := "Subscription Limits (Hourly / Weekly)"
+		if a.width < 104 {
+			qMeta = "press R to refresh"
+			qTitle = "Subscription Limits"
 		}
-		// Window cells share what is left after the fixed columns; "0 / 0
-		// reqs" needs 10 for the APX column and a window cell keeps its bar
-		// and reset time down to 21.
-		primW = clamp((innerW-nameW-planW-10-8)/2, 21, 34)
-		secW = primW
-		apxW = max(innerW-nameW-planW-primW-secW-8, 8)
-	}
-	maxQ := availForQuota
-	startQ := 0
-	if totalQ > maxQ {
-		// Reserve 1 line for scroll indicator
-		maxQ = max(availForQuota-1, 1)
-		maxStart := max(totalQ-maxQ, 0)
-		startQ = clamp(a.usageQuotaOffset, 0, maxStart)
-		a.usageQuotaOffset = startQ
-	} else {
-		a.usageQuotaOffset = 0
-	}
-	endQ := min(startQ+maxQ, totalQ)
-
-	viewLabel := "accounts"
-	col1Title := "ACCOUNT"
-	if a.usageTotalView {
-		viewLabel = "total"
-		col1Title = "PROVIDER"
-	}
-	qHeader := a.styles.Subtitle.Render(fmt.Sprintf("%s (%d)", qTitle, totalQ)) +
-		a.styles.ColGap(2) + a.styles.Highlight.Render("["+viewLabel+"]") +
-		a.styles.ColGap(2) + a.styles.Muted.Render(qMeta)
-	if totalQ > maxQ {
-		qHeader += a.styles.ColGap(2) + a.styles.Highlight.Render(fmt.Sprintf("[%d–%d of %d]", startQ+1, endQ, totalQ))
-	}
-	qLines = append(qLines, qHeader)
-	headerCells := []string{
-		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", nameW, col1Title)),
-	}
-	if planW > 0 {
-		headerCells = append(headerCells, a.styles.TableHeader.Render(fmt.Sprintf("%-8s", "PLAN")))
-	}
-	headerCells = append(headerCells,
-		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", primW, "PRIMARY / HOURLY")),
-		a.styles.TableHeader.Render(fmt.Sprintf("%-*s", secW, "WEEKLY / SECONDARY")),
-		a.styles.TableHeader.Render("APX 5h/7d"),
-	)
-	qLines = append(qLines, a.styles.JoinRow(2, headerCells...))
-	if totalQ == 0 {
-		if a.filterText != "" {
-			qLines = append(qLines, a.styles.Muted.Render(fmt.Sprintf("No usage rows match %q.", a.filterText)))
+		if !qRep.UpdatedAt.IsZero() {
+			qMeta = "updated " + qRep.UpdatedAt.Format("15:04:05")
+		}
+		rows := a.currentQuotaRows(qRep.Accounts)
+		totalQ := len(rows)
+		nameW, planW, primW, secW, apxW := 16, 8, 34, 26, 8
+		if a.width < 104 {
+			// ACCOUNT keeps one name line, the window cells keep bar and reset;
+			// PLAN is a wide-screen column.
+			nameW, planW, primW, secW = 15, 0, 21, 21
+			apxW = max(innerW-(nameW+primW+secW)-2*3, 8)
 		} else {
-			qLines = append(qLines, a.styles.Muted.Render("No accounts configured yet."))
-		}
-	} else {
-		for _, q := range rows[startQ:endQ] {
-			plan := q.PlanType
-			if plan == "" {
-				switch q.Source {
-				case "agy-live":
-					plan = "agy"
-				case "claude-live", "claude-logs":
-					plan = "claude"
-				case "deepseek-live", "openrouter-live", "headers-live":
-					plan = "api"
-				case "local-budget":
-					plan = "budget"
-				case "unavailable":
-					plan = "n/a"
-				default:
-					plan = "local"
+			for _, r := range rows {
+				if len(r.Groups) > 0 || a.usageView == usageViewTotal {
+					nameW = clamp(lipgloss.Width(r.name), nameW, 30)
 				}
 			}
-			prim := a.renderQuotaWindowInline(q.Primary, now, primW)
-			if q.Primary == nil && q.Credits != "" {
-				st := a.styles.StateReady
-				if q.Source == "unavailable" {
-					st = a.styles.StateWarn
-				}
-				prim = st.Render(truncate(q.Credits, primW))
-			}
-			sec := a.renderQuotaWindowInline(q.Secondary, now, secW)
-			localCol := fmt.Sprintf("%s / %s reqs", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d))
-			if q.Tokens5h > 0 || q.Tokens7d > 0 {
-				localCol = fmt.Sprintf("%s/%s req · %s/%s", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d), usage.FormatCount(q.Tokens5h), usage.FormatCount(q.Tokens7d))
-			}
-			if !q.showLocal {
-				localCol = ""
-			}
-			cells := []string{
-				a.styles.PadCell(a.surfaceText(truncate(q.name, nameW)), nameW),
-			}
-			if planW > 0 {
-				cells = append(cells, a.styles.PadCell(a.styles.Muted.Render(truncate(plan, 8)), 8))
-			}
-			cells = append(cells,
-				a.styles.PadCell(prim, primW),
-				a.styles.PadCell(sec, secW),
-				a.styles.Muted.Render(truncate(localCol, apxW)),
-			)
-			qLines = append(qLines, a.styles.JoinRow(2, cells...))
+			// Window cells share what is left after the fixed columns; "0 / 0
+			// reqs" needs 10 for the APX column and a window cell keeps its bar
+			// and reset time down to 21.
+			primW = clamp((innerW-nameW-planW-10-8)/2, 21, 34)
+			secW = primW
+			apxW = max(innerW-nameW-planW-primW-secW-8, 8)
 		}
+		maxQ := availForQuota
+		startQ := 0
 		if totalQ > maxQ {
-			var navParts []string
-			if startQ > 0 {
-				navParts = append(navParts, fmt.Sprintf("↑ %d above", startQ))
-			}
-			if endQ < totalQ {
-				navParts = append(navParts, fmt.Sprintf("↓ %d more", totalQ-endQ))
-			}
-			qLines = append(qLines, a.styles.Muted.Render("  "+strings.Join(navParts, " · ")))
+			// Reserve 1 line for scroll indicator
+			maxQ = max(availForQuota-1, 1)
+			maxStart := max(totalQ-maxQ, 0)
+			startQ = clamp(a.usageQuotaOffset, 0, maxStart)
+			a.usageQuotaOffset = startQ
+		} else {
+			a.usageQuotaOffset = 0
 		}
+		endQ := min(startQ+maxQ, totalQ)
+
+		viewLabel := "accounts"
+		col1Title := "ACCOUNT"
+		if a.usageView == usageViewTotal {
+			viewLabel = "total"
+			col1Title = "PROVIDER"
+		}
+		qHeader := a.styles.Subtitle.Render(fmt.Sprintf("%s (%d)", qTitle, totalQ)) +
+			a.styles.ColGap(2) + a.styles.Highlight.Render("["+viewLabel+"]") +
+			a.styles.ColGap(2) + a.styles.Muted.Render(qMeta)
+		if totalQ > maxQ {
+			qHeader += a.styles.ColGap(2) + a.styles.Highlight.Render(fmt.Sprintf("[%d–%d of %d]", startQ+1, endQ, totalQ))
+		}
+		qLines = append(qLines, qHeader)
+		headerCells := []string{
+			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", nameW, col1Title)),
+		}
+		if planW > 0 {
+			headerCells = append(headerCells, a.styles.TableHeader.Render(fmt.Sprintf("%-8s", "PLAN")))
+		}
+		headerCells = append(headerCells,
+			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", primW, "PRIMARY / HOURLY")),
+			a.styles.TableHeader.Render(fmt.Sprintf("%-*s", secW, "WEEKLY / SECONDARY")),
+			a.styles.TableHeader.Render("APX 5h/7d"),
+		)
+		qLines = append(qLines, a.styles.JoinRow(2, headerCells...))
+		if totalQ == 0 {
+			if a.filterText != "" {
+				qLines = append(qLines, a.styles.Muted.Render(fmt.Sprintf("No usage rows match %q.", a.filterText)))
+			} else {
+				qLines = append(qLines, a.styles.Muted.Render("No accounts configured yet."))
+			}
+		} else {
+			for _, q := range rows[startQ:endQ] {
+				plan := q.PlanType
+				if plan == "" {
+					switch q.Source {
+					case "agy-live":
+						plan = "agy"
+					case "claude-live", "claude-logs":
+						plan = "claude"
+					case "deepseek-live", "openrouter-live", "headers-live":
+						plan = "api"
+					case "local-budget":
+						plan = "budget"
+					case "unavailable":
+						plan = "n/a"
+					default:
+						plan = "local"
+					}
+				}
+				prim := a.renderQuotaWindowInline(q.Primary, now, primW)
+				if q.Primary == nil && q.Credits != "" {
+					st := a.styles.StateReady
+					if q.Source == "unavailable" {
+						st = a.styles.StateWarn
+					}
+					prim = st.Render(truncate(q.Credits, primW))
+				}
+				sec := a.renderQuotaWindowInline(q.Secondary, now, secW)
+				localCol := fmt.Sprintf("%s / %s reqs", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d))
+				if q.Tokens5h > 0 || q.Tokens7d > 0 {
+					localCol = fmt.Sprintf("%s/%s req · %s/%s", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d), usage.FormatCount(q.Tokens5h), usage.FormatCount(q.Tokens7d))
+				}
+				if !q.showLocal {
+					localCol = ""
+				}
+				cells := []string{
+					a.styles.PadCell(a.surfaceText(truncate(q.name, nameW)), nameW),
+				}
+				if planW > 0 {
+					cells = append(cells, a.styles.PadCell(a.styles.Muted.Render(truncate(plan, 8)), 8))
+				}
+				cells = append(cells,
+					a.styles.PadCell(prim, primW),
+					a.styles.PadCell(sec, secW),
+					a.styles.Muted.Render(truncate(localCol, apxW)),
+				)
+				qLines = append(qLines, a.styles.JoinRow(2, cells...))
+			}
+			if totalQ > maxQ {
+				var navParts []string
+				if startQ > 0 {
+					navParts = append(navParts, fmt.Sprintf("↑ %d above", startQ))
+				}
+				if endQ < totalQ {
+					navParts = append(navParts, fmt.Sprintf("↓ %d more", totalQ-endQ))
+				}
+				qLines = append(qLines, a.styles.Muted.Render("  "+strings.Join(navParts, " · ")))
+			}
+		}
+		quotaCard = a.styles.Card.Width(fullW).Render(strings.Join(qLines, "\n"))
 	}
-	quotaCard := a.styles.Card.Width(fullW).Render(strings.Join(qLines, "\n"))
 
 	remH := max(bodyHeight-lipgloss.Height(topCard)-lipgloss.Height(quotaCard), 6)
 	totalReq := max(u.TotalRequests, 1)
