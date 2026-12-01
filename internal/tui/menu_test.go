@@ -124,14 +124,14 @@ const (
 )
 
 // menuCase is one menu item. Running it through the menu must produce the
-// expected effect; items that also have a footer shortcut are checked both ways.
+// expected effect; items that also have a shortcut are checked both ways.
 type menuCase struct {
 	name   string
 	screen string       // number key of the screen
 	down   int          // rows below the first
 	setup  func(a *App) // state the item needs, before the menu opens
 	path   []string     // labels to pick, submenu first
-	key    string       // footer shortcut, "" when reached only via the menu
+	key    string       // screen shortcut, "" when reached only via the menu
 	after  []tea.KeyMsg // keys to answer a confirmation
 	ok     func(a *App) bool
 	opened modalKind // window the item must leave open, when ok is nil
@@ -140,46 +140,46 @@ type menuCase struct {
 
 var menuCases = []menuCase{
 	// Accounts, selected row
-	{name: "accounts/models", screen: "2", path: []string{"Models"}, opened: modalAccountModels},
-	{name: "accounts/edit", screen: "2", path: []string{"Edit"}, opened: modalEditAccount},
-	{name: "accounts/test", screen: "2", path: []string{"Test"},
+	{name: "accounts/models", screen: "2", path: []string{"Models"}, key: "M", opened: modalAccountModels},
+	{name: "accounts/edit", screen: "2", path: []string{"Edit"}, key: "e", opened: modalEditAccount},
+	{name: "accounts/test", screen: "2", path: []string{"Test"}, key: "t",
 		ok: func(a *App) bool { return a.statusMsg == "Testing agy/main..." }},
-	{name: "accounts/sign in", screen: "2", path: []string{"Sign in"},
+	{name: "accounts/sign in", screen: "2", path: []string{"Sign in"}, key: "l",
 		ok: func(a *App) bool { return a.modal == modalLoginPrompt && a.loginTarget.ID == acpAccount }},
-	{name: "accounts/re-sign in", screen: "2", path: []string{"Re-sign in"},
+	{name: "accounts/re-sign in", screen: "2", path: []string{"Re-sign in"}, key: "l",
 		setup: func(a *App) { saveLogin(a, acpAccount) },
 		ok:    func(a *App) bool { return a.modal == modalLoginPrompt && a.loginTarget.ID == acpAccount }},
-	{name: "accounts/change API key", screen: "2", down: 1, path: []string{"Change API key"},
+	{name: "accounts/change API key", screen: "2", down: 1, path: []string{"Change API key"}, key: "l",
 		opened: modalEditText, title: "Update API Key"},
-	{name: "accounts/tools", screen: "2", path: []string{"Tools and skills"},
+	{name: "accounts/tools", screen: "2", path: []string{"Tools and skills"}, key: "s",
 		// The temp home has no agent configs, so apx's own server is the only row, and it is off.
 		ok: func(a *App) bool {
 			return a.modal == modalTools && len(a.toolItems) == 1 && a.toolItems[0].Name == "apx" && !a.toolOn[0]
 		}},
-	{name: "accounts/limits", screen: "2", path: []string{"Custom usage limits"}, opened: modalLimits},
-	{name: "accounts/disable", screen: "2", path: []string{"Disable"},
+	{name: "accounts/limits", screen: "2", path: []string{"Custom usage limits"}, key: "L", opened: modalLimits},
+	{name: "accounts/disable", screen: "2", path: []string{"Disable"}, key: "d",
 		ok: func(a *App) bool { return !account(a, acpAccount).Enabled }},
-	{name: "accounts/enable", screen: "2", path: []string{"Enable"},
+	{name: "accounts/enable", screen: "2", path: []string{"Enable"}, key: "d",
 		setup: func(a *App) { a.toggleAccount(acpAccount) },
 		ok:    func(a *App) bool { return account(a, acpAccount).Enabled }},
-	{name: "accounts/delete", screen: "2", down: 1, path: []string{"Delete"}, after: []tea.KeyMsg{runes("y")},
+	{name: "accounts/delete", screen: "2", down: 1, path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("y")},
 		ok: func(a *App) bool {
 			return a.srv.Config().FindAccount(keyAccount) == nil && len(a.srv.Config().Accounts) == 3
 		}},
-	{name: "accounts/delete cancelled", screen: "2", down: 1, path: []string{"Delete"}, after: []tea.KeyMsg{runes("n")},
+	{name: "accounts/delete cancelled", screen: "2", down: 1, path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
 		ok: func(a *App) bool {
 			return (a.modal == modalNone || a.modal == modalMenu) && len(a.srv.Config().Accounts) == 4
 		}},
-	{name: "accounts/model names", screen: "2", path: []string{"Model names"},
+	{name: "accounts/model names", screen: "2", path: []string{"Model names"}, key: "m",
 		ok: func(a *App) bool { return account(a, acpAccount).ExposeMode == config.ExposePool }},
-	{name: "accounts/prefix", screen: "2", path: []string{"Prefix"},
+	{name: "accounts/prefix", screen: "2", path: []string{"Prefix"}, key: "P",
 		opened: modalEditText, title: "Model Prefix"},
-	{name: "accounts/permissions", screen: "2", path: []string{"Permissions"},
+	{name: "accounts/permissions", screen: "2", path: []string{"Permissions"}, key: "p",
 		ok: func(a *App) bool { return account(a, acpAccount).PermissionMode == config.PermDeny }},
-	{name: "accounts/host profile", screen: "2", path: []string{"Host profile"},
+	{name: "accounts/host profile", screen: "2", path: []string{"Host profile"}, key: "H",
 		ok: func(a *App) bool { return account(a, acpAccount).UseHostProfile }},
 	// Accounts, Configure sandbox
-	{name: "accounts/sandbox", screen: "2", path: []string{"Configure sandbox", "Mode"},
+	{name: "accounts/sandbox", screen: "2", path: []string{"Configure sandbox", "Mode"}, key: "S",
 		ok: func(a *App) bool { return account(a, acpAccount).Sandbox == "landlock" }},
 	{name: "accounts/sandbox folders", screen: "2", path: []string{"Configure sandbox", "Folders"},
 		opened: modalEditText, title: "Sandbox Folders"},
@@ -199,20 +199,20 @@ var menuCases = []menuCase{
 			_ = a.srv.ReloadConfig(cfg)
 		},
 		opened: modalEditText, title: "Start Command"},
-	{name: "accounts/rename", screen: "2", path: []string{"Rename"},
+	{name: "accounts/rename", screen: "2", path: []string{"Rename"}, key: "r",
 		opened: modalEditText, title: "Rename Account"},
 	// Accounts, whole screen
 	{name: "accounts/add", screen: "2", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
-	{name: "accounts/install", screen: "2", path: []string{"Install tools"}, opened: modalWelcome},
-	{name: "accounts/free", screen: "2", path: []string{"Free model sources"}, opened: modalFreeSources},
-	{name: "accounts/host logins", screen: "2", path: []string{"Find host logins"},
+	{name: "accounts/install", screen: "2", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "accounts/free", screen: "2", path: []string{"Free model sources"}, key: "f", opened: modalFreeSources},
+	{name: "accounts/host logins", screen: "2", path: []string{"Find host logins"}, key: "c",
 		// Logins can also come from the environment, so either outcome counts.
 		ok: func(a *App) bool {
 			return a.modal == modalHostAuth || strings.HasPrefix(a.statusMsg, "No existing host CLI logins")
 		}},
-	{name: "accounts/health", screen: "2", path: []string{"Check health of all"},
+	{name: "accounts/health", screen: "2", path: []string{"Check health of all"}, key: "T",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
-	{name: "accounts/connect", screen: "2", path: []string{"Connect apps"}, opened: modalConnect},
+	{name: "accounts/connect", screen: "2", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
 	{name: "accounts/shared_tools", screen: "2", path: []string{"Shared tools"}, opened: modalTools},
 
 	// Models, selected row
@@ -221,32 +221,32 @@ var menuCases = []menuCase{
 	{name: "models/enable", screen: "3", path: []string{"Enable"}, key: " ",
 		setup: func(a *App) { a.toggleModel(a.filteredModels()[0]); a.showHidden = true },
 		ok:    func(a *App) bool { return hiddenModels(a) == 0 }},
-	{name: "models/rename", screen: "3", path: []string{"Rename"}, opened: modalEditText, title: "Rename Model"},
-	{name: "models/alias", screen: "3", path: []string{"Alias"}, opened: modalEditText, title: "Set Model Alias"},
+	{name: "models/rename", screen: "3", path: []string{"Rename"}, key: "r", opened: modalEditText, title: "Rename Model"},
+	{name: "models/alias", screen: "3", path: []string{"Alias"}, key: "a", opened: modalEditText, title: "Set Model Alias"},
 	// Models, whole screen
-	{name: "models/enable all", screen: "3", path: []string{"Enable all"},
+	{name: "models/enable all", screen: "3", path: []string{"Enable all"}, key: "E",
 		setup: func(a *App) { a.toggleModel(a.filteredModels()[1]) },
 		ok:    func(a *App) bool { return hiddenModels(a) == 0 && strings.HasPrefix(a.statusMsg, "Enabled 1 model") }},
-	{name: "models/disable all", screen: "3", path: []string{"Disable all"}, after: []tea.KeyMsg{runes("y")},
+	{name: "models/disable all", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{runes("y")},
 		ok: func(a *App) bool { return len(a.srv.Router().ListModels(false)) == 0 && hiddenModels(a) > 1 }},
-	{name: "models/disable all cancelled", screen: "3", path: []string{"Disable all"}, after: []tea.KeyMsg{escKey},
+	{name: "models/disable all cancelled", screen: "3", path: []string{"Disable all"}, key: "X", after: []tea.KeyMsg{escKey},
 		ok: func(a *App) bool { return (a.modal == modalNone || a.modal == modalMenu) && hiddenModels(a) == 0 }},
-	{name: "models/show disabled", screen: "3", path: []string{"Show disabled"},
+	{name: "models/show disabled", screen: "3", path: []string{"Show disabled"}, key: "H",
 		ok: func(a *App) bool { return a.showHidden }},
-	{name: "models/hide disabled", screen: "3", path: []string{"Hide disabled"},
+	{name: "models/hide disabled", screen: "3", path: []string{"Hide disabled"}, key: "H",
 		setup: func(a *App) { a.showHidden = true },
 		ok:    func(a *App) bool { return !a.showHidden }},
-	{name: "models/names", screen: "3", path: []string{"Names"},
+	{name: "models/names", screen: "3", path: []string{"Names"}, key: "v",
 		ok: func(a *App) bool { return a.srv.Config().Catalog.EffectiveMode() == config.CatalogModeProviderAccount }},
-	{name: "models/thinking", screen: "3", path: []string{"Thinking levels"},
+	{name: "models/thinking", screen: "3", path: []string{"Thinking levels"}, key: "t",
 		ok: func(a *App) bool { return a.srv.Config().Catalog.ShowEffortVariants }},
-	{name: "models/fetch", screen: "3", path: []string{"Fetch models"},
+	{name: "models/fetch", screen: "3", path: []string{"Fetch models"}, key: "f",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Fetching all models") }},
 
 	// Routing, selected row
-	{name: "routing/strategy", screen: "4", path: []string{"Strategy"},
+	{name: "routing/strategy", screen: "4", path: []string{"Strategy"}, key: "s",
 		ok: func(a *App) bool { return a.srv.Config().Routing[0].Strategy == config.StrategySticky }},
-	{name: "routing/strategy warns", screen: "4", path: []string{"Strategy"},
+	{name: "routing/strategy warns", screen: "4", path: []string{"Strategy"}, key: "s",
 		setup: func(a *App) {
 			cfg := a.srv.Config()
 			cfg.Routing[0].Strategy = config.StrategyManual
@@ -255,20 +255,20 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool {
 			return a.modal == modalSubStrategyWarn && a.srv.Config().Routing[0].Strategy == config.StrategyManual
 		}},
-	{name: "routing/accounts", screen: "4", path: []string{"Accounts"}, opened: modalEditText, title: "Rule Accounts"},
-	{name: "routing/project", screen: "4", path: []string{"Project"}, opened: modalEditText, title: "Rule Project Scope"},
-	{name: "routing/fallbacks", screen: "4", path: []string{"Fallback models"}, opened: modalEditText, title: "Model Fallback Chain"},
+	{name: "routing/accounts", screen: "4", path: []string{"Accounts"}, key: "e", opened: modalEditText, title: "Rule Accounts"},
+	{name: "routing/project", screen: "4", path: []string{"Project"}, key: "p", opened: modalEditText, title: "Rule Project Scope"},
+	{name: "routing/fallbacks", screen: "4", path: []string{"Fallback models"}, key: "b", opened: modalEditText, title: "Model Fallback Chain"},
 	{name: "routing/retry on 429", screen: "4", path: []string{"Retry on 429"},
 		ok: func(a *App) bool { return !a.srv.Config().Routing[0].AllowCrossAccountRetryOn429 }},
-	{name: "routing/quota limit", screen: "4", path: []string{"Quota limit"}, opened: modalEditText, title: "Quota Threshold %"},
-	{name: "routing/thinking", screen: "4", path: []string{"Thinking"},
+	{name: "routing/quota limit", screen: "4", path: []string{"Quota limit"}, key: "t", opened: modalEditText, title: "Quota Threshold %"},
+	{name: "routing/thinking", screen: "4", path: []string{"Thinking"}, key: "o",
 		ok: func(a *App) bool { return a.srv.Config().Routing[0].DefaultEffort == "off" }},
-	{name: "routing/system prompt", screen: "4", path: []string{"System prompt"}, opened: modalEditText, title: "Route System Prompt"},
-	{name: "routing/cache", screen: "4", path: []string{"Cache"},
+	{name: "routing/system prompt", screen: "4", path: []string{"System prompt"}, key: "P", opened: modalEditText, title: "Route System Prompt"},
+	{name: "routing/cache", screen: "4", path: []string{"Cache"}, key: "c",
 		ok: func(a *App) bool { return a.srv.Config().Routing[0].Cache }},
-	{name: "routing/delete", screen: "4", path: []string{"Delete"}, after: []tea.KeyMsg{enterKey},
+	{name: "routing/delete", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{enterKey},
 		ok: func(a *App) bool { return len(a.srv.Config().Routing) == 0 }},
-	{name: "routing/delete cancelled", screen: "4", path: []string{"Delete"}, after: []tea.KeyMsg{runes("n")},
+	{name: "routing/delete cancelled", screen: "4", path: []string{"Delete"}, key: "x", after: []tea.KeyMsg{runes("n")},
 		ok: func(a *App) bool {
 			return (a.modal == modalNone || a.modal == modalMenu) && len(a.srv.Config().Routing) == 1
 		}},
@@ -276,47 +276,47 @@ var menuCases = []menuCase{
 	{name: "routing/add", screen: "4", path: []string{"Add rule"}, key: "a", opened: modalEditText, title: "Add Routing Rule"},
 
 	// Dashboard
-	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, opened: modalWelcome},
-	{name: "dashboard/free", screen: "1", path: []string{"Free model sources"}, opened: modalFreeSources},
-	{name: "dashboard/connect", screen: "1", path: []string{"Connect apps"}, opened: modalConnect},
+	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
+	{name: "dashboard/free", screen: "1", path: []string{"Free model sources"}, key: "f", opened: modalFreeSources},
+	{name: "dashboard/connect", screen: "1", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
 	{name: "dashboard/shared_tools", screen: "1", path: []string{"Shared tools"}, opened: modalTools},
-	{name: "dashboard/service", screen: "1", path: []string{"Background service"}, opened: modalService},
-	{name: "dashboard/health", screen: "1", path: []string{"Check health of all"},
+	{name: "dashboard/service", screen: "1", path: []string{"Background service"}, key: "S", opened: modalService},
+	{name: "dashboard/health", screen: "1", path: []string{"Check health of all"}, key: "T",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
-	{name: "dashboard/copy URL", screen: "1", path: []string{"Copy URL"},
+	{name: "dashboard/copy URL", screen: "1", path: []string{"Copy URL"}, key: "c",
 		ok: func(a *App) bool { return lastCopied() == a.srv.Config().BaseURL() }},
-	{name: "dashboard/copy key", screen: "1", path: []string{"Copy key"},
+	{name: "dashboard/copy key", screen: "1", path: []string{"Copy key"}, key: "k",
 		ok: func(a *App) bool { return lastCopied() == a.srv.Config().Server.LocalKey }},
-	{name: "dashboard/show key", screen: "1", path: []string{"Show key"},
+	{name: "dashboard/show key", screen: "1", path: []string{"Show key"}, key: "v",
 		ok: func(a *App) bool { return a.revealKey }},
-	{name: "dashboard/hide key", screen: "1", path: []string{"Hide key"},
+	{name: "dashboard/hide key", screen: "1", path: []string{"Hide key"}, key: "v",
 		setup: func(a *App) { a.revealKey = true },
 		ok:    func(a *App) bool { return !a.revealKey }},
 	{name: "dashboard/add", screen: "1", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
 
 	// Usage
-	{name: "usage/view", screen: "6", path: []string{"View"},
+	{name: "usage/view", screen: "6", path: []string{"View"}, key: "v",
 		ok: func(a *App) bool { return a.usageView == usageViewTotal }},
-	{name: "usage/period", screen: "6", path: []string{"Period"},
+	{name: "usage/period", screen: "6", path: []string{"Period"}, key: "p",
 		ok: func(a *App) bool { return a.usagePeriod == "1h" }},
-	{name: "usage/chart range", screen: "6", path: []string{"Chart range"},
+	{name: "usage/chart range", screen: "6", path: []string{"Chart range"}, key: "t",
 		ok: func(a *App) bool { return a.usageShow14d }},
-	{name: "usage/refresh", screen: "6", path: []string{"Refresh provider limits"},
+	{name: "usage/refresh", screen: "6", path: []string{"Refresh provider limits"}, key: "r",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Refreshing live subscription limits") }},
-	{name: "usage/copy URL", screen: "6", path: []string{"Copy web page URL"},
+	{name: "usage/copy URL", screen: "6", path: []string{"Copy web page URL"}, key: "u",
 		ok: func(a *App) bool { return lastCopied() == a.srv.UsageHubURL(true) }},
-	{name: "usage/open page", screen: "6", path: []string{"Open web page"},
+	{name: "usage/open page", screen: "6", path: []string{"Open web page"}, key: "o",
 		ok: func(a *App) bool { return len(testOpenedURLs) == 1 && testOpenedURLs[0] == a.srv.UsageHubURL(true) }},
 
 	// Settings, local key row
-	{name: "settings/copy key", screen: "7", down: settingLocalKey, path: []string{"Copy key"},
+	{name: "settings/copy key", screen: "7", down: settingLocalKey, path: []string{"Copy key"}, key: "c",
 		ok: func(a *App) bool { return lastCopied() == a.srv.Config().Server.LocalKey }},
-	{name: "settings/show key", screen: "7", down: settingLocalKey, path: []string{"Show key"},
+	{name: "settings/show key", screen: "7", down: settingLocalKey, path: []string{"Show key"}, key: "v",
 		ok: func(a *App) bool { return a.revealKey }},
-	{name: "settings/new key", screen: "7", down: settingLocalKey, path: []string{"New key"},
+	{name: "settings/new key", screen: "7", down: settingLocalKey, path: []string{"New key"}, key: "g",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Rotated local API key") }},
 	// Settings, background service row
-	{name: "settings/uninstall service", screen: "7", down: settingService, path: []string{"Uninstall"},
+	{name: "settings/uninstall service", screen: "7", down: settingService, path: []string{"Uninstall"}, key: "S",
 		setup: func(a *App) { testService = service.StatusInfo{Installed: true, Running: true} },
 		ok:    func(a *App) bool { return testUninstalls == 1 }},
 }
@@ -362,51 +362,6 @@ func TestMenuItems(t *testing.T) {
 			app.Update(runes(tc.key))
 			check(t, app)
 		})
-	}
-}
-
-func TestHiddenLetterKeysAreNoOps(t *testing.T) {
-	removed := []struct {
-		screen string
-		down   int
-		keys   []string
-	}{
-		{screen: "1", keys: []string{"i", "W", "f", "C", "S", "T", "c", "k", "v"}},
-		{screen: "2", keys: []string{"i", "W", "f", "C", "T", "c", "s", "L", "M", "d", "m", "P", "r", "e", "H", "p", "S", "l", "t", "x"}},
-		{screen: "3", keys: []string{"H", "v", "D", "Q", "t", "X", "E", "f", "F", "h", "r", "a"}},
-		{screen: "4", keys: []string{"s", "e", "p", "b", "t", "o", "P", "c", "x"}},
-		{screen: "6", keys: []string{"v", "u", "o", "t", "p", "r", "R"}},
-		{screen: "7", down: settingService, keys: []string{"v", "c", "g", "S"}},
-	}
-	for _, tc := range removed {
-		for _, k := range tc.keys {
-			t.Run(tc.screen+"/"+k, func(t *testing.T) {
-				app := newMenuApp(t, tc.screen, tc.down)
-				testService = service.StatusInfo{Installed: true, Running: true}
-				beforeScreen := app.screen
-				beforeReveal := app.revealKey
-				beforeHidden := app.showHidden
-				beforeView := app.usageView
-				beforePeriod := app.usagePeriod
-				before14d := app.usageShow14d
-
-				_, cmd := app.Update(runes(k))
-				if cmd != nil {
-					t.Errorf("screen %s key %q returned a command", tc.screen, k)
-				}
-				if app.modal != modalNone {
-					t.Errorf("screen %s key %q opened modal %v", tc.screen, k, app.modal)
-				}
-				if app.statusMsg != "" {
-					t.Errorf("screen %s key %q set status %q", tc.screen, k, app.statusMsg)
-				}
-				if app.screen != beforeScreen || app.revealKey != beforeReveal || app.showHidden != beforeHidden ||
-					app.usageView != beforeView || app.usagePeriod != beforePeriod || app.usageShow14d != before14d ||
-					len(testClipboard) != 0 || len(testOpenedURLs) != 0 || testUninstalls != 0 {
-					t.Errorf("screen %s key %q mutated state", tc.screen, k)
-				}
-			})
-		}
 	}
 }
 

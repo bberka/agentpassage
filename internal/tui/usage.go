@@ -52,6 +52,18 @@ func (a *App) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.usageQuotaOffset = min(a.usageQuotaOffset+6, max(total-1, 0))
 	case "enter":
 		a.openMenu("Usage", a.usageMenu)
+	case "v":
+		a.toggleUsageView()
+	case "u":
+		a.copyUsageURL()
+	case "o":
+		a.openUsagePage()
+	case "t":
+		a.usageShow14d = !a.usageShow14d
+	case "p":
+		a.cycleUsagePeriod()
+	case "r", "R":
+		return a, a.refreshUsageLimits()
 	}
 	return a, nil
 }
@@ -68,12 +80,12 @@ func (a *App) usageMenu() (row, screen []menuItem) {
 		chart = "14d"
 	}
 	return nil, []menuItem{
-		{label: "View", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
-		{label: "Period", value: period, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
-		{label: "Chart range", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
-		{label: "Refresh provider limits", run: a.refreshUsageLimits},
-		{label: "Copy web page URL", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
-		{label: "Open web page", run: func() tea.Cmd { a.openUsagePage(); return nil }},
+		{label: "View", key: "v", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
+		{label: "Period", key: "p", value: period, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
+		{label: "Chart range", key: "t", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
+		{label: "Refresh provider limits", key: "r", run: a.refreshUsageLimits},
+		{label: "Copy web page URL", key: "u", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
+		{label: "Open web page", key: "o", run: func() tea.Cmd { a.openUsagePage(); return nil }},
 	}
 }
 
