@@ -51,8 +51,20 @@ func newAuthLimiter(now func() time.Time) *authLimiter {
 	}
 }
 
+// isLoopbackIP reports whether ip is a direct loopback address. Local
+// processes (TUI, CLI, local browser) share 127.0.0.1/::1 and should not lock
+// each other out; proxied remote clients carry CF-Connecting-IP or
+// X-Forwarded-For and resolve to their non-loopback IP in clientIP.
+func isLoopbackIP(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	return parsed != nil && parsed.IsLoopback()
+}
+
 // block reports how long the IP must wait and whether it is blocked.
 func (l *authLimiter) block(ip string) (time.Duration, bool) {
+	if isLoopbackIP(ip) {
+		return 0, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	f, ok := l.failures[ip]
@@ -72,6 +84,9 @@ func (l *authLimiter) block(ip string) (time.Duration, bool) {
 // recordFailure counts one bad key for the IP and starts a block once it
 // reaches the limit inside the window.
 func (l *authLimiter) recordFailure(ip string) {
+	if isLoopbackIP(ip) {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()

@@ -154,3 +154,42 @@ func TestDashboardReadAuthFailuresCount(t *testing.T) {
 		t.Fatalf("dashboard key from another IP = %d, want 200", rec.Code)
 	}
 }
+
+func TestAuthLimiterExemptsDirectLoopbackButStillBlocksProxiedClients(t *testing.T) {
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+
+	// Direct IPv4 and IPv6 loopback should never be locked out, even after
+	// more than authMaxFailures bad attempts.
+	for _, remote := range []string{"127.0.0.1:5000", "[::1]:5000"} {
+		for i := 0; i < authMaxFailures+3; i++ {
+			if rec := authCall(s, s.withDashboardReadAuth, remote, "wrong"); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s attempt %d = %d, want 401", remote, i+1, rec.Code)
+			}
+		}
+		if rec := authCall(s, s.withDashboardReadAuth, remote, "admin-key"); rec.Code != http.StatusOK {
+			t.Fatalf("%s valid key after bad attempts = %d, want 200", remote, rec.Code)
+		}
+	}
+
+	// Traffic arriving via a local proxy (cloudflared) with CF-Connecting-IP
+	// resolves to the remote IP and must still be rate-limited.
+	callProxied := func(key string) *httptest.ResponseRecorder {
+		h := s.withDashboardReadAuth(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		req := httptest.NewRequest(http.MethodGet, "/admin/usage", nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set("CF-Connecting-IP", "203.0.113.42")
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		return rec
+	}
+	for i := 0; i < authMaxFailures; i++ {
+		if rec := callProxied("wrong"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("proxied attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	if rec := callProxied("admin-key"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("proxied blocked status = %d, want 429", rec.Code)
+	}
+}
