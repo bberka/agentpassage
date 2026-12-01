@@ -46,6 +46,7 @@ func (a *App) openLimitsModal(acct *config.AccountConfig) tea.Cmd {
 		in.Prompt = ""
 		in.CharLimit = 12
 		in.Placeholder = "no limit"
+		a.styles.StyleTextInput(&in)
 		if acct != nil {
 			in.Placeholder = "default"
 			if v := limits.Value(cfg.Limits, field); v != "" {

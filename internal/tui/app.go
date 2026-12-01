@@ -264,7 +264,6 @@ func New(srv *gateway.Server) *App {
 
 	a := &App{
 		srv:            srv,
-		styles:         NewStyles(cfg.UI.Theme),
 		width:          100,
 		height:         30,
 		screen:         ScreenDashboard,
@@ -278,6 +277,7 @@ func New(srv *gateway.Server) *App {
 		logSubID:       subID,
 		logSubCh:       subCh,
 	}
+	a.applyTheme(cfg.UI.Theme)
 
 	srv.ACP().SetPermissionHandler(func(ctx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
 		req.ReplyCh = make(chan backend.PermissionDecision, 1)
@@ -302,6 +302,35 @@ func New(srv *gateway.Server) *App {
 
 	a.reviewNewTools()
 	return a
+}
+
+// applyTheme updates the TUI styles and restyles all text inputs so they pick
+// up the active theme's foreground, placeholder, and surface background.
+func (a *App) applyTheme(theme string) {
+	a.styles = NewStyles(theme)
+	a.styles.StyleTextInput(&a.filterInput)
+	a.styles.StyleTextInput(&a.detectSearch)
+	a.styles.StyleTextInput(&a.addSearch)
+	a.styles.StyleTextInput(&a.connectSearch)
+	a.styles.StyleTextInput(&a.editInput)
+	a.styles.StyleTextInput(&a.toolSearch)
+	for i := range a.addInputs {
+		a.styles.StyleTextInput(&a.addInputs[i])
+	}
+	if a.acctEditor != nil {
+		for i := range a.acctEditor.inputs {
+			a.styles.StyleTextInput(&a.acctEditor.inputs[i])
+		}
+	}
+	if a.limitsEditor != nil {
+		for i := range a.limitsEditor.inputs {
+			a.styles.StyleTextInput(&a.limitsEditor.inputs[i])
+		}
+	}
+	if a.modelPicker != nil {
+		a.styles.StyleTextInput(&a.modelPicker.searchInput)
+		a.styles.StyleTextInput(&a.modelPicker.addInput)
+	}
 }
 
 func (a *App) Close() {

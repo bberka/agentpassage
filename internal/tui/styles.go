@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -33,6 +34,7 @@ type Styles struct {
 	ModalDanger lipgloss.Style
 
 	// Typography & Lists
+	Text        lipgloss.Style
 	Title       lipgloss.Style
 	Subtitle    lipgloss.Style
 	TableHeader lipgloss.Style
@@ -214,6 +216,7 @@ func NewStyles(theme string) Styles {
 		ModalWarn:   modalWarn,
 		ModalDanger: modalDanger,
 
+		Text:        withSurf(lipgloss.NewStyle().Foreground(fg)),
 		Title:       withSurf(lipgloss.NewStyle().Bold(true).Foreground(fg)),
 		Subtitle:    withSurf(lipgloss.NewStyle().Bold(true).Foreground(accent)),
 		TableHeader: withSurf(lipgloss.NewStyle().Bold(true).Foreground(muted)),
@@ -279,4 +282,14 @@ func (s Styles) ColGap(n int) string {
 // JoinRow joins pre-padded columns with a consistent horizontal column gap.
 func (s Styles) JoinRow(gap int, cols ...string) string {
 	return strings.Join(cols, s.ColGap(gap))
+}
+
+// StyleTextInput applies the active theme's text, placeholder, prompt, and
+// surface background styles to a textinput so placeholders stay readable and
+// inputs do not leave transparent gaps in cards or modals.
+func (s Styles) StyleTextInput(ti *textinput.Model) {
+	ti.TextStyle = s.Text
+	ti.PlaceholderStyle = s.Muted
+	ti.PromptStyle = s.Muted
+	ti.Cursor.TextStyle = s.Text
 }

@@ -156,13 +156,18 @@ func (a *App) viewMenu() string {
 		keyW = max(keyW, lipgloss.Width(menuKeyText(it)))
 	}
 
-	// The rule between the two sections is drawn here and is not an item, so
-	// the cursor never lands on it.
+	// Section rules are drawn here and are not items, so the cursor never lands
+	// on them. Both sections get a label when a menu holds both row and page
+	// actions.
+	hasSections := m.split > 0 && m.split < len(m.items)
 	var rows []string
 	cursorRow := 0
+	if hasSections {
+		rows = append(rows, a.menuSectionRule(selectedSectionTitle(m.screen), innerW))
+	}
 	for i, it := range m.items {
-		if i == m.split && i > 0 {
-			rows = append(rows, a.menuSectionRule(screenTitle(m.screen), innerW))
+		if hasSections && i == m.split {
+			rows = append(rows, a.menuSectionRule("Page actions", innerW))
 		}
 		if i == m.cursor {
 			cursorRow = len(rows)
@@ -184,7 +189,7 @@ func (a *App) viewMenu() string {
 		}
 		rows = rows[start : start+visible]
 		gap := max(innerW-lipgloss.Width(name)-lipgloss.Width(count), 1)
-		title += strings.Repeat(" ", gap) + a.styles.Muted.Render(count)
+		title += a.surfaceText(strings.Repeat(" ", gap)) + a.styles.Muted.Render(count)
 	}
 
 	lines := append([]string{title, a.styles.Divider.Render(strings.Repeat("─", innerW))}, rows...)
@@ -194,6 +199,20 @@ func (a *App) viewMenu() string {
 // screenTitle is a screen's name without its number key.
 func screenTitle(s Screen) string {
 	return strings.SplitN(screenNames[s], " ", 2)[1]
+}
+
+// selectedSectionTitle names the selected-item section of a two-section menu.
+func selectedSectionTitle(s Screen) string {
+	switch s {
+	case ScreenAccounts:
+		return "Selected account"
+	case ScreenModels:
+		return "Selected model"
+	case ScreenRouting:
+		return "Selected rule"
+	default:
+		return "Selected"
+	}
 }
 
 // scrollArrows marks the sides of a scrolled list that hold more rows.
@@ -236,7 +255,11 @@ func (a *App) menuRow(it menuItem, selected bool, labelW, keyW, innerW int) stri
 		textW = innerW - keyW - 2
 	}
 	prefix := "  "
-	base, value, key := lipgloss.NewStyle(), a.styles.Muted, a.styles.KeyDesc
+	base := lipgloss.NewStyle()
+	if a.styles.HasCanvasBg {
+		base = base.Background(a.styles.SurfaceBg)
+	}
+	value, key := a.styles.Muted, a.styles.KeyDesc
 	if selected {
 		prefix = "> "
 		base, value = a.styles.Selected, a.styles.Selected
@@ -289,9 +312,9 @@ func (a *App) viewConfirm() string {
 	return a.styles.ModalDanger.Width(cardW).Render(strings.Join([]string{
 		a.styles.StateErr.Render(a.confirmTitle),
 		"",
-		a.confirmText,
+		a.surfaceText(a.confirmText),
 		"",
-		a.styles.KeyHint("y", a.confirmYes) + "   " + a.styles.KeyHint("n", "cancel"),
+		a.styles.KeyHint("y", a.confirmYes) + a.surfaceText("   ") + a.styles.KeyHint("n", "cancel"),
 	}, "\n"))
 }
 
@@ -338,21 +361,22 @@ var screenKeys = map[Screen][]keyHelp{
 func (a *App) viewHelp() string {
 	cardW := clamp(a.width-12, 56, 80)
 	innerW := cardW - 4
+	pad := a.surfaceText("  ")
 	wrap := func(keys []keyHelp) []string {
 		var out []string
 		cur := ""
 		for _, k := range keys {
 			hint := a.styles.KeyHint(k.key, k.does)
 			if cur != "" && lipgloss.Width(cur)+2+lipgloss.Width(hint) > innerW-2 {
-				out = append(out, "  "+cur)
+				out = append(out, pad+cur)
 				cur = ""
 			}
 			if cur != "" {
-				cur += "  "
+				cur += pad
 			}
 			cur += hint
 		}
-		return append(out, "  "+cur)
+		return append(out, pad+cur)
 	}
 	name := screenTitle(a.screen)
 	lines := []string{

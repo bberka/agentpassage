@@ -913,6 +913,7 @@ func (a *App) initAddInputs() {
 		ti := textinput.New()
 		ti.Prompt = ""
 		ti.CharLimit = 256
+		a.styles.StyleTextInput(&ti)
 		a.addInputs[i] = ti
 	}
 	a.addFocus = 0
@@ -1045,7 +1046,7 @@ func (a *App) enterAddStep4Models() (tea.Model, tea.Cmd) {
 		a.setStatus(err.Error(), true)
 		return a, nil
 	}
-	a.modelPicker = newModelPicker("", "Select Models — "+acct.Backend+"/"+acct.Name, acct.Models, acct.Models)
+	a.modelPicker = a.newModelPicker("", "Select Models — "+acct.Backend+"/"+acct.Name, acct.Models, acct.Models)
 	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
 	if preset, ok := a.srv.Registry().GetPreset(a.addBackend); ok && acct.Kind == config.KindAPIKey {
 		a.modelPicker.preselectSuffix = preset.ModelSuffix
