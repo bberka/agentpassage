@@ -102,3 +102,28 @@ func TestSandboxCheckRefusesWhatCannotBeProtected(t *testing.T) {
 		t.Errorf("an account without a sandbox was refused: %v", err)
 	}
 }
+
+// sandbox_network is only as good as the sandbox behind it: without bwrap
+// the agent is refused, never started on the open network.
+func TestSandboxNetworkNeedsTheBwrapSandbox(t *testing.T) {
+	acct := config.AccountConfig{Name: "work", Backend: "claude", Sandbox: sandbox.ModeBwrap, SandboxNetwork: sandbox.NetworkNone}
+	if err := SandboxCheck(acct, []string{"claude"}); err != nil {
+		t.Errorf("bwrap with sandbox_network: refused: %v", err)
+	}
+	for _, mode := range []config.SandboxMode{"", sandbox.ModeLandlock} {
+		for _, network := range []config.SandboxNetwork{sandbox.NetworkNone, sandbox.NetworkProxy} {
+			acct.Sandbox, acct.SandboxNetwork = mode, network
+			err := SandboxCheck(acct, nil)
+			if err == nil || !strings.Contains(err.Error(), "bwrap") || !strings.Contains(err.Error(), "not started") {
+				t.Errorf("sandbox %q, network %q: err = %v, want a refusal that names bwrap", mode, network, err)
+			}
+			if be, ok := AsBackendError(err); !ok || be.Kind != ErrKindClient {
+				t.Errorf("sandbox %q: the refusal should reach the caller without a health penalty: %v", mode, err)
+			}
+			argv, _, err := SandboxCommand(acct, SandboxStart{DataDir: t.TempDir(), ProfileDir: t.TempDir()}, []string{"claude"})
+			if err == nil || argv != nil {
+				t.Errorf("sandbox %q, network %q: SandboxCommand gave %v, %v; want no command", mode, network, argv, err)
+			}
+		}
+	}
+}

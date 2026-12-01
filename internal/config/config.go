@@ -327,9 +327,12 @@ type AccountConfig struct {
 	// Sandbox limits the files the agent process can reach (Linux only, off
 	// by default). SandboxFolders are the folders sessions may work in;
 	// SandboxReadFolders are extra folders the agent may only read.
-	Sandbox            SandboxMode `toml:"sandbox,omitempty"`
-	SandboxFolders     []string    `toml:"sandbox_folders,omitempty"`
-	SandboxReadFolders []string    `toml:"sandbox_read_folders,omitempty"`
+	// SandboxNetwork limits the network of a bwrap sandbox: "proxy" or
+	// "none"; left out, the agent stays on the host's network.
+	Sandbox            SandboxMode    `toml:"sandbox,omitempty"`
+	SandboxFolders     []string       `toml:"sandbox_folders,omitempty"`
+	SandboxReadFolders []string       `toml:"sandbox_read_folders,omitempty"`
+	SandboxNetwork     SandboxNetwork `toml:"sandbox_network,omitempty"`
 
 	// StartCommand is run, without a shell, when a request finds this
 	// account's local server not listening. StartTimeoutSeconds is how long
