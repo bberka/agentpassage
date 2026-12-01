@@ -69,4 +69,4 @@ eval "$(apx export-env)"
 apx usage --period 24h --refresh
 ```
 
-Or press `6` in the TUI and `o` to open the local Web Usage Report Hub (`http://127.0.0.1:8787/usage`).
+Or press `6` in the TUI, press `enter`, and choose **Open web page** to open the local Web Usage Report Hub (`http://127.0.0.1:8787/usage`).

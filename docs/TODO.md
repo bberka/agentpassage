@@ -31,7 +31,3 @@
 ## Agent profiles
 
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
-
-## Cleanup
-
-- Remove the TUI letter keys the footer no longer shows, once the `enter` action menu has replaced them in use. `?` lists them per screen.
