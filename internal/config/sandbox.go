@@ -19,3 +19,17 @@ func (m *SandboxMode) UnmarshalText(text []byte) error {
 	*m = SandboxMode(s)
 	return nil
 }
+
+// SandboxNetwork is an account's sandbox_network setting: "" (the host's
+// network), "proxy" or "none". Any other value fails the config load, for
+// the reason an unknown sandbox does.
+type SandboxNetwork string
+
+func (n *SandboxNetwork) UnmarshalText(text []byte) error {
+	s := string(text)
+	if !sandbox.ValidNetwork(s) {
+		return fmt.Errorf("unknown sandbox_network %q (use %q, %q, or leave it out)", s, sandbox.NetworkProxy, sandbox.NetworkNone)
+	}
+	*n = SandboxNetwork(s)
+	return nil
+}

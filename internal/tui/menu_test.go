@@ -162,6 +162,13 @@ var menuCases = []menuCase{
 		opened: modalEditText, title: "Sandbox Folders"},
 	{name: "accounts/sandbox read folders", screen: "2", path: []string{"More…", "Sandbox read folders"},
 		opened: modalEditText, title: "Sandbox Read Folders"},
+	{name: "accounts/sandbox network", screen: "2", path: []string{"More…", "Sandbox network"},
+		setup: func(a *App) {
+			cfg := a.srv.Config()
+			cfg.FindAccount(acpAccount).Sandbox = "bwrap"
+			_ = a.srv.ReloadConfig(cfg)
+		},
+		ok: func(a *App) bool { return account(a, acpAccount).SandboxNetwork == "proxy" }},
 	{name: "accounts/start command", screen: "2", down: 1, path: []string{"More…", "Start command"},
 		setup: func(a *App) {
 			cfg := a.srv.Config()
@@ -853,5 +860,96 @@ func TestMenuTruncatesALongLabelBeforeItsKey(t *testing.T) {
 		if len(shortLines) != 1 || !strings.HasSuffix(shortLines[0], "f") {
 			t.Errorf("%s: short item lines %q, want one line ending with its key", name, shortLines)
 		}
+	}
+}
+
+// TestSandboxNetworkMenu checks the network setting follows what can enforce
+// it: it steps open -> proxy -> none under bwrap, is not switched on without
+// bwrap, and can always be cleared.
+func TestSandboxNetworkMenu(t *testing.T) {
+	app := newMenuApp(t, "2", 0)
+	set := func(mode config.SandboxMode, network config.SandboxNetwork) {
+		cfg := app.srv.Config()
+		acct := cfg.FindAccount(acpAccount)
+		acct.Sandbox, acct.SandboxNetwork = mode, network
+		_ = app.srv.ReloadConfig(cfg)
+	}
+	network := func() config.SandboxNetwork { return account(app, acpAccount).SandboxNetwork }
+
+	set("bwrap", "")
+	for _, want := range []config.SandboxNetwork{"proxy", "none", ""} {
+		app.cycleAccountSandboxNetwork(acpAccount)
+		if network() != want || app.statusErr {
+			t.Fatalf("under bwrap: network %q, status %q; want %q", network(), app.statusMsg, want)
+		}
+	}
+	if got := sandboxNetworkLabel(account(app, acpAccount)); got != "open" {
+		t.Errorf("label under bwrap: %q", got)
+	}
+
+	for _, mode := range []config.SandboxMode{"", "landlock"} {
+		set(mode, "")
+		app.cycleAccountSandboxNetwork(acpAccount)
+		if network() != "" || !app.statusErr || !strings.Contains(app.statusMsg, "bwrap") {
+			t.Errorf("sandbox %q: network %q, status %q; want it left open and bwrap named", mode, network(), app.statusMsg)
+		}
+		if got := sandboxNetworkLabel(account(app, acpAccount)); got != "open (needs bwrap)" {
+			t.Errorf("sandbox %q: label %q", mode, got)
+		}
+		// A limit left over from bwrap can be cleared, so the agent starts again.
+		set(mode, "none")
+		app.cycleAccountSandboxNetwork(acpAccount)
+		if network() != "" {
+			t.Errorf("sandbox %q: a set limit was not cleared: %q", mode, network())
+		}
+	}
+
+	// Leaving bwrap with a limit set: the agent will be refused, and the
+	// status line says so instead of reporting a plain change.
+	set("bwrap", "proxy")
+	app.cycleAccountSandbox(acpAccount)
+	if got := account(app, acpAccount); got.Sandbox != "" || got.SandboxNetwork != "proxy" || !app.statusErr || !strings.Contains(app.statusMsg, "will not start") {
+		t.Errorf("after leaving bwrap: sandbox %q, network %q, status %q", got.Sandbox, got.SandboxNetwork, app.statusMsg)
+	}
+}
+
+// TestSandboxMenuSaysLinuxOnly checks what issue #2 asks for outside Linux:
+// the menu marks both sandbox settings as Linux only, choosing one says so
+// and changes nothing, and a setting that came with the config can be
+// switched off.
+func TestSandboxMenuSaysLinuxOnly(t *testing.T) {
+	sandboxOS = "darwin"
+	t.Cleanup(func() { sandboxOS = "linux" })
+	app := newMenuApp(t, "2", 0)
+
+	app.Update(enterKey)
+	pickMenuItem(t, app, "More…")
+	view := stripANSI(app.View())
+	for _, row := range []string{"off (Linux only)", "open (Linux only)"} {
+		if !strings.Contains(view, row) {
+			t.Errorf("the menu does not show %q:\n%s", row, view)
+		}
+	}
+	for app.modal == modalMenu {
+		app.Update(escKey)
+	}
+
+	app.cycleAccountSandbox(acpAccount)
+	if got := account(app, acpAccount).Sandbox; got != "" || !app.statusErr || !strings.Contains(app.statusMsg, "Linux only") {
+		t.Errorf("sandbox on macOS: %q, status %q; want it left off and the reason shown", got, app.statusMsg)
+	}
+	app.cycleAccountSandboxNetwork(acpAccount)
+	if got := account(app, acpAccount).SandboxNetwork; got != "" || !app.statusErr || !strings.Contains(app.statusMsg, "Linux only") {
+		t.Errorf("sandbox network on macOS: %q, status %q; want it left open and the reason shown", got, app.statusMsg)
+	}
+
+	cfg := app.srv.Config()
+	acct := cfg.FindAccount(acpAccount)
+	acct.Sandbox, acct.SandboxNetwork = "bwrap", "none"
+	_ = app.srv.ReloadConfig(cfg)
+	app.cycleAccountSandboxNetwork(acpAccount)
+	app.cycleAccountSandbox(acpAccount)
+	if got := account(app, acpAccount); got.Sandbox != "" || got.SandboxNetwork != "" {
+		t.Errorf("settings from a Linux config were not switched off: sandbox %q, network %q", got.Sandbox, got.SandboxNetwork)
 	}
 }

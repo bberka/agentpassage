@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -134,6 +135,7 @@ func (a *App) accountMoreItems(id string) []menuItem {
 			menuItem{label: "Sandbox", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
 			menuItem{label: "Sandbox folders", value: folderList(acct.SandboxFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, false) }},
 			menuItem{label: "Sandbox read folders", value: folderList(acct.SandboxReadFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, true) }},
+			menuItem{label: "Sandbox network", value: sandboxNetworkLabel(acct), run: func() tea.Cmd { a.cycleAccountSandboxNetwork(id); return nil }},
 		)
 	}
 	if acct.Kind == config.KindAPIKey && acct.LocalServer() {
@@ -144,12 +146,38 @@ func (a *App) accountMoreItems(id string) []menuItem {
 	return append(items, menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }})
 }
 
+// sandboxOS is the system apx runs on. The sandbox works on Linux only, and
+// the menu says so elsewhere. Tests replace it.
+var sandboxOS = runtime.GOOS
+
+const sandboxLinuxOnly = "The sandbox works on Linux only; macOS and Windows have none"
+
 // sandboxLabel is an account's sandbox mode as the menu shows it.
 func sandboxLabel(acct config.AccountConfig) string {
-	if acct.Sandbox == "" {
-		return sandbox.ModeOff
+	mode := string(acct.Sandbox)
+	if mode == "" {
+		mode = "off"
 	}
-	return string(acct.Sandbox)
+	if sandboxOS != "linux" {
+		return mode + " (Linux only)"
+	}
+	return mode
+}
+
+// sandboxNetworkLabel is an account's sandbox_network as the menu shows it,
+// with what stands in its way.
+func sandboxNetworkLabel(acct config.AccountConfig) string {
+	network := string(acct.SandboxNetwork)
+	if network == "" {
+		network = "open"
+	}
+	switch {
+	case sandboxOS != "linux":
+		return network + " (Linux only)"
+	case acct.Sandbox != sandbox.ModeBwrap:
+		return network + " (needs bwrap)"
+	}
+	return network
 }
 
 // folderList joins an account's sandbox folders for the menu, or "none".
@@ -229,26 +257,74 @@ func splitArgv(line string) ([]string, error) {
 }
 
 // cycleAccountSandbox steps the agent sandbox: off -> landlock -> bwrap. The
-// ACP worker restarts, so the next turn runs under the new mode.
+// ACP worker restarts, so the next turn runs under the new mode. Outside
+// Linux there is nothing to switch on: a setting that came with the config
+// is switched off, and otherwise the status line says why nothing changed.
 func (a *App) cycleAccountSandbox(id string) {
 	cfg := a.srv.Config()
 	acct := cfg.FindAccount(id)
 	if acct == nil || !isSubscription(*acct) {
 		return
 	}
-	switch acct.Sandbox {
-	case config.SandboxMode(sandbox.ModeLandlock):
-		acct.Sandbox = config.SandboxMode(sandbox.ModeBwrap)
-	case config.SandboxMode(sandbox.ModeBwrap):
+	switch {
+	case sandboxOS != "linux" && acct.Sandbox == "":
+		a.setStatus(sandboxLinuxOnly, true)
+		return
+	case sandboxOS != "linux", acct.Sandbox == sandbox.ModeBwrap:
 		acct.Sandbox = ""
-	default: // "" or "off"
-		acct.Sandbox = config.SandboxMode(sandbox.ModeLandlock)
+	case acct.Sandbox == sandbox.ModeLandlock:
+		acct.Sandbox = sandbox.ModeBwrap
+	default:
+		acct.Sandbox = sandbox.ModeLandlock
 	}
 	if acct.Kind == config.KindACP {
 		a.srv.ACP().StopAccount(acct.ID)
 	}
 	_ = a.srv.ReloadConfig(cfg)
+	if acct.SandboxNetwork != "" && acct.Sandbox != sandbox.ModeBwrap {
+		// apx refuses to start the agent rather than open its network.
+		a.setStatus(fmt.Sprintf("%s sandbox: %s; its network limit needs bwrap, so the agent will not start", acct.Name, sandboxLabel(*acct)), true)
+		return
+	}
 	a.setStatus(fmt.Sprintf("%s sandbox: %s", acct.Name, sandboxLabel(*acct)), false)
+}
+
+// cycleAccountSandboxNetwork steps what a bwrap sandbox may reach: open (the
+// host's network) -> proxy (the internet through apx, nothing local) -> none.
+// Only bwrap can enforce it, so without bwrap a limit is not switched on; one
+// that is set can still be cleared.
+func (a *App) cycleAccountSandboxNetwork(id string) {
+	cfg := a.srv.Config()
+	acct := cfg.FindAccount(id)
+	if acct == nil || !isSubscription(*acct) {
+		return
+	}
+	switch {
+	case acct.SandboxNetwork != "" && (sandboxOS != "linux" || acct.Sandbox != sandbox.ModeBwrap):
+		acct.SandboxNetwork = ""
+	case sandboxOS != "linux":
+		a.setStatus(sandboxLinuxOnly, true)
+		return
+	case acct.Sandbox != sandbox.ModeBwrap:
+		a.setStatus("Only the bwrap sandbox can limit the network; set Sandbox to bwrap first", true)
+		return
+	case acct.SandboxNetwork == "":
+		acct.SandboxNetwork = sandbox.NetworkProxy
+	case acct.SandboxNetwork == sandbox.NetworkProxy:
+		acct.SandboxNetwork = sandbox.NetworkNone
+	default:
+		acct.SandboxNetwork = ""
+	}
+	if acct.Kind == config.KindACP {
+		a.srv.ACP().StopAccount(acct.ID)
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	notes := map[config.SandboxNetwork]string{
+		"":                   "open",
+		sandbox.NetworkProxy: "proxy (internet through apx, nothing local)",
+		sandbox.NetworkNone:  "none (offline)",
+	}
+	a.setStatus(fmt.Sprintf("%s sandbox network: %s", acct.Name, notes[acct.SandboxNetwork]), false)
 }
 
 // editAccountSandboxFolders edits the folders sessions may work in, or the

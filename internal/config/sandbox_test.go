@@ -104,3 +104,86 @@ func TestSandboxSettingsSurviveMergeAndUpdate(t *testing.T) {
 		t.Errorf("after Update: %+v", a)
 	}
 }
+
+// A misspelt sandbox_network must stop the load, like a misspelt sandbox:
+// read as unset, the account would keep the open network.
+func TestLoadRejectsAnUnknownSandboxNetwork(t *testing.T) {
+	for _, value := range []string{"off", "None", "no-local", "host"} {
+		_, _, err := Load(writeConfig(t, "sandbox = \"bwrap\"\nsandbox_network = \""+value+"\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "unknown sandbox_network") || !strings.Contains(err.Error(), value) {
+			t.Errorf("sandbox_network = %q: err = %v, want an unknown sandbox_network error naming it", value, err)
+		}
+	}
+}
+
+func TestSandboxNetworkSurvivesLoadSaveMergeAndUpdate(t *testing.T) {
+	for _, value := range []string{"proxy", "none"} {
+		dir := writeConfig(t, "sandbox = \"bwrap\"\nsandbox_folders = [\"/work\"]\nsandbox_network = \""+value+"\"\n")
+		cfg, _, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Save(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, _, err = Load(dir); err != nil || string(cfg.Accounts[0].SandboxNetwork) != value {
+			t.Errorf("after a save: sandbox_network = %q, err = %v, want %q", cfg.Accounts[0].SandboxNetwork, err, value)
+		}
+	}
+
+	// Unset is the default and writes nothing, so configs that exist today
+	// read and save as they did.
+	dir := writeConfig(t, "sandbox = \"bwrap\"\nsandbox_folders = [\"/work\"]\n")
+	cfg, _, err := Load(dir)
+	if err != nil || cfg.Accounts[0].SandboxNetwork != "" {
+		t.Fatalf("account without the setting: sandbox_network = %q, err = %v", cfg.Accounts[0].SandboxNetwork, err)
+	}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(ConfigPath(dir)); strings.Contains(string(raw), "sandbox_network") {
+		t.Errorf("an account without the setting got a sandbox_network line:\n%s", raw)
+	}
+
+	// The merge guard: set here while another process saved another field,
+	// and set by another process while this one saves another field.
+	base := &Config{Accounts: []AccountConfig{{ID: "claude-work", Name: "work", Kind: KindACP, Backend: "claude", Enabled: true, Sandbox: "bwrap"}}}
+	next := Clone(base)
+	next.Accounts[0].SandboxNetwork = "proxy"
+	disk := Clone(base)
+	disk.Accounts[0].MaxConcurrency = 4
+	if got := Merge(base, next, disk).FindAccount("claude-work"); got.SandboxNetwork != "proxy" || got.MaxConcurrency != 4 {
+		t.Errorf("set here, other field on disk: %+v", got)
+	}
+	next = Clone(base)
+	next.Accounts[0].MaxConcurrency = 4
+	disk = Clone(base)
+	disk.Accounts[0].SandboxNetwork = "none"
+	if got := Merge(base, next, disk).FindAccount("claude-work"); got.SandboxNetwork != "none" || got.MaxConcurrency != 4 {
+		t.Errorf("a save from here opened the network another process had closed: %+v", got)
+	}
+	// Opened again here on purpose: that edit wins over the stale disk value.
+	base.Accounts[0].SandboxNetwork = "none"
+	next = Clone(base)
+	next.Accounts[0].SandboxNetwork = ""
+	if got := Merge(base, next, Clone(base)).FindAccount("claude-work"); got.SandboxNetwork != "" {
+		t.Errorf("clearing the setting did not survive the merge: %+v", got)
+	}
+
+	dir = writeConfig(t, "sandbox = \"bwrap\"\nsandbox_folders = [\"/work\"]\n")
+	if _, err := Update(dir, func(cfg *Config) error {
+		cfg.Accounts[0].SandboxNetwork = "proxy"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update(dir, func(cfg *Config) error {
+		cfg.Accounts[0].MaxConcurrency = 2
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err = Load(dir); err != nil || cfg.Accounts[0].SandboxNetwork != "proxy" || cfg.Accounts[0].MaxConcurrency != 2 {
+		t.Errorf("after two updates: %+v, err = %v", cfg.Accounts[0], err)
+	}
+}

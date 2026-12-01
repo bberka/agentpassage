@@ -171,11 +171,12 @@ backend = "claude"
 sandbox = "landlock"                 # or "bwrap"; leave out for no sandbox
 sandbox_folders = ["~/src/project"]  # folders sessions may work in
 sandbox_read_folders = ["~/go"]      # optional: extra folders the agent may only read
+sandbox_network = "proxy"            # optional, bwrap only: "proxy" or "none"
 ```
 
-The sandbox limits files only. **The network is not restricted:** the agent still reaches the internet and services on `127.0.0.1`. Don't read it as full isolation.
+By default the sandbox limits files only. **The network stays open unless you set `sandbox_network`:** the agent reaches the internet and services on `127.0.0.1`. See [Network](#network) below.
 
-Not blocked: the network (including services on `localhost`) and reading `/etc` and `/proc`.
+Not blocked: reading `/etc` and `/proc`, and the network when `sandbox_network` is left out.
 
 **Your desktop session can stay reachable.** The X server and the session bus listen on sockets, and an agent that reaches the X server can read the screen and send keys and clicks to your other windows, terminals included. Whether it can depends on the mode and the kernel:
 
@@ -222,10 +223,42 @@ What an MCP server still cannot do inside the sandbox: write outside the profile
 | `/tmp` | not reachable; temporary files go to `tmp` in the profile | private and empty |
 | Tracing other processes (`ptrace`) | refused: Landlock lets a sandboxed process trace only processes inside its own sandbox. This does not depend on the system's `ptrace_scope` setting | refused: the agent has its own process list, so your processes have no ID it could name |
 | Signalling other processes | refused from Linux 6.12; allowed on older kernels | refused, for the same reason as tracing |
+| `sandbox_network` | not available: the account is refused | `"proxy"` or `"none"` |
 | Other terminals (`/dev/pts`) | cannot be opened. The agent cannot make a pseudo-terminal either, so a tool that needs one fails | not visible. The agent has a `/dev/pts` of its own, so tools that need a pseudo-terminal work |
+
+### Network
+
+`sandbox_network` takes the agent off your machine's network. It needs `sandbox = "bwrap"`, which gives the agent a network of its own with nothing in it but a loopback interface.
+
+| `sandbox_network` | The agent reaches |
+|---|---|
+| left out | everything, as without the setting: the internet, services on `127.0.0.1`, your local network |
+| `"proxy"` | public internet hosts, through a proxy apx runs. Not this machine, not your local network |
+| `"none"` | nothing. Only for an agent that works offline: the agents apx supports need their provider, so use `"proxy"` for those |
+
+With either value, services on `localhost`, your local network and the host's abstract sockets (the X server, a session bus without a file) are unreachable, over TCP, UDP or anything else, on any kernel. The agent can still open ports on its own loopback, so a tool that starts a local server and talks to it keeps working.
+
+How `"proxy"` works:
+
+- apx listens on a unix socket in your runtime folder and mounts that one socket into the sandbox. A small helper inside listens on the sandbox's `127.0.0.1:3128` and carries connections to the socket.
+- The agent is started with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and the lower-case names) pointing there, and `NODE_USE_ENV_PROXY=1` so Node's `fetch` follows them. These replace proxy variables from your own environment.
+- The proxy forwards plain HTTP and opens `CONNECT` tunnels to any port. It does not read what goes through a tunnel.
+- It refuses addresses on this machine and on private networks: loopback (`127.0.0.0/8`, `::1`), private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local (`169.254.0.0/16`, which holds the cloud metadata address, and `fe80::/10`), carrier-grade NAT (`100.64.0.0/10`, which Tailscale uses), multicast and reserved ranges. The check is made on the address it connects to, after the name is looked up, so a public name that points at `127.0.0.1` is refused too. A refused request gets `403`.
+
+Limits of `"proxy"`:
+
+- Only programs that follow the proxy variables get out. Checked inside the sandbox: `curl`, and Node's `fetch` and `https` module. A tool that connects by itself (`ssh`, `git` over SSH, a database client) has no route. There is no DNS inside; the proxy looks names up.
+- It closes the local network, not the internet. The agent can still send what it can read to any public host.
+- apx connects straight to the target. If your machine itself needs a proxy to reach the internet, `"proxy"` does not work yet.
+- Checked with `curl` and Node, not yet with a signed-in agent running a real turn.
+
+`landlock` cannot do this, and an account with `sandbox = "landlock"` and `sandbox_network` is refused. Landlock's network rules cover plain TCP only: a process inside can still send UDP, and it reaches any TCP service by opening a Multipath TCP socket, which the rules do not see (checked on Linux 7.3).
+
+Signing in to an account runs outside the sandbox, on the open network, as before.
 
 Rules:
 
+- If `sandbox_network` is set and can't be enforced, apx refuses to start the agent and says why: the account has no sandbox or uses `landlock`, `bwrap` cannot make a network of its own, or the system is not Linux. It never starts the agent on the open network instead. An unknown `sandbox_network` value stops `config.toml` from loading.
 - If the sandbox can't be used (old kernel, `bwrap` missing, user namespaces restricted, macOS or Windows), apx refuses to start the agent and says why. It never starts it without the sandbox.
 - A session whose working folder is outside `sandbox_folders` is refused. One agent process serves every session of an ACP account and its rules are fixed when it starts, so list each folder the account works in. A CLI account starts one process per request, in the request's folder, and that folder has to be listed too.
 - An unknown `sandbox` value stops `config.toml` from loading.

@@ -215,6 +215,11 @@ func checkEnv(acct config.AccountConfig) []string {
 // are. An error means the program must not be started.
 func sandboxed(acct config.AccountConfig, dataDir string, argv, env []string) ([]string, []string, error) {
 	if acct.Sandbox == "" {
+		// Still refused when the account asks for a network limit that has
+		// no sandbox to enforce it.
+		if err := backend.SandboxCheck(acct, argv); err != nil {
+			return nil, nil, err
+		}
 		return argv, env, nil
 	}
 	pdir := ""

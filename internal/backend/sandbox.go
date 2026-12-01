@@ -35,11 +35,11 @@ type SandboxStart struct {
 // shares with it, and nothing else. An error means the agent must not be
 // started.
 func SandboxCommand(acct config.AccountConfig, start SandboxStart, argv []string) ([]string, []string, error) {
-	if acct.Sandbox == "" {
-		return argv, nil, nil
-	}
 	if err := SandboxCheck(acct, argv); err != nil {
 		return nil, nil, err
+	}
+	if acct.Sandbox == "" {
+		return argv, nil, nil
 	}
 	if start.ProfileDir == "" {
 		return nil, nil, SandboxRefusal("account %q has no profile folder of its own to keep its sandboxed agent in", acct.Name)
@@ -52,6 +52,7 @@ func SandboxCommand(acct config.AccountConfig, start SandboxStart, argv []string
 		ReadFolders: acct.SandboxReadFolders,
 		Shared:      start.Shared,
 		Dir:         start.Dir,
+		Network:     string(acct.SandboxNetwork),
 	}, argv)
 	if err != nil {
 		return nil, nil, SandboxRefusal("account %q: %v", acct.Name, err)
@@ -60,9 +61,15 @@ func SandboxCommand(acct config.AccountConfig, start SandboxStart, argv []string
 }
 
 // SandboxCheck refuses a sandboxed account whose agent, started with argv,
-// cannot be kept in a sandbox. Leave argv out to ask before the command is
+// cannot be kept in a sandbox, and an account whose sandbox_network has no
+// sandbox that can enforce it. Leave argv out to ask before the command is
 // known.
 func SandboxCheck(acct config.AccountConfig, argv []string) error {
+	if acct.SandboxNetwork != "" && acct.Sandbox != sandbox.ModeBwrap {
+		// Run without the limit, the agent would reach what its owner
+		// believes is closed.
+		return SandboxRefusal("account %q has sandbox_network = %q, which only the bwrap sandbox can enforce; set its sandbox to \"bwrap\" or remove sandbox_network. The agent was not started", acct.Name, acct.SandboxNetwork)
+	}
 	if acct.Sandbox == "" {
 		return nil
 	}

@@ -475,3 +475,102 @@ func TestSandboxedSessionGetsApprovedServersWithoutTheBuiltIn(t *testing.T) {
 		t.Errorf("a sandboxed session gets %v, want only files", got)
 	}
 }
+
+// sandbox_network is part of what a running agent was started under: a
+// change replaces the process, and a setting no sandbox can enforce stops the
+// turn instead of riding on a process that is already running.
+func TestSandboxNetworkRestartsTheAgentAndFailsClosed(t *testing.T) {
+	if err := sandbox.Available(sandbox.ModeBwrap); err != nil {
+		t.Skipf("bwrap cannot run here: %v", err)
+	}
+	if err := sandbox.NetworkAvailable(); err != nil {
+		t.Skipf("bwrap cannot limit the network here: %v", err)
+	}
+	sandboxTest(t, nil)
+	runtimeDir, err := os.MkdirTemp("", "apxt") // short enough for the proxy's socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	mgr := newTestManager(t)
+	work := t.TempDir()
+	acct := sandboxedAccount(work)
+	acct.Sandbox = sandbox.ModeBwrap
+
+	// The command line of the account's running process.
+	started := func() (int, string) {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		pid := mgr.workers[acct.ID].cmd.Process.Pid
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid, string(raw)
+	}
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("turn on the host's network: %v", err)
+	}
+	hostPid, cmdline := started()
+	if strings.Contains(cmdline, "--unshare-net") {
+		t.Fatal("an account without sandbox_network got a network of its own")
+	}
+
+	acct.SandboxNetwork = sandbox.NetworkNone
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("turn with sandbox_network = none: %v", err)
+	}
+	nonePid, cmdline := started()
+	if nonePid == hostPid || !strings.Contains(cmdline, "--unshare-net") {
+		t.Fatalf("after sandbox_network = none: process reused = %v, command %q", nonePid == hostPid, cmdline)
+	}
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatal(err)
+	}
+	if pid, _ := started(); pid != nonePid {
+		t.Error("the agent was restarted although its settings did not change")
+	}
+
+	acct.SandboxNetwork = sandbox.NetworkProxy
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("turn with sandbox_network = proxy: %v", err)
+	}
+	proxyPid, cmdline := started()
+	if proxyPid == nonePid || !strings.Contains(cmdline, "--unshare-net") || !strings.Contains(cmdline, "bridge=") {
+		t.Fatalf("after sandbox_network = proxy: process reused = %v, command %q", proxyPid == nonePid, cmdline)
+	}
+
+	// Landlock cannot enforce the setting, and without a sandbox nothing can.
+	for _, mode := range []config.SandboxMode{sandbox.ModeLandlock, ""} {
+		refused := acct
+		refused.Sandbox = mode
+		err := streamIn(mgr, refused, work)
+		if err == nil || !strings.Contains(err.Error(), "bwrap") || !strings.Contains(err.Error(), "not started") {
+			t.Errorf("sandbox %q with sandbox_network: err = %v, want a refusal that names bwrap", mode, err)
+		}
+		if be, ok := backend.AsBackendError(err); !ok || be.Kind != backend.ErrKindClient {
+			t.Errorf("sandbox %q: the refusal should reach the caller without a health penalty: %v", mode, err)
+		}
+	}
+}
+
+// A plain process must not serve an account that has since asked for a
+// network limit nothing enforces.
+func TestSandboxNetworkWithoutASandboxDoesNotReuseAPlainProcess(t *testing.T) {
+	sandboxTest(t, nil)
+	mgr := newTestManager(t)
+	work := t.TempDir()
+	acct := sandboxedAccount(work)
+	acct.Sandbox, acct.SandboxFolders = "", nil
+	if err := streamIn(mgr, acct, work); err != nil {
+		t.Fatalf("plain turn: %v", err)
+	}
+	acct.SandboxNetwork = sandbox.NetworkNone
+	if err := streamIn(mgr, acct, work); err == nil || !strings.Contains(err.Error(), "sandbox_network") {
+		t.Errorf("turn after sandbox_network was set without a sandbox: err = %v, want a refusal", err)
+	}
+	if sandboxKey(acct) == "" {
+		t.Error("the setting is not part of the key a running process is matched on")
+	}
+}

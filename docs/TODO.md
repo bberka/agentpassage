@@ -18,7 +18,9 @@
 
 ## Security
 
-- Agent sandbox: restrict the network. Localhost services and the internet stay reachable today; closing that needs a proxy.
+- Agent sandbox network: check `sandbox_network = "proxy"` with signed-in Claude, Codex, agy and Grok accounts running a real turn. Only `curl` and Node were checked through the proxy.
+- Agent sandbox network: `"proxy"` connects straight to the target, so it does not work on a machine that itself needs a proxy to reach the internet.
+- Agent sandbox network: nothing for `landlock`. Its rules miss UDP and Multipath TCP; closing those needs a seccomp filter.
 - Agent sandbox: check signed-in Claude, Codex, agy and Grok accounts running a real turn with tools, a shared skill and a local MCP server. Only start-up to the sign-in prompt was checked with the real agents.
 - Agent sandbox: OpenCode, Gemini, Cursor and custom commands are refused; their files are unmapped, and OpenCode uses a background service outside the sandbox.
 

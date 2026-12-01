@@ -5,11 +5,14 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -48,6 +51,7 @@ const (
 	// reachable, like the scopes.
 	resolveUnixLandlockABI = 9
 	fsResolveUnix          = uint64(1 << 16) // LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+
 )
 
 // landlockDevices are the device files programs expect to read and write.
@@ -100,6 +104,23 @@ func available(mode string) error {
 	return fmt.Errorf("unknown sandbox %q", mode)
 }
 
+func networkAvailable() error {
+	out, err := exec.Command("bwrap", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--", "true").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("bwrap cannot give the agent a network of its own: %s", msg)
+	}
+	return nil
+}
+
+// processGone reports whether no process has this pid.
+func processGone(pid int) bool {
+	return errors.Is(unix.Kill(pid, 0), unix.ESRCH)
+}
+
 // bwrapScoped reports whether bwrap can be started through the helper with
 // the Landlock scopes on: the kernel has them, and bwrap still starts once it
 // can no longer gain privileges, which a setuid bwrap needs to.
@@ -131,15 +152,15 @@ func MaybeRunHelper() {
 	os.Exit(126)
 }
 
-// runHelper applies the rules in args ("parent=pid", "ro=path", "rw=path" or
-// "scope" alone, then "--" and the command) and replaces the process with the
-// command. It only returns on failure, and never runs the command
-// unrestricted.
+// runHelper applies the rules in args and runs the command after "--". The
+// rules are Landlock's ("parent=pid", "ro=path", "rw=path"), or bwrap's
+// ("scope", "self"), or "bridge=socket" alone. It only returns on failure,
+// and never runs the command unrestricted.
 func runHelper(args []string) error {
 	var pol Policy
 	var argv []string
 	parent := 0
-	scopeOnly := false
+	scopeOnly, self, bridgeSock := false, false, ""
 	for i, a := range args {
 		if a == "--" {
 			argv = args[i+1:]
@@ -149,6 +170,10 @@ func runHelper(args []string) error {
 		switch {
 		case a == scopeRule:
 			scopeOnly = true
+		case a == selfRule:
+			self = true
+		case ok && kind == bridgeRule && path != "":
+			bridgeSock = path
 		case ok && kind == "ro":
 			pol.ReadOnly = append(pol.ReadOnly, path)
 		case ok && kind == "rw":
@@ -166,8 +191,12 @@ func runHelper(args []string) error {
 	if len(argv) == 0 {
 		return errors.New("no command given")
 	}
-	if scopeOnly && (len(pol.ReadOnly) > 0 || len(pol.ReadWrite) > 0) {
-		return errors.New("scope cannot be combined with file rules")
+	landlock := len(pol.ReadOnly) > 0 || len(pol.ReadWrite) > 0
+	if (scopeOnly || self) && landlock {
+		return errors.New("scope and self cannot be combined with file rules")
+	}
+	if bridgeSock != "" && (scopeOnly || self || landlock) {
+		return errors.New("bridge cannot be combined with other rules")
 	}
 	// Found before the rules apply: the search may pass through folders the
 	// sandbox hides.
@@ -177,11 +206,30 @@ func runHelper(args []string) error {
 	}
 	// Landlock applies to the calling thread and what it executes.
 	runtime.LockOSThread()
-	if scopeOnly {
+	if bridgeSock != "" {
+		return runBridge(bridgeSock, bin, argv)
+	}
+	if scopeOnly || self {
 		// The command is bwrap, which starts its own session and ties itself
 		// to apx.
-		if err := restrictScope(); err != nil {
-			return err
+		if self {
+			// Open without close-on-exec, so bwrap inherits it and can mount
+			// the binary from its own /proc/self/fd.
+			fd, err := unix.Open("/proc/self/exe", unix.O_RDONLY, 0)
+			if err != nil {
+				return fmt.Errorf("open the apx binary: %v", err)
+			}
+			argv = append([]string(nil), argv...)
+			for i, a := range argv {
+				if a == selfArg {
+					argv[i] = "/proc/self/fd/" + strconv.Itoa(fd)
+				}
+			}
+		}
+		if scopeOnly {
+			if err := restrictScope(); err != nil {
+				return err
+			}
 		}
 		return fmt.Errorf("run %s: %w", argv[0], unix.Exec(bin, argv, os.Environ()))
 	}
@@ -192,6 +240,46 @@ func runHelper(args []string) error {
 		return err
 	}
 	return fmt.Errorf("run %s: %w", argv[0], unix.Exec(bin, argv, os.Environ()))
+}
+
+// runBridge runs inside a bwrap sandbox that has a network of its own with
+// nothing in it. It listens on that network's loopback, carries what
+// connects there to the proxy socket apx mounted in, and runs the command
+// until it ends. It returns only when the command could not be started.
+func runBridge(sock, bin string, argv []string) error {
+	l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(bridgePort))
+	if err != nil {
+		return fmt.Errorf("listen for the proxy: %v", err)
+	}
+	go bridge(l, sock)
+	cmd := &exec.Cmd{
+		Path: bin, Args: argv,
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		// The thread stays locked, so this fires only when the helper goes.
+		SysProcAttr: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, unix.SIGTERM, unix.SIGINT, unix.SIGHUP)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("run %s: %w", argv[0], err)
+	}
+	go func() {
+		for sig := range signals {
+			cmd.Process.Signal(sig)
+		}
+	}()
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		os.Exit(0)
+	case errors.As(err, &exit):
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			os.Exit(128 + int(ws.Signal()))
+		}
+		os.Exit(exit.ExitCode())
+	}
+	return fmt.Errorf("run %s: %w", argv[0], err)
 }
 
 // leaveTerminal puts the agent in a session of its own, so it has no

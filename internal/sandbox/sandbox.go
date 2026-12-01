@@ -1,10 +1,11 @@
-// Package sandbox limits which files an agent process can read and write.
-// It does not restrict the network.
+// Package sandbox limits which files an agent process can read and write,
+// and on request which network addresses it can reach.
 package sandbox
 
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,6 +37,8 @@ type Policy struct {
 	ReadWrite []string
 	// Dir is where the process starts. Empty means the first writable folder.
 	Dir string
+	// Network is NetworkHost, NetworkProxy or NetworkNone.
+	Network string
 }
 
 // Agents are the agents checked to start inside the sandbox, as an ACP agent
@@ -77,12 +80,27 @@ var systemReadOnly = []string{
 // reason when it cannot. Tests replace it.
 var Available = available
 
+// NetworkAvailable returns nil when bwrap can give a sandbox a network of
+// its own on this machine, and the reason when it cannot. Tests replace it.
+var NetworkAvailable = networkAvailable
+
+// errLandlockNetwork is why sandbox_network is refused under Landlock. Its
+// network rules cover plain TCP only: a process inside still sends UDP, and
+// reaches any TCP service by asking for a Multipath TCP socket, which the
+// rules do not see (checked on Linux 7.3). A limit that one line of code
+// walks around is not offered.
+var errLandlockNetwork = errors.New("the landlock sandbox cannot limit the network (Landlock sees plain TCP only, not UDP or Multipath TCP); use sandbox = \"bwrap\" for this account")
+
 // Command returns the command line and extra environment that run argv under
-// mode with pol applied. It fails when the sandbox cannot be enforced, so a
-// caller never falls back to running argv unprotected.
+// mode with pol applied. It fails when the sandbox or its network setting
+// cannot be enforced, so a caller never falls back to running argv
+// unprotected.
 func Command(mode string, pol Policy, argv []string) (wrapped []string, env []string, err error) {
 	if !ValidMode(mode) || mode == ModeOff {
 		return nil, nil, fmt.Errorf("unknown sandbox %q (use %q or %q)", mode, ModeLandlock, ModeBwrap)
+	}
+	if !ValidNetwork(pol.Network) {
+		return nil, nil, fmt.Errorf("unknown sandbox_network %q (use %q or %q)", pol.Network, NetworkProxy, NetworkNone)
 	}
 	if len(argv) == 0 {
 		return nil, nil, fmt.Errorf("sandbox: no command to run")
@@ -90,27 +108,71 @@ func Command(mode string, pol Policy, argv []string) (wrapped []string, env []st
 	if err := Available(mode); err != nil {
 		return nil, nil, fmt.Errorf("sandbox %q was asked for but cannot be used here: %w; the agent was not started", mode, err)
 	}
-	if mode == ModeBwrap {
-		wrapped := bwrapCommand(pol, argv)
-		if bwrapScoped() {
-			// bwrap keeps the host's network, and with it the host's abstract
-			// unix sockets (X11, the session bus). The helper closes those and
-			// then becomes bwrap.
-			self, err := helperPath()
-			if err != nil {
-				return nil, nil, fmt.Errorf("sandbox: find the apx binary: %w", err)
-			}
-			wrapped = append([]string{self, HelperArg, scopeRule, "--"}, wrapped...)
+	if pol.Network != NetworkHost {
+		err := errLandlockNetwork
+		if mode == ModeBwrap {
+			err = NetworkAvailable()
 		}
-		return wrapped, nil, nil
+		if err != nil {
+			return nil, nil, fmt.Errorf("sandbox_network %q was asked for but cannot be enforced here: %w; the agent was not started", pol.Network, err)
+		}
 	}
-	return landlockCommand(pol, argv)
+	if mode == ModeLandlock {
+		return landlockCommand(pol, argv)
+	}
+
+	var rules []string
+	if pol.Network == NetworkProxy {
+		sock, err := egress.socket()
+		if err != nil {
+			return nil, nil, fmt.Errorf("sandbox: start the proxy: %w", err)
+		}
+		wrapped = bwrapCommand(pol, sock, argv)
+		// bwrap mounts the apx binary in, which the helper hands it.
+		rules = append(rules, selfRule)
+		env = proxyEnv(bridgePort)
+	} else {
+		wrapped = bwrapCommand(pol, "", argv)
+	}
+	if bwrapScoped() {
+		// On the host's network bwrap keeps the host's abstract unix
+		// sockets (X11, the session bus). The helper closes those, and the
+		// signals of processes outside, and then becomes bwrap.
+		rules = append(rules, scopeRule)
+	}
+	if len(rules) > 0 {
+		self, err := helperPath()
+		if err != nil {
+			return nil, nil, fmt.Errorf("sandbox: find the apx binary: %w", err)
+		}
+		wrapped = append(append(append([]string{self, HelperArg}, rules...), "--"), wrapped...)
+	}
+	return wrapped, env, nil
 }
 
-// scopeRule makes the helper cut the command off from abstract unix sockets
-// and signals outside it, with no file rules, and run it. bwrap makes its own
-// file view and could not do that under Landlock file rules.
-const scopeRule = "scope"
+// Helper rules that come before the command, besides the Landlock file rules.
+const (
+	// scopeRule cuts the command off from abstract unix sockets and signals
+	// outside it, with no file rules. bwrap makes its own file view and
+	// could not do that under Landlock file rules.
+	scopeRule = "scope"
+	// selfRule replaces selfArg in the command with a path to the running
+	// apx binary, which still works after an update replaced the file.
+	selfRule = "self"
+	selfArg  = "{apx}"
+	// bridgeRule ("bridge=socket") listens on the sandbox's own loopback
+	// and carries what connects there to the proxy socket.
+	bridgeRule = "bridge"
+)
+
+// Where the proxy is inside a bwrap sandbox under NetworkProxy.
+const (
+	bwrapProxySock = "/run/apx/proxy.sock"
+	bwrapSelf      = "/run/apx/apx"
+	// bridgePort is on the sandbox's own loopback, so it clashes with
+	// nothing on the host.
+	bridgePort = 3128
+)
 
 // Agent describes one start of an account's agent.
 type Agent struct {
@@ -127,6 +189,8 @@ type Agent struct {
 	Shared []string
 	// Dir is where the agent starts. Empty means its profile.
 	Dir string
+	// Network is the account's sandbox_network.
+	Network string
 }
 
 // AgentCommand is Command with the policy every agent gets: its profile and
@@ -146,6 +210,7 @@ func AgentCommand(a Agent, argv []string) ([]string, []string, error) {
 		ReadOnly:  append(append(RuntimePaths(argv[0]), ExpandPaths(a.ReadFolders)...), shared...),
 		ReadWrite: append([]string{Resolve(a.ProfileDir)}, ExpandPaths(a.Folders)...),
 		Dir:       a.Dir,
+		Network:   a.Network,
 	}
 	return Command(a.Mode, pol, argv)
 }
@@ -339,7 +404,7 @@ func CheckFolders(dataDir string, folders, readFolders []string) error {
 // (SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS), display access and exported
 // tokens, which would hand the agent what the file rules keep from it. The
 // proxy and certificate names stay so the agent still reaches its provider
-// from behind a proxy.
+// from behind a proxy; sandbox_network = "proxy" replaces the proxy ones.
 var envAllowed = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
 	"LANG": true, "LANGUAGE": true, "TERM": true, "COLORTERM": true, "TZ": true, "TMPDIR": true,
@@ -409,9 +474,11 @@ func landlockCommand(pol Policy, argv []string) ([]string, []string, error) {
 }
 
 // bwrapCommand builds a bubblewrap command line: system folders read-only, an
-// empty home with only the policy's paths in it, a private /tmp and process
-// list, and the host's network.
-func bwrapCommand(pol Policy, argv []string) []string {
+// empty home with only the policy's paths in it, and a private /tmp and
+// process list. The network is the host's unless the policy says otherwise:
+// then it is a private one with nothing in it, and proxySock, when given, is
+// mounted in with the helper that carries connections to it.
+func bwrapCommand(pol Policy, proxySock string, argv []string) []string {
 	// --new-session: without its own session the agent shares apx's terminal
 	// and could type into it (TIOCSTI).
 	out := []string{"bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc"}
@@ -425,6 +492,12 @@ func bwrapCommand(pol Policy, argv []string) []string {
 		out = append(out, "--ro-bind-try", p, p)
 	}
 	out = append(out, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
+	if pol.Network != NetworkHost {
+		out = append(out, "--unshare-net")
+	}
+	if proxySock != "" {
+		out = append(out, "--ro-bind", proxySock, bwrapProxySock, "--ro-bind", selfArg, bwrapSelf)
+	}
 	for _, p := range pol.ReadOnly {
 		out = append(out, "--ro-bind-try", p, p)
 	}
@@ -445,6 +518,9 @@ func bwrapCommand(pol Policy, argv []string) []string {
 		}
 	}
 	out = append(out, "--")
+	if proxySock != "" {
+		out = append(out, bwrapSelf, HelperArg, bridgeRule+"="+bwrapProxySock, "--")
+	}
 	return append(out, cmd...)
 }
 
