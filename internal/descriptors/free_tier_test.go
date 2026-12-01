@@ -158,3 +158,12 @@ func TestIsSubscription(t *testing.T) {
 		}
 	}
 }
+
+// OpenRouter publishes a daily request cap for :free models (limits page, read 2026-12-01).
+// The catch must state both numbers, not a vague cap.
+func TestOpenRouterFreeCatchStatesPublishedCaps(t *testing.T) {
+	p := presetByID(t, "openrouter-free")
+	if p.FreeTier == nil || !strings.Contains(p.FreeTier.Catch, "50/day") || !strings.Contains(p.FreeTier.Catch, "1000/day") {
+		t.Errorf("openrouter-free catch = %+v, want the 50/day and 1000/day caps", p.FreeTier)
+	}
+}

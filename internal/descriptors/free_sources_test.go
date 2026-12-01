@@ -124,3 +124,18 @@ func TestFreeSourceAgentStateInstallThenSignIn(t *testing.T) {
 		t.Fatalf("installed with account: state %q install %v, want ready", row.State, row.Install)
 	}
 }
+
+// Antigravity CLI is listed as a free source because its plans page gives unpaid
+// personal accounts a weekly quota. The row must be an agent source with a
+// working ref and no API preset.
+func TestFreeSourceAntigravityIsAgentSource(t *testing.T) {
+	emptyPath(t)
+	reg, _ := LoadRegistry(t.TempDir())
+	row := findFree(t, FreeSources(reg, nil), "agy-free")
+	if row.Source.Kind != FreeKindAgent || row.Source.Ref != "agy" {
+		t.Fatalf("agy-free = kind %q ref %q, want agent/agy", row.Source.Kind, row.Source.Ref)
+	}
+	if row.Preset != nil {
+		t.Errorf("agent source must not carry an API preset")
+	}
+}
