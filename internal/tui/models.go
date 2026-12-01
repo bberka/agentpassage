@@ -144,10 +144,14 @@ func (a *App) modelMenu(id string) menuBuilder {
 			if m.Hidden {
 				toggle = "Enable"
 			}
+			alias := m.Alias
+			if alias == "" {
+				alias = "none"
+			}
 			row = []menuItem{
 				{label: toggle, key: "space", run: func() tea.Cmd { a.toggleModel(m); return nil }},
 				{label: "Rename", value: router.Label(m), run: func() tea.Cmd { return a.editModelName(m) }},
-				{label: "Alias", value: m.Alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
+				{label: "Alias", value: alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
 			}
 			break
 		}

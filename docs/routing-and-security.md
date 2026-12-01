@@ -141,7 +141,7 @@ balance = 1.50  # in the balance's currency
 
 `every = "pace"` spreads what is left of a weekly or monthly window evenly over the days until it resets: 60% left and 3 days means about 20% today, and a lighter day leaves more for tomorrow. Under a day left, the rest may be used. If the reset time is unknown, the fixed allowance above stays in force and the status line says so.
 
-An account's `[accounts.limits]` replaces the values it sets, and `-1` removes one. Edit them with `L` on the TUI Accounts screen, the Usage Limits row in Settings, or `apx limits`.
+An account's `[accounts.limits]` replaces the values it sets, and `-1` removes one. Edit them with Custom usage limits in an account's menu on the TUI Accounts screen, the Custom Usage Limits row in Settings, or `apx limits`.
 
 An account at its limit is skipped, so a conversation moves to the next account. When no account is left, the request fails with 429 and the time left. `apx limits allow <account>` (or `ctrl+a` on the limits screen) frees one more allowance for the current period. Each window has its own allowance and blocks only the models it meters. 5-hour windows are ignored.
 

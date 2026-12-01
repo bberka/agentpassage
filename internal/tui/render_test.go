@@ -272,16 +272,52 @@ func TestMenuAndHelpFitTerminal(t *testing.T) {
 				if app.modal != modalMenu {
 					t.Fatalf("enter did not open the action menu, modal=%v", app.modal)
 				}
-				// Walk to the last item so the scrolled window is checked too.
+				// Walk to the last item so the scrolled window is checked too,
+				// and open each second list on the way.
 				for range app.menu.items {
-					view := stripANSI(app.View())
-					assertFits(t, view, sz)
-					if sel := "> " + app.menu.items[app.menu.cursor].label; !strings.Contains(view, sel) {
-						t.Errorf("selected item %q is not visible", sel)
+					assertMenuFits(t, app, sz)
+					if app.menu.items[app.menu.cursor].sub != nil {
+						app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+						if app.menu.parent == nil {
+							t.Fatalf("enter did not open the second list")
+						}
+						for range app.menu.items {
+							assertMenuFits(t, app, sz)
+							app.Update(runes("j"))
+						}
+						app.Update(tea.KeyMsg{Type: tea.KeyEsc})
 					}
 					app.Update(runes("j"))
 				}
 			})
+		}
+	}
+}
+
+// assertMenuFits checks the open menu: the screen fits the terminal, the
+// selected item is on it, and the card is exactly as tall as its rows, so no
+// line wrapped. The card is two border lines, two of padding, the title and
+// its rule, then one line per item and one for the section rule.
+func assertMenuFits(t *testing.T, app *App, sz renderSize) {
+	t.Helper()
+	view := stripANSI(app.View())
+	assertFits(t, view, sz)
+	m := app.menu
+	if sel := "> " + m.items[m.cursor].label; !strings.Contains(view, sel) {
+		t.Errorf("selected item %q is not visible", sel)
+	}
+	rows := len(m.items)
+	if m.split > 0 && m.split < len(m.items) {
+		rows++
+	}
+	want := 6 + min(rows, max(sz.height-10, 5))
+	card := strings.Split(stripANSI(app.viewMenu()), "\n")
+	if len(card) != want {
+		t.Errorf("menu %q is %d lines tall, want %d", m.title, len(card), want)
+	}
+	for _, line := range card {
+		if w := lipgloss.Width(line); w != lipgloss.Width(card[0]) {
+			t.Errorf("menu %q has a ragged line, %d cells: %q", m.title, w, line)
 		}
 	}
 }

@@ -71,7 +71,7 @@ func (a *App) usageMenu() (row, screen []menuItem) {
 		{label: "View", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
 		{label: "Period", value: period, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
 		{label: "Chart range", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
-		{label: "Refresh limits", run: a.refreshUsageLimits},
+		{label: "Refresh provider limits", run: a.refreshUsageLimits},
 		{label: "Copy web page URL", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
 		{label: "Open web page", run: func() tea.Cmd { a.openUsagePage(); return nil }},
 	}

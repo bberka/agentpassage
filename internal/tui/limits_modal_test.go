@@ -36,7 +36,7 @@ func TestLimitsModalSavesAccountLimits(t *testing.T) {
 	tab := tea.KeyMsg{Type: tea.KeyTab}
 
 	press(runes("2"), enterKey)
-	pickMenuItem(t, app, "Usage limits")
+	pickMenuItem(t, app, "Custom usage limits")
 	view := app.View()
 	if app.modal != modalLimits || !strings.Contains(view, "default (20)") || !strings.Contains(view, "allow more") {
 		t.Fatalf("modal %v:\n%s", app.modal, view)
@@ -73,7 +73,7 @@ func TestLimitsModalSelectsPace(t *testing.T) {
 	}
 	runes := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 	press(runes("2"), enterKey)
-	pickMenuItem(t, app, "Usage limits")
+	pickMenuItem(t, app, "Custom usage limits")
 	view := app.View()
 	if strings.Contains(view, "‹") || !strings.Contains(view, "pace") || !strings.Contains(view, "period") {
 		t.Fatalf("picker:\n%s", view)

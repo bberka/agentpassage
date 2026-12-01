@@ -15,7 +15,12 @@ type menuItem struct {
 	key   string            // old shortcut, shown dimmed at the right edge; "" for none
 	run   func() tea.Cmd    // nil when sub is set
 	sub   func() []menuItem // opens a second list instead of running
+	// subTitle names the second list in its title; the label when empty.
+	subTitle string
 }
+
+// subMark ends the line of an item that opens a second list.
+const subMark = "›"
 
 // menuBuilder lists the actions for the selected row, then the ones for the
 // whole screen.
@@ -78,8 +83,12 @@ func (a *App) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		it := m.items[m.cursor]
 		if it.sub != nil {
+			name := it.subTitle
+			if name == "" {
+				name = it.label
+			}
 			sub := &menuState{
-				title:  m.title + " · " + strings.TrimSuffix(it.label, "…"),
+				title:  m.title + " · " + name,
 				build:  func() ([]menuItem, []menuItem) { return it.sub(), nil },
 				screen: m.screen,
 				parent: m,
@@ -144,14 +153,16 @@ func (a *App) viewMenu() string {
 	labelW, keyW := 0, 0
 	for _, it := range m.items {
 		labelW = max(labelW, len([]rune(it.label)))
-		keyW = max(keyW, lipgloss.Width(it.key))
+		keyW = max(keyW, lipgloss.Width(menuKeyText(it)))
 	}
 
+	// The rule between the two sections is drawn here and is not an item, so
+	// the cursor never lands on it.
 	var rows []string
 	cursorRow := 0
 	for i, it := range m.items {
 		if i == m.split && i > 0 {
-			rows = append(rows, "")
+			rows = append(rows, a.menuSectionRule(screenTitle(m.screen), innerW))
 		}
 		if i == m.cursor {
 			cursorRow = len(rows)
@@ -159,16 +170,60 @@ func (a *App) viewMenu() string {
 		rows = append(rows, a.menuRow(it, i == m.cursor, labelW, keyW, innerW))
 	}
 
-	// Short terminals show a window of the list around the cursor.
-	title := a.styles.Title.Render(truncate(m.title, innerW-8))
+	// Short terminals show a window of the list around the cursor. The title
+	// then counts the items and points to the side that has more.
+	// The count sits at the right edge, above the keys.
+	const countW = 10 // "  12/34 ↑↓"
+	name := truncate(m.title, innerW-countW)
+	title := a.styles.Title.Render(name)
 	if visible := max(a.height-10, 5); len(rows) > visible {
 		start := clamp(cursorRow-visible/2, 0, len(rows)-visible)
+		count := fmt.Sprintf("%d/%d", m.cursor+1, len(m.items))
+		if arrows := scrollArrows(start > 0, start+visible < len(rows)); arrows != "" {
+			count += " " + arrows
+		}
 		rows = rows[start : start+visible]
-		title += " " + a.styles.Muted.Render(fmt.Sprintf("%d/%d", m.cursor+1, len(m.items)))
+		gap := max(innerW-lipgloss.Width(name)-lipgloss.Width(count), 1)
+		title += strings.Repeat(" ", gap) + a.styles.Muted.Render(count)
 	}
 
 	lines := append([]string{title, a.styles.Divider.Render(strings.Repeat("─", innerW))}, rows...)
 	return a.styles.Modal.Width(cardW).Render(strings.Join(lines, "\n"))
+}
+
+// screenTitle is a screen's name without its number key.
+func screenTitle(s Screen) string {
+	return strings.SplitN(screenNames[s], " ", 2)[1]
+}
+
+// scrollArrows marks the sides of a scrolled list that hold more rows.
+func scrollArrows(above, below bool) string {
+	out := ""
+	if above {
+		out += "↑"
+	}
+	if below {
+		out += "↓"
+	}
+	return out
+}
+
+// menuSectionRule is the line between the selected row's items and the
+// screen's: a thin rule with the screen's name, innerW cells wide.
+func (a *App) menuSectionRule(label string, innerW int) string {
+	label = truncate(label, innerW-8)
+	rule := a.styles.Divider.Render
+	tail := innerW - lipgloss.Width(label) - 4
+	return rule("── ") + a.styles.Muted.Render(label) + rule(" "+strings.Repeat("─", tail))
+}
+
+// menuKeyText is what an item shows at the right edge: its shortcut, or the
+// mark of an item that opens a second list.
+func menuKeyText(it menuItem) string {
+	if it.sub != nil {
+		return subMark
+	}
+	return it.key
 }
 
 // menuRow lays out one item on one line: the label and value on the left, cut
@@ -199,7 +254,7 @@ func (a *App) menuRow(it menuItem, selected bool, labelW, keyW, innerW int) stri
 	}
 	b.WriteString(base.Render(strings.Repeat(" ", textW-used)))
 	if keyW > 0 {
-		b.WriteString(base.Render("  ") + key.Render(fmt.Sprintf("%*s", keyW, it.key)))
+		b.WriteString(base.Render("  ") + key.Render(fmt.Sprintf("%*s", keyW, menuKeyText(it))))
 	}
 	return b.String()
 }
@@ -299,7 +354,7 @@ func (a *App) viewHelp() string {
 		}
 		return append(out, "  "+cur)
 	}
-	name := strings.SplitN(screenNames[a.screen], " ", 2)[1]
+	name := screenTitle(a.screen)
 	lines := []string{
 		a.styles.Title.Render("Keys"),
 		a.styles.Divider.Render(strings.Repeat("─", innerW)),
