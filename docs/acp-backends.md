@@ -182,3 +182,5 @@ disable_host_mcp = true
 Accounts with `use_host_profile = true` read your config directly, so apx adds nothing to them.
 
 Accounts with a [sandbox](routing-and-security.md#agent-sandbox-linux-optional) get no shared skills and none of your MCP servers.
+
+A `bwrap` sandbox can also take the agent off your machine's network with [`sandbox_network`](routing-and-security.md#network). An MCP server that runs as a local program starts inside the sandbox and shares that network: with `"proxy"` it reaches public hosts only if it follows the proxy variables, and with `"none"` it reaches nothing. A remote (HTTP) MCP server on `localhost` or your local network is unreachable with either.
