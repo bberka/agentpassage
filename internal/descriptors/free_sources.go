@@ -8,7 +8,7 @@ import (
 
 // FreeSourcesCheckedOn is the date the free sources below were checked against
 // each provider's own pages and live endpoints.
-const FreeSourcesCheckedOn = "2026-11-29"
+const FreeSourcesCheckedOn = "2026-12-01"
 
 // Source kinds: an API preset that takes a key, or an ACP agent that signs in.
 const (
@@ -66,8 +66,16 @@ var freeSources = []FreeSource{
 		Name:  "OpenRouter free models",
 		Kind:  FreeKindAPI,
 		Ref:   "openrouter-free",
-		Catch: "free-model request caps",
-		URL:   "https://openrouter.ai/docs/api_reference/limits",
+		Catch: "50/day; 1000/day after 10 credits",
+		URL:   "https://openrouter.ai/docs/api/reference/limits",
+	},
+	{
+		ID:    "agy-free",
+		Name:  "Antigravity CLI (free Google account)",
+		Kind:  FreeKindAgent,
+		Ref:   "agy",
+		Catch: "weekly quota; sign in with a personal Google account",
+		URL:   "https://antigravity.google/docs/plans",
 	},
 	{
 		ID:    "google",

@@ -3,7 +3,7 @@ package descriptors
 import "github.com/bberka/agentpassage/internal/config"
 
 // FreeTierCheckedOn is the date the free-tier presets were checked against each provider's own pages.
-const FreeTierCheckedOn = "2026-11-29"
+const FreeTierCheckedOn = "2026-12-01"
 
 // AccountIDPlaceholder marks a base URL the user must edit (Cloudflare puts the account ID in the path).
 const AccountIDPlaceholder = "ACCOUNT_ID"
@@ -124,7 +124,7 @@ func presetList() []ProviderPreset {
 			AuthStyle:   config.AuthBearer,
 			Backend:     "openrouter",
 			ModelSuffix: ":free",
-			FreeTier:    &FreeTier{Catch: "daily cap; lower if unpaid"},
+			FreeTier:    &FreeTier{Catch: "50/day; 1000/day after 10 credits"},
 		},
 		{
 			// Checked against opencode.ai/docs/go and the public model list on 2026-11-29.
