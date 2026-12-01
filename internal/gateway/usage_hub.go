@@ -280,24 +280,60 @@ function showApp() {
   $('logoutBtn').classList.remove('hidden');
 }
 
+async function readErrorMessage(res, fallback) {
+  try {
+    const body = await res.json();
+    if (body && body.error && body.error.message) return body.error.message;
+  } catch (_) {}
+  return fallback;
+}
+
 async function fetchData() {
   if (!apiKey) { showAuth(); return; }
   try {
     const h = { 'Authorization': 'Bearer ' + apiKey };
-    const [uRes, sRes, hRes, qRes] = await Promise.all([
+    let sRes;
+    if (!lastState) {
+      // Verify the key with a single request first so a typo doesn't burn 4 rate-limit attempts at once.
+      sRes = await fetch('/admin/state', { headers: h });
+      if (sRes.status === 401 || sRes.status === 403) {
+        sessionStorage.removeItem('apx_key');
+        apiKey = '';
+        showAuth(sRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
+        return;
+      }
+      if (sRes.status === 429) {
+        showAuth(await readErrorMessage(sRes, 'Too many failed API key attempts. Please wait and try again.'));
+        return;
+      }
+      if (!sRes.ok) {
+        showAuth('Dashboard error (HTTP ' + sRes.status + ').');
+        return;
+      }
+    }
+    const [uRes, stateRes, hRes, qRes] = await Promise.all([
       fetch('/admin/usage?period=' + encodeURIComponent(periodMode), { headers: h }),
-      fetch('/admin/state', { headers: h }),
+      sRes ? Promise.resolve(sRes) : fetch('/admin/state', { headers: h }),
       fetch('/admin/health', { headers: h }),
       fetch('/admin/quota', { headers: h }),
     ]);
-    if (uRes.status === 401 || sRes.status === 401 || uRes.status === 403 || sRes.status === 403) {
+    if (uRes.status === 401 || stateRes.status === 401 || uRes.status === 403 || stateRes.status === 403) {
       sessionStorage.removeItem('apx_key');
       apiKey = '';
-      showAuth(uRes.status === 403 || sRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
+      showAuth(uRes.status === 403 || stateRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
+      return;
+    }
+    if (uRes.status === 429 || stateRes.status === 429) {
+      const msg = await readErrorMessage(uRes.status === 429 ? uRes : stateRes, 'Too many failed API key attempts. Please wait and try again.');
+      if (!lastState) { showAuth(msg); } else { $('liveDot').textContent = '○ ' + msg; }
+      return;
+    }
+    if (!uRes.ok || !stateRes.ok) {
+      $('liveDot').textContent = '○ error: HTTP ' + (!uRes.ok ? uRes.status : stateRes.status);
       return;
     }
     lastUsage = await uRes.json();
-    lastState = await sRes.json();
+    lastState = await stateRes.json();
     lastHealth = hRes.ok ? await hRes.json() : null;
     lastQuota = qRes.ok ? await qRes.json() : null;
     showApp();
@@ -506,7 +542,7 @@ $('unlockBtn').onclick = () => {
   if (apiKey) { sessionStorage.setItem('apx_key', apiKey); fetchData(); }
 };
 $('keyInput').onkeydown = e => { if (e.key === 'Enter') $('unlockBtn').click(); };
-$('logoutBtn').onclick = () => { sessionStorage.removeItem('apx_key'); apiKey = ''; showAuth(); };
+$('logoutBtn').onclick = () => { sessionStorage.removeItem('apx_key'); apiKey = ''; lastState = null; showAuth(); };
 $('refreshBtn').onclick = fetchData;
 $('refreshQuotaBtn').onclick = async () => {
   if (!apiKey) return;
