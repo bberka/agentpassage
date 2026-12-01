@@ -1,3 +1,7 @@
+<p>
+  <img src="assets/logo.svg" alt="AgentPassage logo" width="64" height="64">
+</p>
+
 # AgentPassage (`apx`)
 
 AgentPassage (`apx`) is a lightweight, single-binary, multi-platform (Linux, macOS, Windows) local gateway and credential bridge. It is a TUI-first alternative to **CLIProxyAPI** and other web-based AI proxies.
