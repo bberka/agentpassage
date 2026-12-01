@@ -2,21 +2,15 @@
 
 ## Free-tier presets
 
-- Add Kilo's gateway (`api.kilo.ai`) as a free source once its terms are read. Its public model list (`/api/gateway/models`) marks 12 models free, and every one is flagged `mayTrainOnYourPrompts`. Checked 2026-11-29.
-- Check whether Antigravity CLI (`agy`) has a free tier for an unpaid Google account. Gemini CLI's own page says it was replaced by Antigravity CLI on 2026-06-18, so Gemini CLI is not listed.
-- Confirm Qwen Code's free OAuth tier. Third-party pages say it was discontinued on 2026-04-15, but the official README read on 2026-11-29 did not say so. Not listed.
-- Re-check OpenCode Zen's free models that returned no answer on 2026-11-29: `nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `seaglass-alpha-free` and `tidepool-alpha-free` were blocked by an account cooldown, not tested. `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` returned "Free usage limit reached" (429).
-- Do not add GitHub Models: GitHub's docs say it was retired on 2026-07-30.
-- Do not add Mistral's free plan: its help page says free mode has no API access.
-- Do not add Cerebras as a free tier: its $5 trial needs a verified payment method and expires after 30 days.
-- Do not add OpenCode Zen's endpoint as an API preset: its docs say free chat models "require OpenCode" and are not for other clients. The free list uses the `opencode` agent instead.
-- Read OpenRouter's free-model caps: its limits page does not give a daily number, so the catch reads "free-model request caps".
-- Check each free provider's terms for use through a proxy or gateway. The terms pages read on 2026-11-29 did not say (Google, OpenRouter, Groq, Cloudflare).
-- Add a Z.AI preset once its OpenAI-compatible base URL and free model list are on its own pages. Its free prices are "Limited-time Free" and it has no published daily limit, and the legal terms page returned 404.
-- Add a Cohere preset only if its trial keys may be used through apx. The trial page says they are for evaluation, and the base URL was not confirmed.
-- Add NVIDIA build.nvidia.com only when its limits are published. The page says free inference, with no limits.
-- Re-check OpenRouter's free daily cap and its default models. Its limits table and models page are rendered in the browser, so their values were not readable on 2026-11-29.
-- Check whether Groq and OpenRouter use free-tier prompts for training. The pages read did not say.
+- Kilo gateway (`https://ai-gateway.kilo.ai/api/v1`, OpenAI-compatible): not added. Its terms (last updated 2026-11-02) allow the gateway API to serve your own end users (§1(A), §5(C)(i)), but §3(C), §4(I) and §5(B) bar account sharing and redistribution. About 33k characters of the terms were not read. The model list flags `kilo-auto/free` and `baidu/ernie-5.5-flash-preview:free` as training on prompts; the other free models were not counted. Read the rest of the terms for third-party tools and gateways. Checked 2026-12-01.
+- Z.AI (`https://api.z.ai/api/paas/v4`): base URL and free Flash models confirmed (GLM-4.7-Flash, GLM-4.5-Flash, GLM-4.6V-Flash). Not added: its terms (last update 2026-04-14) bar unauthorized third-party tools and automated access, and do not name proxies. It publishes no daily limit. Checked 2026-12-01.
+- Cohere (`https://api.cohere.ai/compatibility/v1`): trial keys give 1,000 calls a month, 20 chat requests a minute. Not added: its terms (dated 2022-09-07) bar giving access to an account to another person, and the trial page says keys are for evaluation. Checked 2026-12-01.
+- Qwen Code: not listed. Its auth page (read 2026-12-01) says Qwen OAuth needs a Plus or Pro subscription and gives no free quota.
+- Google, Cloudflare and OpenRouter terms: none says whether proxy or gateway use is allowed, so the terms are still unread for that point. OpenRouter's terms bar resale and reselling access, but do not ban personal gateways. Google's and Cloudflare's terms were not read on 2026-12-01.
+- OpenRouter `:free` models: upstream providers may train on prompts. The per-provider list is at `https://openrouter.ai/docs/features/provider-routing#terms-of-service` and was not read. Checked 2026-12-01.
+- Groq free plan: the per-model daily caps are not readable. The rate-limits page shows only the Developer plan base limits, and the exact free numbers are on the logged-in account page. Checked 2026-12-01.
+- Antigravity CLI (`agy`): listed as a free source for personal Google accounts. Training use is not stated on its plans, pricing, or CLI pages. Read Google's terms and privacy pages for it. Checked 2026-12-01.
+- OpenCode Zen's free models that returned no answer on 2026-11-29 (`nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `seaglass-alpha-free`, `tidepool-alpha-free`) were blocked by an account cooldown and have not been tested. `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` returned "Free usage limit reached" (429).
 
 ## OpenCode Go
 
