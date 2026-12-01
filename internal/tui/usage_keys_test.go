@@ -32,14 +32,16 @@ func seedKeyUsage(t *testing.T, app *App) {
 func toggleUsageToKeys(t *testing.T, app *App) {
 	t.Helper()
 	app.Update(runes("6"))
-	app.Update(runes("v"))
+	app.Update(enterKey)
+	pickMenuItem(t, app, "View")
 	if app.usageView != usageViewTotal {
-		t.Fatalf("first v gave view %v, want total", app.usageView)
+		t.Fatalf("first View gave view %v, want total", app.usageView)
 	}
-	app.Update(runes("v"))
+	app.Update(enterKey)
 	if app.usageView != usageViewKeys {
-		t.Fatalf("second v gave view %v, want keys", app.usageView)
+		t.Fatalf("second View gave view %v, want keys", app.usageView)
 	}
+	app.Update(escKey)
 }
 
 func TestUsageKeyViewCyclesAndFilters(t *testing.T) {
@@ -62,11 +64,12 @@ func TestUsageKeyViewCyclesAndFilters(t *testing.T) {
 		t.Fatalf("filtered keys = %+v, want team-alpha and team-beta", rows)
 	}
 
-	// The third v returns to the account view.
+	// The third View returns to the account view.
 	app.filterText = ""
-	app.Update(runes("v"))
+	app.Update(enterKey)
+	pickMenuItem(t, app, "View")
 	if app.usageView != usageViewAccounts {
-		t.Fatalf("third v gave view %v, want accounts", app.usageView)
+		t.Fatalf("third View gave view %v, want accounts", app.usageView)
 	}
 }
 

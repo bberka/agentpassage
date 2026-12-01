@@ -60,44 +60,18 @@ func (a *App) updateRouting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.routingCursor > 0 {
 			a.routingCursor--
 		}
-		return a, nil
 	case "down", "j":
 		if a.routingCursor < len(rules)-1 {
 			a.routingCursor++
 		}
-		return a, nil
 	case "a":
 		return a, a.addRule()
-	}
-
-	if len(rules) == 0 {
-		if msg.String() == "enter" {
-			a.openMenu("Routing", a.ruleMenu(-1))
-		}
-		return a, nil
-	}
-
-	switch msg.String() {
 	case "enter":
-		a.openMenu(rules[idx].Pattern, a.ruleMenu(idx))
-	case "s":
-		a.cycleRuleStrategy(idx)
-	case "e":
-		return a, a.editRuleAccounts(idx)
-	case "p":
-		return a, a.editRuleProject(idx)
-	case "b":
-		return a, a.editRuleFallbacks(idx)
-	case "t":
-		return a, a.editRuleQuotaThreshold(idx)
-	case "o":
-		a.cycleRuleEffort(idx)
-	case "P":
-		return a, a.editRulePrompt(idx)
-	case "c":
-		a.toggleRuleCache(idx)
-	case "x", "delete":
-		a.confirmDeleteRule(idx)
+		if len(rules) == 0 {
+			a.openMenu("Routing", a.ruleMenu(-1))
+		} else {
+			a.openMenu(rules[idx].Pattern, a.ruleMenu(idx))
+		}
 	}
 	return a, nil
 }
@@ -137,16 +111,16 @@ func (a *App) ruleMenu(idx int) menuBuilder {
 			fallbacks = strings.Join(r.FallbackModels, ",")
 		}
 		row = []menuItem{
-			{label: "Strategy", key: "s", value: r.Strategy, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
-			{label: "Accounts", key: "e", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
-			{label: "Project", key: "p", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
-			{label: "Fallback models", key: "b", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
+			{label: "Strategy", value: r.Strategy, run: func() tea.Cmd { a.cycleRuleStrategy(idx); return nil }},
+			{label: "Accounts", value: accts, run: func() tea.Cmd { return a.editRuleAccounts(idx) }},
+			{label: "Project", value: project, run: func() tea.Cmd { return a.editRuleProject(idx) }},
+			{label: "Fallback models", value: fallbacks, run: func() tea.Cmd { return a.editRuleFallbacks(idx) }},
 			{label: "Retry on 429", value: onOff(r.AllowCrossAccountRetryOn429), run: func() tea.Cmd { a.toggleRule429Retry(idx); return nil }},
-			{label: "Quota limit", key: "t", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
-			{label: "Thinking", key: "o", value: effort, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
-			{label: "System prompt", key: "P", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
-			{label: "Cache", key: "c", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
-			{label: "Delete", key: "x", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},
+			{label: "Quota limit", value: quota, run: func() tea.Cmd { return a.editRuleQuotaThreshold(idx) }},
+			{label: "Thinking", value: effort, run: func() tea.Cmd { a.cycleRuleEffort(idx); return nil }},
+			{label: "System prompt", value: prompt, run: func() tea.Cmd { return a.editRulePrompt(idx) }},
+			{label: "Cache", value: onOff(r.Cache), run: func() tea.Cmd { a.toggleRuleCache(idx); return nil }},
+			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteRule(idx); return nil }},
 		}
 		return row, screen
 	}

@@ -42,12 +42,6 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.settingCursor < len(rows)-1 {
 			a.settingCursor++
 		}
-	case "v":
-		a.revealKey = !a.revealKey
-	case "c":
-		a.copyLocalKey()
-	case "g":
-		a.rotateLocalKey()
 	case "enter", " ":
 		if len(rows) == 0 {
 			return a, nil
@@ -60,14 +54,6 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.openMenu("Background Service", a.serviceMenu)
 		default:
 			return a, a.runSetting(idx)
-		}
-	case "S":
-		if len(rows) == 0 {
-			return a, nil
-		}
-		idx := rows[a.settingCursor].idx
-		if idx == settingService || idx == settingService+1 {
-			a.uninstallService()
 		}
 	}
 	return a, nil
@@ -99,9 +85,9 @@ func (a *App) filteredSettings() []settingRow {
 
 func (a *App) localKeyMenu() (row, screen []menuItem) {
 	return []menuItem{
-		{label: "Copy key", key: "c", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
+		{label: "Copy key", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
 		a.revealKeyItem(),
-		{label: "New key", key: "g", run: func() tea.Cmd { a.rotateLocalKey(); return nil }},
+		{label: "New key", run: func() tea.Cmd { a.rotateLocalKey(); return nil }},
 	}, nil
 }
 
@@ -116,7 +102,7 @@ func (a *App) serviceMenu() (row, screen []menuItem) {
 	}
 	row = []menuItem{{label: label, run: func() tea.Cmd { a.runService(); return nil }}}
 	if st.Installed {
-		row = append(row, menuItem{label: "Uninstall", key: "S", run: func() tea.Cmd { a.uninstallService(); return nil }})
+		row = append(row, menuItem{label: "Uninstall", run: func() tea.Cmd { a.uninstallService(); return nil }})
 	}
 	return row, nil
 }

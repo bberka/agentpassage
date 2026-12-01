@@ -54,11 +54,12 @@ func TestTUIFullScreenScreensAndModals(t *testing.T) {
 		}
 	}
 
-	// Open ACP Registry & Installer modal (i) and verify moving cursor never wraps a row to 2 lines!
+	// Open ACP Registry & Installer modal from Dashboard menu and verify moving cursor never wraps a row to 2 lines!
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")})
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Install tools")
 	if app.modal != modalWelcome || !strings.Contains(app.View(), "ACP Registry") {
-		t.Fatalf("expected ACP Registry modal on 'i'")
+		t.Fatalf("expected ACP Registry modal from menu")
 	}
 	baseH := strings.Count(app.viewWelcomeModal(), "\n")
 	for step := 0; step < 12; step++ {
@@ -67,58 +68,70 @@ func TestTUIFullScreenScreensAndModals(t *testing.T) {
 			t.Fatalf("welcome modal height changed at row %d: got %d lines, want %d (row wrapped!)", step+1, gotH, baseH)
 		}
 	}
-	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	app.Update(escKey)
+	app.Update(escKey)
 
-	// Open Connect CLIs & T3 Code modal (C)
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("C")})
+	// Open Connect CLIs & T3 Code modal from Dashboard menu
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Connect apps")
 	if app.modal != modalConnect || !strings.Contains(app.View(), "T3 Code") {
-		t.Fatalf("expected Connect modal with T3 Code on 'C'")
+		t.Fatalf("expected Connect modal with T3 Code from menu")
 	}
-	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	app.Update(escKey)
+	app.Update(escKey)
 
-	// Open Background Service & Auto-Start modal (S)
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("S")})
+	// Open Background Service & Auto-Start modal from Dashboard menu
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Background service")
 	if app.modal != modalService || !strings.Contains(app.View(), "Background Service & Auto-Start") {
-		t.Fatalf("expected Service modal on 'S', got modal=%v", app.modal)
+		t.Fatalf("expected Service modal from menu, got modal=%v", app.modal)
 	}
-	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	app.Update(escKey)
+	app.Update(escKey)
 
 	// Go to Routing (4): failover -> sticky -> manual cycle freely, then round-robin prompts with ban-risk warning!
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	app.Update(enterKey)
 	for _, want := range []string{config.StrategySticky, config.StrategyManual} {
-		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
-		if app.modal != modalNone || app.srv.Config().Routing[0].Strategy != want {
+		app.Update(enterKey) // Strategy is the first item in the Routing menu
+		if app.modal != modalMenu || app.srv.Config().Routing[0].Strategy != want {
 			t.Fatalf("expected clean switch to %q, got modal=%v strategy=%q", want, app.modal, app.srv.Config().Routing[0].Strategy)
 		}
 	}
-	// Next 's' on subscription rule (agy/*) -> round-robin triggers Subscription Ban-Risk Warning!
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	// Next Strategy on subscription rule (agy/*) -> round-robin triggers Subscription Ban-Risk Warning!
+	app.Update(enterKey)
 	if app.modal != modalSubStrategyWarn || !strings.Contains(app.View(), "Subscription Ban-Risk Warning") {
 		t.Fatalf("expected Subscription Ban-Risk Warning modal on agy/* round-robin, got modal=%v", app.modal)
 	}
 	// Pressing 'f' returns safely to primary-first failover.
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
-	if app.modal != modalNone || app.srv.Config().Routing[0].Strategy != config.StrategyFailover {
+	if app.modal != modalMenu || app.srv.Config().Routing[0].Strategy != config.StrategyFailover {
 		t.Fatalf("expected 'f' to keep failover, got modal=%v strategy=%q", app.modal, app.srv.Config().Routing[0].Strategy)
 	}
-	// Move to API-key rule (deepseek/*): pressing 's' from manual -> round-robin asks confirmation & reminds about subscription bans.
+	app.Update(escKey)
+	// Move to API-key rule (deepseek/*): cycling Strategy from manual -> round-robin asks confirmation & reminds about subscription bans.
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	app.Update(enterKey)
+	app.Update(enterKey) // Strategy is the first item in the Routing menu
 	if app.modal != modalSubStrategyWarn || !strings.Contains(app.View(), "API-key accounts") {
 		t.Fatalf("expected API-key confirmation modal with subscription warning, got modal=%v", app.modal)
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	if app.modal != modalNone || app.srv.Config().Routing[1].Strategy != config.StrategyRoundRobin || app.srv.Config().Routing[1].SubscriptionWarningAcked {
+	if app.modal != modalMenu || app.srv.Config().Routing[1].Strategy != config.StrategyRoundRobin || app.srv.Config().Routing[1].SubscriptionWarningAcked {
 		t.Fatalf("expected deepseek/* enabled as round-robin without setting SubscriptionWarningAcked, got %+v", app.srv.Config().Routing[1])
 	}
 
-	// Open Accounts (2) -> e opens structured Account Editor modal (not comma-separated model text!)
+	app.Update(escKey)
+
+	// Open Accounts (2) -> Edit opens structured Account Editor modal (not comma-separated model text!)
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Edit")
 	if app.modal != modalEditAccount || !strings.Contains(app.View(), "Edit Account") {
-		t.Fatalf("expected Account Editor modal on 'e', got modal=%v", app.modal)
+		t.Fatalf("expected Account Editor modal from menu, got modal=%v", app.modal)
 	}
-	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	app.Update(escKey)
+	app.Update(escKey)
 
 	// Safe rename moves profile dir & updates routing rules
 	if _, err := config.EnsureProfileDir(dir, "agy", "a"); err != nil {
@@ -131,15 +144,20 @@ func TestTUIFullScreenScreensAndModals(t *testing.T) {
 		t.Fatalf("expected renamed account agy-work in config")
 	}
 
-	// Accounts -> M opens interactive Account Models Picker; Space toggles, Enter saves
-	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("M")})
+	// Accounts -> Models opens interactive Account Models Picker; Space toggles, Enter saves
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Models")
 	if app.modal != modalAccountModels || !strings.Contains(app.View(), "Models —") {
-		t.Fatalf("expected Account Models Picker modal on 'M', got modal=%v", app.modal)
+		t.Fatalf("expected Account Models Picker modal from menu, got modal=%v", app.modal)
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
-	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app.Update(enterKey)
+	if app.modal != modalMenu {
+		t.Fatalf("expected return to action menu after Enter, got modal=%v", app.modal)
+	}
+	app.Update(escKey)
 	if app.modal != modalNone {
-		t.Fatalf("expected modal closed after Enter")
+		t.Fatalf("expected modal closed after Esc")
 	}
 }
 

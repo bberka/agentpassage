@@ -19,12 +19,6 @@ func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		a.openMenu("Gateway", a.dashboardMenu)
-	case "c":
-		a.copyEndpointURL()
-	case "k":
-		a.copyLocalKey()
-	case "v":
-		a.revealKey = !a.revealKey
 	case "a":
 		a.openAddAccount()
 	}
@@ -34,14 +28,14 @@ func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // dashboardMenu has no row to act on, so every item is for the whole screen.
 func (a *App) dashboardMenu() (row, screen []menuItem) {
 	return nil, []menuItem{
-		{label: "Install tools", key: "i", run: func() tea.Cmd { a.openWelcome(); return nil }},
-		{label: "Free model sources", key: "f", run: func() tea.Cmd { a.openFreeSources(); return nil }},
-		{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+		{label: "Install tools", run: func() tea.Cmd { a.openWelcome(); return nil }},
+		{label: "Free model sources", run: func() tea.Cmd { a.openFreeSources(); return nil }},
+		{label: "Connect apps", run: func() tea.Cmd { a.openConnectModal(); return nil }},
 		{label: "Shared tools", run: func() tea.Cmd { a.openAllToolsModal(); return nil }},
-		{label: "Background service", key: "S", run: a.openServiceModal},
-		{label: "Check health of all", key: "T", run: a.healthCheckAll},
-		{label: "Copy URL", key: "c", run: func() tea.Cmd { a.copyEndpointURL(); return nil }},
-		{label: "Copy key", key: "k", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
+		{label: "Background service", run: a.openServiceModal},
+		{label: "Check health of all", run: a.healthCheckAll},
+		{label: "Copy URL", run: func() tea.Cmd { a.copyEndpointURL(); return nil }},
+		{label: "Copy key", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
 		a.revealKeyItem(),
 		{label: "Add account", key: "a", run: func() tea.Cmd { a.openAddAccount(); return nil }},
 	}
@@ -52,7 +46,7 @@ func (a *App) revealKeyItem() menuItem {
 	if a.revealKey {
 		label = "Hide key"
 	}
-	return menuItem{label: label, key: "v", run: func() tea.Cmd { a.revealKey = !a.revealKey; return nil }}
+	return menuItem{label: label, run: func() tea.Cmd { a.revealKey = !a.revealKey; return nil }}
 }
 
 func (a *App) copyEndpointURL() {

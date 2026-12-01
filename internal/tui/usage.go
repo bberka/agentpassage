@@ -52,18 +52,6 @@ func (a *App) updateUsage(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.usageQuotaOffset = min(a.usageQuotaOffset+6, max(total-1, 0))
 	case "enter":
 		a.openMenu("Usage", a.usageMenu)
-	case "v":
-		a.toggleUsageView()
-	case "u":
-		a.copyUsageURL()
-	case "o":
-		a.openUsagePage()
-	case "t":
-		a.usageShow14d = !a.usageShow14d
-	case "p":
-		a.cycleUsagePeriod()
-	case "r", "R":
-		return a, a.refreshUsageLimits()
 	}
 	return a, nil
 }
@@ -80,12 +68,12 @@ func (a *App) usageMenu() (row, screen []menuItem) {
 		chart = "14d"
 	}
 	return nil, []menuItem{
-		{label: "View", key: "v", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
-		{label: "Period", key: "p", value: period, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
-		{label: "Chart range", key: "t", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
-		{label: "Refresh limits", key: "r", run: a.refreshUsageLimits},
-		{label: "Copy web page URL", key: "u", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
-		{label: "Open web page", key: "o", run: func() tea.Cmd { a.openUsagePage(); return nil }},
+		{label: "View", value: view, run: func() tea.Cmd { a.toggleUsageView(); return nil }},
+		{label: "Period", value: period, run: func() tea.Cmd { a.cycleUsagePeriod(); return nil }},
+		{label: "Chart range", value: chart, run: func() tea.Cmd { a.usageShow14d = !a.usageShow14d; return nil }},
+		{label: "Refresh limits", run: a.refreshUsageLimits},
+		{label: "Copy web page URL", run: func() tea.Cmd { a.copyUsageURL(); return nil }},
+		{label: "Open web page", run: func() tea.Cmd { a.openUsagePage(); return nil }},
 	}
 }
 
@@ -439,7 +427,7 @@ func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) s
 	var lines []string
 	head := a.styles.Subtitle.Render(fmt.Sprintf("By API Key (%d)", total)) +
 		a.styles.ColGap(2) + a.styles.Highlight.Render("[keys]") +
-		a.styles.ColGap(2) + a.styles.Muted.Render("press v for accounts/total")
+		a.styles.ColGap(2) + a.styles.Muted.Render("enter for accounts/total")
 	if total > maxRows {
 		head += a.styles.ColGap(2) + a.styles.Highlight.Render(fmt.Sprintf("[%d–%d of %d]", start+1, end, total))
 	}
@@ -537,7 +525,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 
 	hubURL := a.srv.UsageHubURL(false)
 	head := a.styles.Title.Render("◆ Usage Report Hub") + a.styles.ColGap(2) +
-		a.styles.Muted.Render("["+period+" · p:period]") + a.styles.ColGap(3)
+		a.styles.Muted.Render("["+period+"]") + a.styles.ColGap(3)
 	hubLine := head + a.styles.Highlight.Render(truncate(hubURL, max(innerW-lipgloss.Width(head), 10)))
 	divider := a.styles.Divider.Render(strings.Repeat("─", innerW))
 	spark := a.surfaceText("  ") + a.styles.Muted.Render(chartTitle) + a.surfaceText(":  ") + a.styles.Highlight.Render(renderSparkline(buckets))
@@ -574,10 +562,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 	if a.usageView == usageViewKeys {
 		quotaCard = a.renderKeyCard(a.filteredKeyRows(u.ByKey), max(u.TotalRequests, 1), fullW, availForQuota)
 	} else {
-		qMeta := "press R to refresh live limits"
+		qMeta := "enter to refresh live limits"
 		qTitle := "Subscription Limits (Hourly / Weekly)"
 		if a.width < 104 {
-			qMeta = "press R to refresh"
+			qMeta = "enter to refresh"
 			qTitle = "Subscription Limits"
 		}
 		if !qRep.UpdatedAt.IsZero() {

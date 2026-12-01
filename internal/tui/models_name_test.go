@@ -38,23 +38,28 @@ func TestModelsTabShowsAndRenamesModelNames(t *testing.T) {
 	}
 
 	// Saving the prefilled name unchanged stores no override.
-	press(runes("r"))
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(enterKey)
+	pickMenuItem(t, app, "Rename")
+	press(enterKey)
 	if got := app.srv.Config().Models; len(got) != 0 {
 		t.Fatalf("unchanged rename stored an override: %+v", got)
 	}
 
-	press(runes("r"))
+	// Still in the action menu with Rename selected.
+	press(enterKey)
 	app.editInput.SetValue("Big Brain")
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(enterKey)
+	press(escKey)
 	if !strings.Contains(app.View(), "Big Brain") || !strings.Contains(app.View(), "renamed") {
 		t.Fatalf("Models tab does not show the new name:\n%s", app.View())
 	}
 
 	// A blank name returns to the automatic one.
-	press(runes("r"))
+	press(enterKey)
+	pickMenuItem(t, app, "Rename")
 	app.editInput.SetValue("")
-	press(tea.KeyMsg{Type: tea.KeyEnter})
+	press(enterKey)
+	press(escKey)
 	if !strings.Contains(app.View(), "Claude Opus 5.5") {
 		t.Fatalf("blank name did not restore the automatic one:\n%s", app.View())
 	}

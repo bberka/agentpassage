@@ -55,50 +55,13 @@ func (a *App) updateAccounts(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a":
 		a.openAddAccount()
 		return a, nil
-	case "c":
-		a.detectHostLogins()
-		return a, nil
-	}
-
-	if len(accts) == 0 {
-		if msg.String() == "enter" {
-			a.openMenu("Accounts", a.accountMenu(""))
-		}
-		return a, nil
-	}
-	selected := accts[a.acctCursor]
-
-	switch msg.String() {
 	case "enter":
-		a.openMenu(selected.Backend+"/"+selected.Name, a.accountMenu(selected.ID))
-	case "s":
-		a.openAccountTools(selected)
-	case "L":
-		return a, a.openLimitsModal(&selected)
-	case "M": // interactive model picker (fetches live models for API-key accounts)
-		return a, a.openAccountModelsModal(selected)
-	case "d":
-		a.toggleAccount(selected.ID)
-	case "m":
-		a.cycleAccountExpose(selected.ID)
-	case "P":
-		return a, a.editAccountPrefix(selected)
-	case "r":
-		return a, a.editAccountName(selected)
-	case "e":
-		return a, a.openAccountEditor(selected)
-	case "H":
-		a.toggleHostProfile(selected.ID)
-	case "p":
-		a.cycleAccountPermission(selected.ID)
-	case "S":
-		a.cycleAccountSandbox(selected.ID)
-	case "l":
-		return a, a.signInAccount(selected)
-	case "t":
-		return a, a.testAccount(selected)
-	case "x", "delete":
-		a.confirmDeleteAccount(selected)
+		if len(accts) == 0 {
+			a.openMenu("Accounts", a.accountMenu(""))
+		} else {
+			selected := accts[a.acctCursor]
+			a.openMenu(selected.Backend+"/"+selected.Name, a.accountMenu(selected.ID))
+		}
 	}
 
 	return a, nil
@@ -110,11 +73,11 @@ func (a *App) accountMenu(id string) menuBuilder {
 	return func() (row, screen []menuItem) {
 		screen = []menuItem{
 			{label: "Add account", key: "a", run: func() tea.Cmd { a.openAddAccount(); return nil }},
-			{label: "Install tools", key: "i", run: func() tea.Cmd { a.openWelcome(); return nil }},
-			{label: "Free model sources", key: "f", run: func() tea.Cmd { a.openFreeSources(); return nil }},
-			{label: "Find host logins", key: "c", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
-			{label: "Check health of all", key: "T", run: a.healthCheckAll},
-			{label: "Connect apps", key: "C", run: func() tea.Cmd { a.openConnectModal(); return nil }},
+			{label: "Install tools", run: func() tea.Cmd { a.openWelcome(); return nil }},
+			{label: "Free model sources", run: func() tea.Cmd { a.openFreeSources(); return nil }},
+			{label: "Find host logins", run: func() tea.Cmd { a.detectHostLogins(); return nil }},
+			{label: "Check health of all", run: a.healthCheckAll},
+			{label: "Connect apps", run: func() tea.Cmd { a.openConnectModal(); return nil }},
 			{label: "Shared tools", run: func() tea.Cmd { a.openAllToolsModal(); return nil }},
 		}
 		found := a.srv.Config().FindAccount(id)
@@ -132,15 +95,15 @@ func (a *App) accountMenu(id string) menuBuilder {
 			toggle = "Enable"
 		}
 		row = []menuItem{
-			{label: "Models", key: "M", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
-			{label: "Edit", key: "e", run: func() tea.Cmd { return a.openAccountEditor(acct) }},
-			{label: "Test", key: "t", run: func() tea.Cmd { return a.testAccount(acct) }},
-			{label: signIn, key: "l", run: func() tea.Cmd { return a.signInAccount(acct) }},
-			{label: "Tools and skills", key: "s", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
-			{label: "Usage limits", key: "L", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
-			{label: toggle, key: "d", run: func() tea.Cmd { a.toggleAccount(id); return nil }},
+			{label: "Models", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
+			{label: "Edit", run: func() tea.Cmd { return a.openAccountEditor(acct) }},
+			{label: "Test", run: func() tea.Cmd { return a.testAccount(acct) }},
+			{label: signIn, run: func() tea.Cmd { return a.signInAccount(acct) }},
+			{label: "Tools and skills", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
+			{label: "Usage limits", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
+			{label: toggle, run: func() tea.Cmd { a.toggleAccount(id); return nil }},
 			{label: "More…", sub: func() []menuItem { return a.accountMoreItems(id) }},
-			{label: "Delete", key: "x", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
+			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
 		}
 		return row, screen
 	}
@@ -157,8 +120,8 @@ func (a *App) accountMoreItems(id string) []menuItem {
 		expose = config.ExposePool
 	}
 	items := []menuItem{
-		{label: "Model names", key: "m", value: expose, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
-		{label: "Prefix", key: "P", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
+		{label: "Model names", value: expose, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
+		{label: "Prefix", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
 	}
 	if isSubscription(acct) {
 		profile := "isolated"
@@ -166,9 +129,9 @@ func (a *App) accountMoreItems(id string) []menuItem {
 			profile = "host login"
 		}
 		items = append(items,
-			menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
-			menuItem{label: "Host profile", key: "H", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
-			menuItem{label: "Sandbox", key: "S", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
+			menuItem{label: "Permissions", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
+			menuItem{label: "Host profile", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
+			menuItem{label: "Sandbox", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
 			menuItem{label: "Sandbox folders", value: folderList(acct.SandboxFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, false) }},
 			menuItem{label: "Sandbox read folders", value: folderList(acct.SandboxReadFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, true) }},
 		)
@@ -178,7 +141,7 @@ func (a *App) accountMoreItems(id string) []menuItem {
 			menuItem{label: "Start command", value: argvList(acct.StartCommand), run: func() tea.Cmd { return a.editAccountStartCommand(acct) }},
 		)
 	}
-	return append(items, menuItem{label: "Rename", key: "r", run: func() tea.Cmd { return a.editAccountName(acct) }})
+	return append(items, menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }})
 }
 
 // sandboxLabel is an account's sandbox mode as the menu shows it.
