@@ -770,6 +770,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /usage", s.handleUsageHub)
+	mux.HandleFunc("GET /favicon.svg", s.handleFaviconSVG)
+	mux.HandleFunc("GET /favicon.ico", s.handleFaviconICO)
 	mux.HandleFunc("GET /admin/state", s.withDashboardReadAuth(s.handleAdminState))
 	mux.HandleFunc("GET /admin/logs", s.withAdminAuth(s.handleAdminLogs))
 	mux.HandleFunc("GET /admin/usage", s.withDashboardReadAuth(s.handleAdminUsage))

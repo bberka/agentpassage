@@ -14,12 +14,32 @@ func (s *Server) handleUsageHub(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(usageHubHTML))
 }
 
+func (s *Server) handleFaviconSVG(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(faviconSVG))
+}
+
+func (s *Server) handleFaviconICO(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/favicon.svg", http.StatusFound)
+}
+
+const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="2.5"/>
+  <path d="M16 48V29a16 16 0 0 1 32 0v19" fill="none" stroke="#58a6ff" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M27 30l8 7-8 7" fill="none" stroke="#e6edf3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="16" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="2"/>
+</svg>
+`
+
 const usageHubHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>apx — AgentPassage Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
   :root {
     --bg: #0d1117; --surf: #161b22; --elev: #1c2128; --border: #30363d;
@@ -118,7 +138,7 @@ const usageHubHTML = `<!doctype html>
 </head>
 <body>
 <header id="topBar" class="hidden">
-  <div class="brand"><span class="pill">◆ apx</span> AgentPassage Dashboard</div>
+  <div class="brand"><img src="/favicon.svg" alt="" width="24" height="24"><span class="pill">apx</span> AgentPassage Dashboard</div>
   <div class="controls">
     <span id="liveDot" class="muted" style="font-size:12px;">localhost</span>
     <select id="periodSel">
@@ -138,6 +158,7 @@ const usageHubHTML = `<!doctype html>
 </header>
 
 <div id="authBox" class="card hidden">
+  <img src="/favicon.svg" alt="AgentPassage" width="44" height="44" style="margin-bottom:10px;">
   <h2 style="justify-content:center;">API Key Required</h2>
   <p class="muted">Paste your admin or dashboard <code>apx_...</code> key (from the TUI Dashboard or <code>apx keys create</code>).</p>
   <input id="keyInput" type="password" placeholder="apx_...">
