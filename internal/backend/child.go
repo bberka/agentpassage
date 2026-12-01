@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/config"
@@ -47,11 +49,14 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 	if acct.Sandbox != "" {
 		baseEnv = sandbox.Env(baseEnv)
 	}
-	overrides := make(map[string]string, len(extraEnv)+3)
+	overrides := make(map[string]string, len(extraEnv)+4)
 	for _, kv := range extraEnv {
 		if k, v, ok := strings.Cut(kv, "="); ok {
 			overrides[k] = v
 		}
+	}
+	if acct.Sandbox == "" {
+		preserveHostCLIConfig(baseEnv, overrides)
 	}
 	overrides["APX_IN_CHILD"] = "1"
 	overrides["APX_CHILD_BACKEND"] = acct.Backend
@@ -84,4 +89,66 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+// preserveHostCLIConfig keeps GitHub CLI auth and global Git config reachable
+// when apx isolates an unsandboxed account via HOME or XDG_CONFIG_HOME. Any
+// GH_CONFIG_DIR or GIT_CONFIG_GLOBAL already set in baseEnv or overrides is
+// left untouched.
+func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
+	_, overridesHome := overrides["HOME"]
+	_, overridesXDG := overrides["XDG_CONFIG_HOME"]
+	if !overridesHome && !overridesXDG {
+		return
+	}
+	var hostHome, hostXDG string
+	var hasGH, hasGit bool
+	_, hasGH = overrides["GH_CONFIG_DIR"]
+	_, hasGit = overrides["GIT_CONFIG_GLOBAL"]
+	for _, kv := range baseEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "GH_CONFIG_DIR":
+			if strings.TrimSpace(v) != "" {
+				hasGH = true
+			}
+		case "GIT_CONFIG_GLOBAL":
+			if strings.TrimSpace(v) != "" {
+				hasGit = true
+			}
+		case "XDG_CONFIG_HOME":
+			hostXDG = strings.TrimSpace(v)
+		case "HOME":
+			hostHome = strings.TrimSpace(v)
+		}
+	}
+	if !hasGH {
+		switch {
+		case hostXDG != "":
+			overrides["GH_CONFIG_DIR"] = filepath.Join(hostXDG, "gh")
+		case hostHome != "":
+			overrides["GH_CONFIG_DIR"] = filepath.Join(hostHome, ".config", "gh")
+		}
+	}
+	if !hasGit {
+		candidates := make([]string, 0, 3)
+		if hostHome != "" {
+			candidates = append(candidates, filepath.Join(hostHome, ".gitconfig"))
+		}
+		if hostXDG != "" {
+			candidates = append(candidates, filepath.Join(hostXDG, "git", "config"))
+		}
+		if hostHome != "" {
+			candidates = append(candidates, filepath.Join(hostHome, ".config", "git", "config"))
+		}
+		for _, p := range candidates {
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				overrides["GIT_CONFIG_GLOBAL"] = p
+				break
+			}
+		}
+	}
 }

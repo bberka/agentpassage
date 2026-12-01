@@ -78,7 +78,7 @@ default_models:
 terms_note: "Runs the official myagent CLI over ACP."
 ```
 
-Every `{profile}` placeholder in `command`, `profile_args`, `profile_env`, and `login` is expanded to the account's isolated profile directory.
+Every `{profile}` placeholder in `command`, `profile_args`, `profile_env`, and `login` is expanded to the account's isolated profile directory. For unsandboxed accounts where `HOME` or `XDG_CONFIG_HOME` is overridden, `apx` preserves `GH_CONFIG_DIR` (and `GIT_CONFIG_GLOBAL` when a host global Git config exists), unless already set, so `gh` and `git` keep using your host login and identity.
 
 ## Skills
 
