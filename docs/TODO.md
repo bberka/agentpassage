@@ -12,10 +12,6 @@
 - Antigravity CLI (`agy`): listed as a free source for personal Google accounts. Training use is not stated on its plans, pricing, or CLI pages. Read Google's terms and privacy pages for it. Checked 2026-12-01.
 - OpenCode Zen's free models that returned no answer on 2026-11-29 (`nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `seaglass-alpha-free`, `tidepool-alpha-free`) were blocked by an account cooldown and have not been tested. `deepseek-v4.1-flash-free` and `mimo-v2.6-flash-free` returned "Free usage limit reached" (429).
 
-## OpenCode Go
-
-- Send a live chat request with a Go key. Only a fake upstream has been tested.
-
 ## Security
 
 - Agent sandbox network: check `sandbox_network = "proxy"` with signed-in Claude, Codex, agy and Grok accounts running a real turn. Only `curl` and Node were checked through the proxy.
