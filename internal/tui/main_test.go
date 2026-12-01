@@ -28,6 +28,7 @@ func TestMain(m *testing.M) {
 	openBrowser = func(url string) error { testOpenedURLs = append(testOpenedURLs, url); return nil }
 	serviceStatus = func() service.StatusInfo { return testService }
 	serviceUninstall = func() error { testUninstalls++; return nil }
+	sandboxOS = "linux" // the menu is the same wherever the tests run
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
