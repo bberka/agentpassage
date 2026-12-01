@@ -66,6 +66,29 @@ func maybeRunProbe() {
 			conn.Close()
 		}
 		fmt.Println("connect:", errnoName(err))
+	case "tcp":
+		conn, err := net.DialTimeout("tcp", arg, 5*time.Second)
+		if err == nil {
+			conn.Close()
+		}
+		fmt.Println("connect:", errnoName(err))
+	case "mptcp":
+		fmt.Println("connect:", errnoName(dialMPTCP(arg)))
+	case "udp":
+		conn, err := net.Dial("udp", arg)
+		if err == nil {
+			_, err = conn.Write([]byte("x"))
+			conn.Close()
+		}
+		fmt.Println("send:", errnoName(err))
+	case "listen":
+		ln, err := net.Listen("tcp", arg)
+		if err == nil {
+			ln.Close()
+		}
+		fmt.Println("listen:", errnoName(err))
+	case "proxyget":
+		probeProxyGet(arg)
 	case "ptrace":
 		pid, _ := strconv.Atoi(arg)
 		runtime.LockOSThread() // the tracer is a thread
