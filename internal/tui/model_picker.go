@@ -80,16 +80,18 @@ func preselectWithSuffix(models []string, suffix string) []string {
 	return out
 }
 
-func newModelPicker(accountID, title string, catalog, enabledList []string) *modelPickerState {
+func (a *App) newModelPicker(accountID, title string, catalog, enabledList []string) *modelPickerState {
 	si := textinput.New()
 	si.Prompt = ""
 	si.Placeholder = "search models..."
 	si.CharLimit = 64
+	a.styles.StyleTextInput(&si)
 
 	ai := textinput.New()
 	ai.Prompt = ""
 	ai.Placeholder = "enter model id (e.g. deepseek-chat)"
 	ai.CharLimit = 128
+	a.styles.StyleTextInput(&ai)
 
 	en := make(map[string]bool, len(enabledList))
 	for _, m := range enabledList {
@@ -350,7 +352,7 @@ func (a *App) openAccountModelsModal(acct config.AccountConfig) tea.Cmd {
 	if len(catalog) == 0 {
 		catalog = acct.Models
 	}
-	a.modelPicker = newModelPicker(acct.ID, "Models — "+acct.Backend+"/"+acct.Name, catalog, acct.Models)
+	a.modelPicker = a.newModelPicker(acct.ID, "Models — "+acct.Backend+"/"+acct.Name, catalog, acct.Models)
 	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
 	a.modelPicker.modelMeta = acct.ModelMeta
 	a.modelPicker.groupThinking = !a.srv.Config().Catalog.ShowEffortVariants

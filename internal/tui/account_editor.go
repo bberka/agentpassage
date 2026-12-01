@@ -31,6 +31,7 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		ti.Prompt = ""
 		ti.CharLimit = 256
 		ti.Placeholder = ph
+		a.styles.StyleTextInput(&ti)
 		ti.SetValue(val)
 		ti.CursorEnd()
 		return ti
@@ -356,23 +357,24 @@ func (a *App) viewAccountEditorModal() string {
 	}
 
 	var lines []string
-	lines = append(lines, a.styles.Title.Render("◆ Edit Account — "+ed.backend+"/"+ed.origName)+"  "+a.styles.Muted.Render("("+ed.kind+")"))
+	lines = append(lines, a.styles.Title.Render("◆ Edit Account — "+ed.backend+"/"+ed.origName)+a.surfaceText("  ")+a.styles.Muted.Render("("+ed.kind+")"))
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
 	lines = append(lines, "")
 
+	const labelW = 18
 	inputLabels := []string{"Name", urlLabel, "Model Prefix", "Concurrency", "Daily Budget $", "Monthly Budget $"}
 	for i, lbl := range inputLabels {
-		prefix := "  "
+		prefix := a.surfaceText("  ")
 		lStyle := a.styles.Muted
 		if ed.focus == i {
 			prefix = a.styles.Highlight.Render("› ")
 			lStyle = a.styles.Highlight
 		}
-		lines = append(lines, fmt.Sprintf("%s%-16s %s", prefix, lStyle.Render(lbl+":"), ed.inputs[i].View()))
+		lines = append(lines, prefix+a.styles.PadCell(lStyle.Render(lbl+":"), labelW)+a.styles.ColGap(1)+ed.inputs[i].View())
 	}
 
 	renderToggle := func(idx int, lbl, val, hint string) {
-		prefix := "  "
+		prefix := a.surfaceText("  ")
 		lStyle := a.styles.Muted
 		vStyle := a.styles.Title
 		if ed.focus == idx {
@@ -380,7 +382,7 @@ func (a *App) viewAccountEditorModal() string {
 			lStyle = a.styles.Highlight
 			vStyle = a.styles.Highlight
 		}
-		lines = append(lines, fmt.Sprintf("%s%-16s %s  %s", prefix, lStyle.Render(lbl+":"), vStyle.Render("◀ "+val+" ▶"), a.styles.Muted.Render(hint)))
+		lines = append(lines, prefix+a.styles.PadCell(lStyle.Render(lbl+":"), labelW)+a.styles.ColGap(1)+vStyle.Render("◀ "+val+" ▶")+a.styles.ColGap(2)+a.styles.Muted.Render(hint))
 	}
 
 	renderToggle(6, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
@@ -400,7 +402,7 @@ func (a *App) viewAccountEditorModal() string {
 	}
 
 	lines = append(lines, "")
-	lines = append(lines, a.styles.Muted.Render("Tip: Press M or Enter on Accounts to manage models with the interactive picker."))
+	lines = append(lines, a.styles.Muted.Render("Tip: Press Enter on an account to manage its models."))
 	lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
 	lines = append(lines, a.styles.JoinHints(
 		a.styles.KeyHint("tab", "next field"),

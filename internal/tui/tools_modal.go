@@ -36,6 +36,7 @@ func (a *App) openToolsModal(agent, title string) {
 	ti := textinput.New()
 	ti.Placeholder = "filter by name, kind, or agent..."
 	ti.CharLimit = 80
+	a.styles.StyleTextInput(&ti)
 	a.toolSearch = ti
 	a.toolSearching = false
 	a.modal = modalTools

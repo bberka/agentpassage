@@ -678,8 +678,8 @@ func TestMenuNavigation(t *testing.T) {
 	}
 	if del, add := row("Delete"), row("Add account"); del < 0 || add != del+2 {
 		t.Errorf("Delete on line %d, Add account on line %d; want one line between", del, add)
-	} else if rule := strings.Trim(lines[del+1], " │"); !strings.HasPrefix(rule, "── Accounts ─") {
-		t.Errorf("line between the sections is %q, want the Accounts rule", rule)
+	} else if rule := strings.Trim(lines[del+1], " │"); !strings.HasPrefix(rule, "── Page actions ─") {
+		t.Errorf("line between the sections is %q, want the Page actions rule", rule)
 	}
 
 	// esc leaves a submenu for its parent, then closes the menu.
@@ -1046,9 +1046,9 @@ func TestSignInLabelFollowsTheLogin(t *testing.T) {
 	}
 }
 
-// TestMenuSectionRule checks the line between the selected row's items and
-// the screen's: it names the screen, fills the card, is drawn only when both
-// sections have items, and the cursor steps over it.
+// TestMenuSectionRule checks the section rules on two-section menus: both the
+// selected-item section and Page actions get a consistent rule, one-section
+// menus draw none, and the cursor steps over them.
 func TestMenuSectionRule(t *testing.T) {
 	rules := func(app *App) []string {
 		var out []string
@@ -1065,9 +1065,9 @@ func TestMenuSectionRule(t *testing.T) {
 		want   string // "" for a menu with one section
 	}{
 		{screen: "1"},
-		{screen: "2", want: "Accounts"},
-		{screen: "3", want: "Models"},
-		{screen: "4", want: "Routing"},
+		{screen: "2", want: "Selected account"},
+		{screen: "3", want: "Selected model"},
+		{screen: "4", want: "Selected rule"},
 		{screen: "6"},
 		{screen: "7", down: settingLocalKey},
 	} {
@@ -1080,13 +1080,15 @@ func TestMenuSectionRule(t *testing.T) {
 			}
 			continue
 		}
-		if len(got) != 1 || !strings.HasPrefix(got[0], "── "+tc.want+" ─") {
-			t.Errorf("screen %s: section rules %q, want one naming %s", tc.screen, got, tc.want)
+		if len(got) != 2 || !strings.HasPrefix(got[0], "── "+tc.want+" ─") || !strings.HasPrefix(got[1], "── Page actions ─") {
+			t.Errorf("screen %s: section rules %q, want [%q, %q]", tc.screen, got, tc.want, "Page actions")
 			continue
 		}
-		// The rule is as wide as the divider under the title.
-		if w, want := lipgloss.Width(got[0]), clamp(app.width-16, 36, 52)-4; w != want {
-			t.Errorf("screen %s: rule is %d cells wide, want %d", tc.screen, w, want)
+		// Both rules are as wide as the divider under the title.
+		for _, r := range got {
+			if w, want := lipgloss.Width(r), clamp(app.width-16, 36, 52)-4; w != want {
+				t.Errorf("screen %s: rule %q is %d cells wide, want %d", tc.screen, r, w, want)
+			}
 		}
 		// One step down from the last row item lands on the first screen item.
 		m := app.menu
@@ -1112,6 +1114,79 @@ func TestMenuSectionRule(t *testing.T) {
 	pickMenuItem(t, app, "Configure sandbox")
 	if got := rules(app); len(got) != 0 {
 		t.Errorf("the sandbox submenu draws a rule: %q", got)
+	}
+}
+
+// TestMenuRowsKeepSurfaceBackground checks that unselected rows with values do
+// not leave unstyled spaces after an ANSI reset, which would poke transparent
+// holes through a dark/tinted modal in transparent terminals.
+func TestMenuRowsKeepSurfaceBackground(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(0) // termenv.TrueColor
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+
+	app := newMenuApp(t, "3", 0)
+	app.styles = NewStyles("dark")
+	if !app.styles.HasCanvasBg {
+		t.Fatal("expected dark theme to set HasCanvasBg")
+	}
+	row := app.menuRow(menuItem{label: "Alias", value: "none"}, false, 14, 5, 48)
+	// After the value's reset (\x1b[0m), the trailing padding must not be raw
+	// unstyled spaces without a background escape.
+	idx := strings.Index(row, "none")
+	if idx < 0 {
+		t.Fatalf("row missing value: %q", row)
+	}
+	after := row[idx+len("none"):]
+	if strings.Contains(after, "\x1b[0m   ") {
+		t.Errorf("menuRow has unstyled spaces after ANSI reset (transparent hole): %q", after)
+	}
+}
+
+// TestAccountEditorStylesPlaceholdersAndSurfaceBg checks that the Edit Account
+// modal styles textinput placeholders and values with the active theme's
+// foreground and surface background (instead of bubbles' dim color 240 with no
+// background), and leaves no unstyled gaps after ANSI resets.
+func TestAccountEditorStylesPlaceholdersAndSurfaceBg(t *testing.T) {
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(0) // termenv.TrueColor
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+
+	app := newMenuApp(t, "2", 0)
+	app.applyTheme("auto")
+	if !app.styles.HasCanvasBg {
+		t.Fatal("expected auto theme to set HasCanvasBg")
+	}
+	acct := app.srv.Config().Accounts[0]
+	app.openAccountEditor(acct)
+	if app.acctEditor == nil {
+		t.Fatal("expected acctEditor to open")
+	}
+	for i, in := range app.acctEditor.inputs {
+		if got, want := in.PlaceholderStyle.GetForeground(), app.styles.Muted.GetForeground(); got != want {
+			t.Errorf("input %d placeholder fg = %v, want %v", i, got, want)
+		}
+		if got, want := in.PlaceholderStyle.GetBackground(), app.styles.SurfaceBg; got != want {
+			t.Errorf("input %d placeholder bg = %v, want %v", i, got, want)
+		}
+		if got, want := in.TextStyle.GetForeground(), app.styles.Text.GetForeground(); got != want {
+			t.Errorf("input %d text fg = %v, want %v", i, got, want)
+		}
+		if got, want := in.TextStyle.GetBackground(), app.styles.SurfaceBg; got != want {
+			t.Errorf("input %d text bg = %v, want %v", i, got, want)
+		}
+	}
+	view := app.viewAccountEditorModal()
+	for idx, line := range strings.Split(view, "\n") {
+		for _, bad := range []string{"\x1b[0m  ", "\x1b[0m ◀"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("viewAccountEditorModal line %d contains unstyled gap %q after ANSI reset: %q", idx, bad, line)
+			}
+		}
+	}
+	app.applyTheme("light")
+	if got, want := app.acctEditor.inputs[1].PlaceholderStyle.GetBackground(), app.styles.SurfaceBg; got != want {
+		t.Errorf("after theme switch to light, placeholder bg = %v, want %v", got, want)
 	}
 }
 

@@ -192,7 +192,7 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			}
 		}
 		cfg.UI.Theme = next
-		a.styles = NewStyles(next)
+		a.applyTheme(next)
 		_ = a.srv.ReloadConfig(cfg)
 		a.setStatus("Theme set to "+next, false)
 	case 4:

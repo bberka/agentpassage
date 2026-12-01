@@ -297,7 +297,7 @@ func TestMenuAndHelpFitTerminal(t *testing.T) {
 // assertMenuFits checks the open menu: the screen fits the terminal, the
 // selected item is on it, and the card is exactly as tall as its rows, so no
 // line wrapped. The card is two border lines, two of padding, the title and
-// its rule, then one line per item and one for the section rule.
+// its rule, then one line per item and two section rules when split.
 func assertMenuFits(t *testing.T, app *App, sz renderSize) {
 	t.Helper()
 	view := stripANSI(app.View())
@@ -308,7 +308,7 @@ func assertMenuFits(t *testing.T, app *App, sz renderSize) {
 	}
 	rows := len(m.items)
 	if m.split > 0 && m.split < len(m.items) {
-		rows++
+		rows += 2
 	}
 	want := 6 + min(rows, max(sz.height-10, 5))
 	card := strings.Split(stripANSI(app.viewMenu()), "\n")
