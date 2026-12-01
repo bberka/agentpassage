@@ -101,17 +101,42 @@ func (a *App) updateModels(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.modelCursor < len(models)-1 {
 			a.modelCursor++
 		}
-	case "enter":
-		if len(models) == 0 {
+	case "H":
+		a.toggleShowHidden()
+		return a, nil
+	case "v", "D", "Q":
+		a.cycleModelNamingMode()
+		return a, nil
+	case "t":
+		a.toggleEffortVariants()
+		return a, nil
+	case "X":
+		a.confirmDisableAllModels()
+		return a, nil
+	case "E":
+		a.enableAllModels()
+		return a, nil
+	case "f", "F":
+		return a, a.fetchAllModels()
+	}
+
+	if len(models) == 0 {
+		if msg.String() == "enter" {
 			a.openMenu("Models", a.modelMenu(""))
-		} else {
-			sel := models[a.modelCursor]
-			a.openMenu(sel.ID, a.modelMenu(sel.ID))
 		}
-	case " ":
-		if len(models) > 0 {
-			a.toggleModel(models[a.modelCursor])
-		}
+		return a, nil
+	}
+	sel := models[a.modelCursor]
+
+	switch msg.String() {
+	case "enter":
+		a.openMenu(sel.ID, a.modelMenu(sel.ID))
+	case " ", "h":
+		a.toggleModel(sel)
+	case "r":
+		return a, a.editModelName(sel)
+	case "a":
+		return a, a.editModelAlias(sel)
 	}
 	return a, nil
 }
@@ -129,12 +154,12 @@ func (a *App) modelMenu(id string) menuBuilder {
 			thinking = "expanded"
 		}
 		screen = []menuItem{
-			{label: "Enable all", run: func() tea.Cmd { a.enableAllModels(); return nil }},
-			{label: "Disable all", run: func() tea.Cmd { a.confirmDisableAllModels(); return nil }},
-			{label: showOff, run: func() tea.Cmd { a.toggleShowHidden(); return nil }},
-			{label: "Names", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
-			{label: "Thinking levels", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
-			{label: "Fetch models", run: a.fetchAllModels},
+			{label: "Enable all", key: "E", run: func() tea.Cmd { a.enableAllModels(); return nil }},
+			{label: "Disable all", key: "X", run: func() tea.Cmd { a.confirmDisableAllModels(); return nil }},
+			{label: showOff, key: "H", run: func() tea.Cmd { a.toggleShowHidden(); return nil }},
+			{label: "Names", key: "v", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
+			{label: "Thinking levels", key: "t", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
+			{label: "Fetch models", key: "f", run: a.fetchAllModels},
 		}
 		for _, m := range a.srv.Router().ListModels(true) {
 			if m.ID != id {
@@ -150,8 +175,8 @@ func (a *App) modelMenu(id string) menuBuilder {
 			}
 			row = []menuItem{
 				{label: toggle, key: "space", run: func() tea.Cmd { a.toggleModel(m); return nil }},
-				{label: "Rename", value: router.Label(m), run: func() tea.Cmd { return a.editModelName(m) }},
-				{label: "Alias", value: alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
+				{label: "Rename", key: "r", value: router.Label(m), run: func() tea.Cmd { return a.editModelName(m) }},
+				{label: "Alias", key: "a", value: alias, run: func() tea.Cmd { return a.editModelAlias(m) }},
 			}
 			break
 		}

@@ -607,6 +607,27 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.filterInput.Focus()
 				return a, textinput.Blink
 			}
+		case "i", "W":
+			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
+				a.openWelcome()
+				return a, nil
+			}
+		case "f":
+			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
+				a.openFreeSources()
+				return a, nil
+			}
+		case "C":
+			a.openConnectModal()
+			return a, nil
+		case "S":
+			if a.screen == ScreenDashboard {
+				return a, a.openServiceModal()
+			}
+		case "T":
+			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
+				return a, a.healthCheckAll()
+			}
 		case "1":
 			a.switchScreen(ScreenDashboard)
 			return a, nil

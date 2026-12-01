@@ -333,28 +333,39 @@ var commonKeys = []keyHelp{
 	{"j/k", "move"}, {"?", "help"}, {"q", "back"},
 }
 
-// screenKeys lists the screen-specific shortcuts shown in the help window.
+// screenKeys lists every shortcut a screen answers to. The footer stays short;
+// the rest are shown in the action menu and here in help.
 var screenKeys = map[Screen][]keyHelp{
 	ScreenDashboard: {
-		{"a", "add account"},
+		{"a", "add account"}, {"i", "install tools"}, {"f", "free sources"}, {"C", "connect apps"}, {"S", "service"},
+		{"T", "health check"}, {"c", "copy URL"}, {"k", "copy key"}, {"v", "show key"},
 	},
 	ScreenAccounts: {
-		{"a", "add"}, {"/", "filter"},
+		{"a", "add"}, {"i", "install tools"}, {"f", "free sources"}, {"c", "host logins"}, {"C", "connect apps"},
+		{"T", "health check"}, {"M", "models"}, {"e", "edit"}, {"t", "test"}, {"l", "sign in"},
+		{"s", "tools"}, {"L", "limits"}, {"d", "on/off"}, {"m", "model names"}, {"P", "prefix"},
+		{"p", "permissions"}, {"H", "host profile"}, {"S", "sandbox"}, {"r", "rename"}, {"x", "delete"}, {"/", "filter"},
 	},
 	ScreenModels: {
-		{"space", "on/off"}, {"/", "filter"},
+		{"space", "on/off"}, {"r", "rename"}, {"a", "alias"}, {"E", "enable all"},
+		{"X", "disable all"}, {"H", "show off"}, {"v", "names"}, {"t", "thinking"},
+		{"f", "fetch"}, {"/", "filter"},
 	},
 	ScreenRouting: {
-		{"a", "add"}, {"/", "filter"},
+		{"a", "add"}, {"s", "strategy"}, {"e", "accounts"}, {"p", "project"}, {"b", "fallbacks"},
+		{"t", "quota %"}, {"o", "thinking"}, {"P", "prompt"}, {"c", "cache"}, {"x", "delete"},
+		{"/", "filter"},
 	},
 	ScreenLogs: {
 		{"enter", "inspect"}, {"l", "level"}, {"/", "filter"},
 	},
 	ScreenUsage: {
-		{"/", "filter"},
+		{"v", "accounts/total/keys"}, {"p", "period"}, {"t", "24h/14d"}, {"r", "refresh"},
+		{"u", "copy URL"}, {"o", "web page"}, {"/", "filter"},
 	},
 	ScreenSettings: {
-		{"enter", "edit"}, {"/", "filter"},
+		{"enter", "edit"}, {"v", "show key"}, {"c", "copy key"}, {"g", "new key"},
+		{"S", "remove service"}, {"/", "filter"},
 	},
 }
 
