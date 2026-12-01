@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/service"
 )
@@ -79,6 +82,23 @@ func account(app *App, id string) config.AccountConfig {
 	return config.AccountConfig{}
 }
 
+// saveLogin writes the auth file the agent leaves in an account's own profile
+// after a login.
+func saveLogin(app *App, id string) {
+	acct := account(app, id)
+	dir, err := config.ProfileDir(app.srv.DataDir(), acct.Backend, acct.Name)
+	if err != nil {
+		panic(err)
+	}
+	file := filepath.Join(dir, ".gemini", "antigravity-cli", "oauth_creds.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(file, []byte(`{"token":"x"}`), 0o600); err != nil {
+		panic(err)
+	}
+}
+
 func hiddenModels(app *App) int {
 	n := 0
 	for _, m := range app.srv.Router().ListModels(true) {
@@ -126,6 +146,9 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool { return a.statusMsg == "Testing agy/main..." }},
 	{name: "accounts/sign in", screen: "2", path: []string{"Sign in"},
 		ok: func(a *App) bool { return a.modal == modalLoginPrompt && a.loginTarget.ID == acpAccount }},
+	{name: "accounts/re-sign in", screen: "2", path: []string{"Re-sign in"},
+		setup: func(a *App) { saveLogin(a, acpAccount) },
+		ok:    func(a *App) bool { return a.modal == modalLoginPrompt && a.loginTarget.ID == acpAccount }},
 	{name: "accounts/change API key", screen: "2", down: 1, path: []string{"Change API key"},
 		opened: modalEditText, title: "Update API Key"},
 	{name: "accounts/tools", screen: "2", path: []string{"Tools and skills"},
@@ -133,7 +156,7 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool {
 			return a.modal == modalTools && len(a.toolItems) == 1 && a.toolItems[0].Name == "apx" && !a.toolOn[0]
 		}},
-	{name: "accounts/limits", screen: "2", path: []string{"Usage limits"}, opened: modalLimits},
+	{name: "accounts/limits", screen: "2", path: []string{"Custom usage limits"}, opened: modalLimits},
 	{name: "accounts/disable", screen: "2", path: []string{"Disable"},
 		ok: func(a *App) bool { return !account(a, acpAccount).Enabled }},
 	{name: "accounts/enable", screen: "2", path: []string{"Enable"},
@@ -147,36 +170,36 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool {
 			return (a.modal == modalNone || a.modal == modalMenu) && len(a.srv.Config().Accounts) == 4
 		}},
-	// Accounts, More…
-	{name: "accounts/model names", screen: "2", path: []string{"More…", "Model names"},
+	{name: "accounts/model names", screen: "2", path: []string{"Model names"},
 		ok: func(a *App) bool { return account(a, acpAccount).ExposeMode == config.ExposePool }},
-	{name: "accounts/prefix", screen: "2", path: []string{"More…", "Prefix"},
+	{name: "accounts/prefix", screen: "2", path: []string{"Prefix"},
 		opened: modalEditText, title: "Model Prefix"},
-	{name: "accounts/permissions", screen: "2", path: []string{"More…", "Permissions"},
+	{name: "accounts/permissions", screen: "2", path: []string{"Permissions"},
 		ok: func(a *App) bool { return account(a, acpAccount).PermissionMode == config.PermDeny }},
-	{name: "accounts/host profile", screen: "2", path: []string{"More…", "Host profile"},
+	{name: "accounts/host profile", screen: "2", path: []string{"Host profile"},
 		ok: func(a *App) bool { return account(a, acpAccount).UseHostProfile }},
-	{name: "accounts/sandbox", screen: "2", path: []string{"More…", "Sandbox"},
+	// Accounts, Configure sandbox
+	{name: "accounts/sandbox", screen: "2", path: []string{"Configure sandbox", "Mode"},
 		ok: func(a *App) bool { return account(a, acpAccount).Sandbox == "landlock" }},
-	{name: "accounts/sandbox folders", screen: "2", path: []string{"More…", "Sandbox folders"},
+	{name: "accounts/sandbox folders", screen: "2", path: []string{"Configure sandbox", "Folders"},
 		opened: modalEditText, title: "Sandbox Folders"},
-	{name: "accounts/sandbox read folders", screen: "2", path: []string{"More…", "Sandbox read folders"},
+	{name: "accounts/sandbox read folders", screen: "2", path: []string{"Configure sandbox", "Read-only folders"},
 		opened: modalEditText, title: "Sandbox Read Folders"},
-	{name: "accounts/sandbox network", screen: "2", path: []string{"More…", "Sandbox network"},
+	{name: "accounts/sandbox network", screen: "2", path: []string{"Configure sandbox", "Network"},
 		setup: func(a *App) {
 			cfg := a.srv.Config()
 			cfg.FindAccount(acpAccount).Sandbox = "bwrap"
 			_ = a.srv.ReloadConfig(cfg)
 		},
 		ok: func(a *App) bool { return account(a, acpAccount).SandboxNetwork == "proxy" }},
-	{name: "accounts/start command", screen: "2", down: 1, path: []string{"More…", "Start command"},
+	{name: "accounts/start command", screen: "2", down: 1, path: []string{"Start command"},
 		setup: func(a *App) {
 			cfg := a.srv.Config()
 			cfg.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
 			_ = a.srv.ReloadConfig(cfg)
 		},
 		opened: modalEditText, title: "Start Command"},
-	{name: "accounts/rename", screen: "2", path: []string{"More…", "Rename"},
+	{name: "accounts/rename", screen: "2", path: []string{"Rename"},
 		opened: modalEditText, title: "Rename Account"},
 	// Accounts, whole screen
 	{name: "accounts/add", screen: "2", path: []string{"Add account"}, key: "a", opened: modalAddAccount},
@@ -278,7 +301,7 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool { return a.usagePeriod == "1h" }},
 	{name: "usage/chart range", screen: "6", path: []string{"Chart range"},
 		ok: func(a *App) bool { return a.usageShow14d }},
-	{name: "usage/refresh", screen: "6", path: []string{"Refresh limits"},
+	{name: "usage/refresh", screen: "6", path: []string{"Refresh provider limits"},
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Refreshing live subscription limits") }},
 	{name: "usage/copy URL", screen: "6", path: []string{"Copy web page URL"},
 		ok: func(a *App) bool { return lastCopied() == a.srv.UsageHubURL(true) }},
@@ -404,6 +427,7 @@ func TestEveryMenuItemHasACase(t *testing.T) {
 		{screen: "2"},
 		{screen: "2", down: 1},
 		{screen: "2", setup: func(a *App) { a.toggleAccount(acpAccount) }},
+		{screen: "2", setup: func(a *App) { saveLogin(a, acpAccount) }},
 		{screen: "3"},
 		{screen: "3", setup: func(a *App) { a.toggleModel(a.filteredModels()[0]); a.showHidden = true }},
 		{screen: "4"},
@@ -455,10 +479,9 @@ func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 	if labels := menuLabels(app); has(labels, "Sign in") || !has(labels, "Change API key") {
 		t.Errorf("API-key account menu: %v", labels)
 	}
-	pickMenuItem(t, app, "More…")
 	if labels := menuLabels(app); has(labels, "Permissions") || has(labels, "Host profile") ||
-		has(labels, "Sandbox") || has(labels, "Start command") || !has(labels, "Prefix") {
-		t.Errorf("API-key account More menu: %v", labels)
+		has(labels, "Configure sandbox") || has(labels, "Start command") || !has(labels, "Prefix") {
+		t.Errorf("API-key account menu: %v", labels)
 	}
 
 	// A local server account may have a start command, but still no sandbox.
@@ -467,9 +490,8 @@ func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 	local.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
 	_ = app.srv.ReloadConfig(local)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
-	if labels := menuLabels(app); !has(labels, "Start command") || has(labels, "Sandbox") {
-		t.Errorf("local server account More menu: %v", labels)
+	if labels := menuLabels(app); !has(labels, "Start command") || has(labels, "Configure sandbox") {
+		t.Errorf("local server account menu: %v", labels)
 	}
 
 	// With no accounts there is no row, so only the screen items are left.
@@ -515,8 +537,8 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 	// blank box clears the list.
 	app := newMenuApp(t, "2", 0)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
-	pickMenuItem(t, app, "Sandbox folders")
+	pickMenuItem(t, app, "Configure sandbox")
+	pickMenuItem(t, app, "Folders")
 	if app.modal != modalEditText || app.editTitle != "Sandbox Folders" {
 		t.Fatalf("Sandbox folders opened modal %v %q", app.modal, app.editTitle)
 	}
@@ -529,8 +551,8 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 
 	closeMenu(app)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
-	pickMenuItem(t, app, "Sandbox folders")
+	pickMenuItem(t, app, "Configure sandbox")
+	pickMenuItem(t, app, "Folders")
 	clearEdit(app)
 	app.Update(enterKey)
 	if got := account(app, acpAccount); len(got.SandboxFolders) != 0 {
@@ -543,7 +565,6 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 	cfg.Accounts[1].BaseURL = "http://127.0.0.1:8080/v1"
 	_ = app.srv.ReloadConfig(cfg)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
 	pickMenuItem(t, app, "Start command")
 	if app.modal != modalEditText || app.editTitle != "Start Command" {
 		t.Fatalf("Start command opened modal %v %q", app.modal, app.editTitle)
@@ -557,7 +578,6 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 
 	closeMenu(app)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
 	pickMenuItem(t, app, "Start command")
 	clearEdit(app)
 	app.Update(enterKey)
@@ -572,7 +592,6 @@ func TestSandboxAndStartCommandEditorsSave(t *testing.T) {
 	_ = app.srv.ReloadConfig(cfg)
 	closeMenu(app)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
 	for _, l := range menuLabels(app) {
 		if l == "Start command" {
 			t.Fatalf("remote account lists Start command: %v", menuLabels(app))
@@ -647,7 +666,7 @@ func TestMenuNavigation(t *testing.T) {
 		t.Errorf("cursor ran past the last item: %d of %d", app.menu.cursor, last)
 	}
 
-	// Screen items sit below the row items, after a blank line.
+	// Screen items sit below the row items, after the section rule.
 	lines := strings.Split(stripANSI(app.viewMenu()), "\n")
 	row := func(label string) int {
 		for i, l := range lines {
@@ -658,15 +677,20 @@ func TestMenuNavigation(t *testing.T) {
 		return -1
 	}
 	if del, add := row("Delete"), row("Add account"); del < 0 || add != del+2 {
-		t.Errorf("Delete on line %d, Add account on line %d; want one blank line between", del, add)
+		t.Errorf("Delete on line %d, Add account on line %d; want one line between", del, add)
+	} else if rule := strings.Trim(lines[del+1], " │"); !strings.HasPrefix(rule, "── Accounts ─") {
+		t.Errorf("line between the sections is %q, want the Accounts rule", rule)
 	}
 
 	// esc leaves a submenu for its parent, then closes the menu.
 	app = newMenuApp(t, "2", 0)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
-	if app.menu.parent == nil {
-		t.Fatalf("More… did not open a submenu")
+	pickMenuItem(t, app, "Configure sandbox")
+	if app.menu.parent == nil || app.menu.title != "agy/main · Sandbox" {
+		t.Fatalf("Configure sandbox did not open its submenu: %q", app.menu.title)
+	}
+	if got, want := menuLabels(app), []string{"Mode", "Folders", "Read-only folders", "Network"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sandbox submenu lists %v, want %v", got, want)
 	}
 	app.Update(escKey)
 	if app.modal != modalMenu || app.menu.parent != nil {
@@ -691,13 +715,18 @@ func TestMenuNavigation(t *testing.T) {
 
 	app = newMenuApp(t, "2", 0)
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
-	pickMenuItem(t, app, "Permissions")
+	pickMenuItem(t, app, "Configure sandbox")
+	pickMenuItem(t, app, "Mode")
 	if app.modal != modalMenu || app.menu == nil {
-		t.Fatalf("Permissions closed the menu: modal=%v", app.modal)
+		t.Fatalf("Mode closed the menu: modal=%v", app.modal)
 	}
-	if got := app.menu.items[app.menu.cursor].value; got != config.PermDeny {
-		t.Errorf("Permissions shows %q after cycling, want %q", got, config.PermDeny)
+	if got := app.menu.items[app.menu.cursor].value; got != "landlock" {
+		t.Errorf("Mode shows %q after cycling, want landlock", got)
+	}
+	// Back in the parent, the summary follows the change.
+	app.Update(escKey)
+	if it := app.menu.items[app.menu.cursor]; it.label != "Configure sandbox" || it.value != "landlock" {
+		t.Errorf("parent menu shows %q %q after esc, want Configure sandbox landlock", it.label, it.value)
 	}
 }
 
@@ -800,10 +829,16 @@ func TestMenuRowsFitTheScreen(t *testing.T) {
 		app.Update(enterKey)
 		name := fmt.Sprintf("%dx%d", size.width, size.height)
 
+		// Short terminals scroll the list, so walk it to see every item.
+		var lines []string
+		for range app.menu.items {
+			lines = append(lines, strings.Split(stripANSI(app.viewMenu()), "\n")...)
+			app.Update(runes("j"))
+		}
 		checked := 0
-		for i, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+		for _, line := range lines {
 			if w := lipgloss.Width(line); w > size.width {
-				t.Errorf("%s: line %d is %d cells wide: %q", name, i+1, w, line)
+				t.Errorf("%s: a line is %d cells wide: %q", name, w, line)
 			}
 			body := menuBody(line)
 			for _, it := range app.menu.items {
@@ -818,7 +853,6 @@ func TestMenuRowsFitTheScreen(t *testing.T) {
 				break
 			}
 		}
-		// Short terminals scroll the list, so not every item is on screen.
 		if checked == 0 {
 			t.Errorf("%s: no item line with a key was rendered", name)
 		}
@@ -923,7 +957,13 @@ func TestSandboxMenuSaysLinuxOnly(t *testing.T) {
 	app := newMenuApp(t, "2", 0)
 
 	app.Update(enterKey)
-	pickMenuItem(t, app, "More…")
+	if got := sandboxSummary(account(app, acpAccount)); got != "off (Linux only)" {
+		t.Errorf("sandbox summary on macOS: %q", got)
+	}
+	if view := stripANSI(app.View()); !strings.Contains(view, "off (Linux only)") {
+		t.Errorf("the account menu does not mark the sandbox as Linux only:\n%s", view)
+	}
+	pickMenuItem(t, app, "Configure sandbox")
 	view := stripANSI(app.View())
 	for _, row := range []string{"off (Linux only)", "open (Linux only)"} {
 		if !strings.Contains(view, row) {
@@ -951,5 +991,195 @@ func TestSandboxMenuSaysLinuxOnly(t *testing.T) {
 	app.cycleAccountSandbox(acpAccount)
 	if got := account(app, acpAccount); got.Sandbox != "" || got.SandboxNetwork != "" {
 		t.Errorf("settings from a Linux config were not switched off: sandbox %q, network %q", got.Sandbox, got.SandboxNetwork)
+	}
+}
+
+// TestSignInLabelFollowsTheLogin checks the account menu offers Sign in until
+// the account holds a login, Re-sign in after, and Sign in again once the
+// provider refuses that login.
+func TestSignInLabelFollowsTheLogin(t *testing.T) {
+	has := func(app *App, want string) bool {
+		for _, l := range menuLabels(app) {
+			if l == want {
+				return true
+			}
+		}
+		return false
+	}
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	if !has(app, "Sign in") || has(app, "Re-sign in") {
+		t.Fatalf("account with no login: %v", menuLabels(app))
+	}
+	app.Update(escKey)
+
+	saveLogin(app, acpAccount)
+	app.Update(enterKey)
+	if !has(app, "Re-sign in") || has(app, "Sign in") {
+		t.Fatalf("account with a saved login: %v", menuLabels(app))
+	}
+	if view := stripANSI(app.View()); !strings.Contains(view, "Re-sign in") {
+		t.Errorf("the menu does not show Re-sign in:\n%s", view)
+	}
+	app.Update(escKey)
+
+	app.srv.Pool().RecordError(acpAccount, &backend.BackendError{Kind: backend.ErrKindAuth, StatusCode: 401, Message: "unauthorized"}, config.RoutingRule{})
+	app.Update(enterKey)
+	if !has(app, "Sign in") || has(app, "Re-sign in") {
+		t.Errorf("account whose login was refused: %v", menuLabels(app))
+	}
+	app.Update(escKey)
+
+	// An account on the host profile follows the host's login, and the test
+	// home has none.
+	app.toggleHostProfile(acpAccount)
+	app.Update(enterKey)
+	if !has(app, "Sign in") {
+		t.Errorf("host-profile account with no host login: %v", menuLabels(app))
+	}
+
+	// An API-key account has a key to change, never a login.
+	app = newMenuApp(t, "2", 1)
+	app.Update(enterKey)
+	if has(app, "Sign in") || has(app, "Re-sign in") || !has(app, "Change API key") {
+		t.Errorf("API-key account: %v", menuLabels(app))
+	}
+}
+
+// TestMenuSectionRule checks the line between the selected row's items and
+// the screen's: it names the screen, fills the card, is drawn only when both
+// sections have items, and the cursor steps over it.
+func TestMenuSectionRule(t *testing.T) {
+	rules := func(app *App) []string {
+		var out []string
+		for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+			if body := strings.Trim(line, " │"); strings.HasPrefix(body, "── ") {
+				out = append(out, body)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		screen string
+		down   int
+		want   string // "" for a menu with one section
+	}{
+		{screen: "1"},
+		{screen: "2", want: "Accounts"},
+		{screen: "3", want: "Models"},
+		{screen: "4", want: "Routing"},
+		{screen: "6"},
+		{screen: "7", down: settingLocalKey},
+	} {
+		app := newMenuApp(t, tc.screen, tc.down)
+		app.Update(enterKey)
+		got := rules(app)
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Errorf("screen %s: a one-section menu draws a rule: %q", tc.screen, got)
+			}
+			continue
+		}
+		if len(got) != 1 || !strings.HasPrefix(got[0], "── "+tc.want+" ─") {
+			t.Errorf("screen %s: section rules %q, want one naming %s", tc.screen, got, tc.want)
+			continue
+		}
+		// The rule is as wide as the divider under the title.
+		if w, want := lipgloss.Width(got[0]), clamp(app.width-16, 36, 52)-4; w != want {
+			t.Errorf("screen %s: rule is %d cells wide, want %d", tc.screen, w, want)
+		}
+		// One step down from the last row item lands on the first screen item.
+		m := app.menu
+		for m.cursor < m.split-1 {
+			app.Update(runes("j"))
+		}
+		app.Update(runes("j"))
+		if m.cursor != m.split {
+			t.Errorf("screen %s: cursor %d after stepping over the rule, want %d", tc.screen, m.cursor, m.split)
+		}
+		if view := stripANSI(app.viewMenu()); !strings.Contains(view, "> "+m.items[m.split].label) {
+			t.Errorf("screen %s: first screen item is not selected:\n%s", tc.screen, view)
+		}
+		app.Update(runes("k"))
+		if m.cursor != m.split-1 {
+			t.Errorf("screen %s: cursor %d after stepping back, want %d", tc.screen, m.cursor, m.split-1)
+		}
+	}
+
+	// A submenu has one section.
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	pickMenuItem(t, app, "Configure sandbox")
+	if got := rules(app); len(got) != 0 {
+		t.Errorf("the sandbox submenu draws a rule: %q", got)
+	}
+}
+
+// TestMenuMarksSubmenusAndScroll checks an item that opens a second list ends
+// its line with the mark, next to its summary, and that a scrolled menu counts
+// its items and points to the side that has more.
+func TestMenuMarksSubmenusAndScroll(t *testing.T) {
+	app := newMenuApp(t, "2", 0)
+	cfg := app.srv.Config()
+	acct := cfg.FindAccount(acpAccount)
+	acct.Sandbox, acct.SandboxNetwork = "bwrap", "proxy"
+	_ = app.srv.ReloadConfig(cfg)
+	app.Update(enterKey)
+	marked := 0
+	for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+		body := menuBody(line)
+		if strings.HasSuffix(body, subMark) {
+			marked++
+			if got := strings.Join(strings.Fields(body), " "); got != "Configure sandbox bwrap · proxy "+subMark {
+				t.Errorf("marked line is %q, want Configure sandbox with its summary", body)
+			}
+		}
+	}
+	if marked != 1 {
+		t.Errorf("%d lines end with %s, want only Configure sandbox", marked, subMark)
+	}
+
+	for _, tc := range []struct {
+		mode    config.SandboxMode
+		network config.SandboxNetwork
+		want    string
+	}{
+		{"", "", "off"}, {"landlock", "", "landlock"}, {"bwrap", "", "bwrap"}, {"bwrap", "proxy", "bwrap · proxy"},
+	} {
+		got := sandboxSummary(config.AccountConfig{Sandbox: tc.mode, SandboxNetwork: tc.network})
+		if got != tc.want {
+			t.Errorf("sandboxSummary(%q, %q) = %q, want %q", tc.mode, tc.network, got, tc.want)
+		}
+	}
+
+	// At 80x24 the Accounts menu scrolls: the title counts the items and the
+	// arrows follow the window from the top to the bottom.
+	app = newMenuApp(t, "2", 0)
+	app.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	app.Update(enterKey)
+	total := len(app.menu.items)
+	title := func() string { return strings.Split(stripANSI(app.viewMenu()), "\n")[2] }
+	if want := fmt.Sprintf("1/%d ↓", total); !strings.Contains(title(), want) || strings.Contains(title(), "↑") {
+		t.Errorf("title at the top is %q, want %q", title(), want)
+	}
+	for range total / 2 {
+		app.Update(runes("j"))
+	}
+	if !strings.Contains(title(), "↑↓") {
+		t.Errorf("title in the middle is %q, want both arrows", title())
+	}
+	for range total {
+		app.Update(runes("j"))
+	}
+	if want := fmt.Sprintf("%d/%d ↑", total, total); !strings.Contains(title(), want) || strings.Contains(title(), "↓") {
+		t.Errorf("title at the bottom is %q, want %q", title(), want)
+	}
+
+	// A menu that fits shows no count.
+	app = newMenuApp(t, "2", 0)
+	app.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
+	app.Update(enterKey)
+	if got := strings.Trim(title(), " │"); got != "agy/main" {
+		t.Errorf("title of a menu that fits is %q, want agy/main alone", got)
 	}
 }

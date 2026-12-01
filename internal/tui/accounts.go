@@ -10,6 +10,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/health"
+	"github.com/bberka/agentpassage/internal/hostauth"
 	"github.com/bberka/agentpassage/internal/pool"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/sandbox"
@@ -87,13 +88,20 @@ func (a *App) accountMenu(id string) menuBuilder {
 		}
 		acct := *found
 		on, total := accountGroupedModelCounts(acct, !a.srv.Config().Catalog.ShowEffortVariants)
-		signIn := "Sign in"
-		if !isSubscription(acct) {
-			signIn = "Change API key"
+		signIn := "Change API key"
+		if isSubscription(acct) {
+			signIn = "Sign in"
+			if a.accountSignedIn(acct) {
+				signIn = "Re-sign in"
+			}
 		}
 		toggle := "Disable"
 		if !acct.Enabled {
 			toggle = "Enable"
+		}
+		expose := acct.ExposeMode
+		if expose == "" {
+			expose = config.ExposePool
 		}
 		row = []menuItem{
 			{label: "Models", value: fmt.Sprintf("%d of %d on", on, total), run: func() tea.Cmd { return a.openAccountModelsModal(acct) }},
@@ -101,49 +109,83 @@ func (a *App) accountMenu(id string) menuBuilder {
 			{label: "Test", run: func() tea.Cmd { return a.testAccount(acct) }},
 			{label: signIn, run: func() tea.Cmd { return a.signInAccount(acct) }},
 			{label: "Tools and skills", run: func() tea.Cmd { a.openAccountTools(acct); return nil }},
-			{label: "Usage limits", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
+			{label: "Custom usage limits", run: func() tea.Cmd { return a.openLimitsModal(&acct) }},
 			{label: toggle, run: func() tea.Cmd { a.toggleAccount(id); return nil }},
-			{label: "More…", sub: func() []menuItem { return a.accountMoreItems(id) }},
-			{label: "Delete", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
+			{label: "Model names", value: expose, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
+			{label: "Prefix", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
 		}
+		if isSubscription(acct) {
+			profile := "isolated"
+			if acct.UseHostProfile {
+				profile = "host login"
+			}
+			row = append(row,
+				menuItem{label: "Permissions", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
+				menuItem{label: "Host profile", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
+				menuItem{label: "Configure sandbox", value: sandboxSummary(acct), subTitle: "Sandbox", sub: func() []menuItem { return a.accountSandboxItems(id) }},
+			)
+		}
+		if acct.Kind == config.KindAPIKey && acct.LocalServer() {
+			row = append(row,
+				menuItem{label: "Start command", value: argvList(acct.StartCommand), run: func() tea.Cmd { return a.editAccountStartCommand(acct) }},
+			)
+		}
+		row = append(row,
+			menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }},
+			menuItem{label: "Delete", run: func() tea.Cmd { a.confirmDeleteAccount(acct); return nil }},
+		)
 		return row, screen
 	}
 }
 
-func (a *App) accountMoreItems(id string) []menuItem {
+// accountSignedIn reports whether a subscription account already holds a
+// login: its own profile has the agent's auth files, or it uses the host
+// profile and the host is logged in. An account whose last request was
+// refused for auth counts as signed out. Agents apx cannot check count as
+// signed out too.
+func (a *App) accountSignedIn(acct config.AccountConfig) bool {
+	for _, snap := range a.srv.Pool().Snapshots() {
+		if snap.ID == acct.ID && snap.State == pool.StateLoginNeeded {
+			return false
+		}
+	}
+	if acct.UseHostProfile {
+		_, ok := hostauth.Detect(acct.Backend, "")
+		return ok
+	}
+	dir, err := config.ProfileDir(a.srv.DataDir(), acct.Backend, acct.Name)
+	return err == nil && hostauth.ProfileHasAuth(acct.Backend, dir)
+}
+
+// accountSandboxItems is the list behind Configure sandbox.
+func (a *App) accountSandboxItems(id string) []menuItem {
 	found := a.srv.Config().FindAccount(id)
 	if found == nil {
 		return nil
 	}
 	acct := *found
-	expose := acct.ExposeMode
-	if expose == "" {
-		expose = config.ExposePool
+	return []menuItem{
+		{label: "Mode", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
+		{label: "Folders", value: folderList(acct.SandboxFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, false) }},
+		{label: "Read-only folders", value: folderList(acct.SandboxReadFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, true) }},
+		{label: "Network", value: sandboxNetworkLabel(acct), run: func() tea.Cmd { a.cycleAccountSandboxNetwork(id); return nil }},
 	}
-	items := []menuItem{
-		{label: "Model names", value: expose, run: func() tea.Cmd { a.cycleAccountExpose(id); return nil }},
-		{label: "Prefix", value: acct.EffectivePrefix(), run: func() tea.Cmd { return a.editAccountPrefix(acct) }},
+}
+
+// sandboxSummary is the sandbox mode with a set network limit after it, as
+// the account menu shows it: "off", "bwrap", "bwrap · proxy".
+func sandboxSummary(acct config.AccountConfig) string {
+	mode := string(acct.Sandbox)
+	if mode == "" {
+		mode = "off"
 	}
-	if isSubscription(acct) {
-		profile := "isolated"
-		if acct.UseHostProfile {
-			profile = "host login"
-		}
-		items = append(items,
-			menuItem{label: "Permissions", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
-			menuItem{label: "Host profile", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
-			menuItem{label: "Sandbox", value: sandboxLabel(acct), run: func() tea.Cmd { a.cycleAccountSandbox(id); return nil }},
-			menuItem{label: "Sandbox folders", value: folderList(acct.SandboxFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, false) }},
-			menuItem{label: "Sandbox read folders", value: folderList(acct.SandboxReadFolders), run: func() tea.Cmd { return a.editAccountSandboxFolders(acct, true) }},
-			menuItem{label: "Sandbox network", value: sandboxNetworkLabel(acct), run: func() tea.Cmd { a.cycleAccountSandboxNetwork(id); return nil }},
-		)
+	if acct.SandboxNetwork != "" {
+		mode += " · " + string(acct.SandboxNetwork)
 	}
-	if acct.Kind == config.KindAPIKey && acct.LocalServer() {
-		items = append(items,
-			menuItem{label: "Start command", value: argvList(acct.StartCommand), run: func() tea.Cmd { return a.editAccountStartCommand(acct) }},
-		)
+	if sandboxOS != "linux" {
+		mode += " (Linux only)"
 	}
-	return append(items, menuItem{label: "Rename", run: func() tea.Cmd { return a.editAccountName(acct) }})
+	return mode
 }
 
 // sandboxOS is the system apx runs on. The sandbox works on Linux only, and

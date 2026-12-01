@@ -271,7 +271,7 @@ func (a *App) updateHostAuthModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		_ = a.srv.ReloadConfig(cfg)
 		a.screen = ScreenAccounts
 		if firstTarget != nil {
-			a.setStatus("Kept isolated profiles — sign in fresh or press 'l' on any account.", false)
+			a.setStatus("Kept isolated profiles — sign in fresh from an account's menu.", false)
 			a.openLoginPrompt(*firstTarget)
 			return a, nil
 		}
@@ -477,7 +477,7 @@ func (a *App) updateWelcomeModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.modal = modalNone
 		if added > 0 {
 			a.screen = ScreenAccounts
-			a.setStatus(fmt.Sprintf("Added %d ACP account(s). Press 'l' to log in or 't' to test.", added), false)
+			a.setStatus(fmt.Sprintf("Added %d ACP account(s). Sign in or test them from their menu.", added), false)
 		} else {
 			a.setStatus("Setup complete. Press 'a' to add an API-key or ACP account.", false)
 		}
@@ -718,7 +718,7 @@ func (a *App) updateLoginPromptModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "s", "n", "esc", "q":
 		a.loginTarget = nil
 		a.modal = modalNone
-		a.setStatus("Skipped login for now — press 'l' on Accounts anytime.", false)
+		a.setStatus("Skipped login for now — sign in from the account's menu anytime.", false)
 	}
 	return a, nil
 }

@@ -428,7 +428,7 @@ func (a *App) settingsRows() []settingRow {
 		{"Response Cache", cacheVal, 17},
 		{"Decision Model", decVal, 18},
 		{"Wait on Quota", waitVal, 19},
-		{"Usage Limits", limitsSummary(cfg.Limits), 20},
+		{"Custom Usage Limits", limitsSummary(cfg.Limits), 20},
 	}
 	return rows
 }

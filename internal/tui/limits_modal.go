@@ -172,7 +172,7 @@ func (a *App) saveLimits() {
 		return
 	}
 	a.modal, a.limitsEditor = modalNone, nil
-	a.setStatus("Saved usage limits of "+ed.title, false)
+	a.setStatus("Saved custom usage limits of "+ed.title, false)
 }
 
 // limitsSummary is the Settings row for the default limits.
@@ -207,7 +207,7 @@ func (a *App) viewLimitsModal() string {
 	cardW := clamp(a.width-8, 60, 92)
 	innerW := cardW - 6
 	lines := []string{
-		a.styles.Title.Render("◆ Usage limits: " + ed.title),
+		a.styles.Title.Render("◆ Custom usage limits: " + ed.title),
 		a.styles.Muted.Render("How much of a long limit may be used per period. pace shares what's left until the reset."),
 		a.styles.Divider.Render(strings.Repeat("─", innerW)),
 	}
