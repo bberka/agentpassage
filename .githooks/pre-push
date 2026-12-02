@@ -1,0 +1,10 @@
+#!/bin/sh
+# Block pushes to main or master. Push a branch and open a PR.
+while read -r local_ref local_sha remote_ref remote_sha; do
+	case "$remote_ref" in
+	refs/heads/main|refs/heads/master)
+		echo "pre-push: no direct pushes to ${remote_ref#refs/heads/}. Push a branch and open a PR." >&2
+		exit 1
+		;;
+	esac
+done
