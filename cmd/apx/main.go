@@ -918,7 +918,7 @@ func cmdModels(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx models [list | fetch [account] | enable <account> <model|all> | disable <account> <model|all> | duplicates [-y]]")
+		return fmt.Errorf("usage: apx models [list | fetch [account] | enable <account> <model|all> | disable <account> <model|all> | duplicates [-y] | efforts <account> [<model|*> <levels|clear>]]")
 	}
 }
 
