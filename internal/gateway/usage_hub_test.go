@@ -3,11 +3,11 @@ package gateway
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bberka/agentpassage/assets"
 )
 
 func TestFaviconEndpointsAndUsageHubLink(t *testing.T) {
@@ -27,13 +27,8 @@ func TestFaviconEndpointsAndUsageHubLink(t *testing.T) {
 		t.Fatalf("GET /favicon.svg body missing <svg: %q", rec.Body.String())
 	}
 
-	// Keep the embedded favicon in sync with the repository logo.
-	repoLogo, err := os.ReadFile(filepath.Join("..", "..", "assets", "logo.svg"))
-	if err != nil {
-		t.Fatalf("read assets/logo.svg: %v", err)
-	}
-	if rec.Body.String() != string(repoLogo) {
-		t.Errorf("GET /favicon.svg differs from assets/logo.svg")
+	if rec.Body.String() != string(assets.LogoSVG) {
+		t.Errorf("GET /favicon.svg differs from assets.LogoSVG")
 	}
 
 	ico := httptest.NewRecorder()
