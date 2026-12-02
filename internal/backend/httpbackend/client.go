@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -327,7 +328,9 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 				Output price `json:"output"`
 			} `json:"text"`
 		} `json:"cost"`
-		Go *struct {
+		// OpenRouter says which request fields each model honors.
+		SupportedParameters []string `json:"supported_parameters"`
+		Go                  *struct {
 			Training bool `json:"training"`
 		} `json:"go"`
 	}
@@ -368,7 +371,11 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 			}
 			res.ModelMeta[id] = meta
 		}
-		if lv := presetEfforts(preset, id); len(lv) > 0 {
+		lv := presetEfforts(preset, id)
+		if len(lv) == 0 && acct.Backend == "openrouter" && slices.Contains(m.SupportedParameters, "reasoning_effort") {
+			lv = []string{"low", "medium", "high"}
+		}
+		if len(lv) > 0 {
 			if res.Efforts == nil {
 				res.Efforts = make(map[string][]string)
 			}
@@ -409,11 +416,25 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 // presetEfforts returns the reasoning levels a preset gives a model when the
 // provider's own list names none.
 func presetEfforts(p descriptors.ProviderPreset, id string) []string {
-	if slices.Contains(p.NoEfforts, id) {
-		return nil
+	for _, pat := range p.NoEfforts {
+		if ok, _ := path.Match(pat, id); ok {
+			return nil
+		}
 	}
 	if lv, ok := p.ModelEfforts[id]; ok {
 		return slices.Clone(lv)
+	}
+	pats := make([]string, 0, len(p.ModelEfforts))
+	for pat := range p.ModelEfforts {
+		if pat != "*" {
+			pats = append(pats, pat)
+		}
+	}
+	sort.Strings(pats)
+	for _, pat := range pats {
+		if ok, _ := path.Match(pat, id); ok {
+			return slices.Clone(p.ModelEfforts[pat])
+		}
 	}
 	return slices.Clone(p.ModelEfforts["*"])
 }

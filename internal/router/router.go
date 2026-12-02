@@ -145,6 +145,9 @@ func (r *Router) ListModels(includeHidden bool) []ModelEntry {
 					}
 				}
 			}
+			if c := acct.CustomEffortsFor(m); len(c) > 0 {
+				efforts = append([]string(nil), c...)
+			}
 			label := resolveAccountModelLabel(acct, m, len(efforts) > 0)
 			hideAlias := acct.IsLabelAlias(m)
 

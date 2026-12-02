@@ -312,6 +312,7 @@ type AccountConfig struct {
 	DisabledModels   []string             `toml:"disabled_models,omitempty"`  // explicitly disabled models from the catalog
 	ModelMeta        map[string]ModelMeta `toml:"model_meta,omitempty"`       // upstream model id -> what its provider's model list said
 	ModelLabels      map[string]string    `toml:"model_labels,omitempty"`     // upstream model id -> human display name (e.g. "fable" -> "Fable 5.2")
+	CustomEfforts    map[string][]string  `toml:"custom_efforts,omitempty"`   // user-set thinking levels per model id (or "*"); replace discovered ones and survive rediscovery
 	ModelEfforts     map[string][]string  `toml:"model_efforts,omitempty"`    // upstream model id (or "*" default) -> ACP thought_level options (e.g. ["low","medium","high"])
 	ExposeMode       string               `toml:"expose_mode,omitempty"`      // "pool" (default), "prefix", "both"
 	ModelPrefix      string               `toml:"model_prefix,omitempty"`     // e.g. "a-", "b-" (defaults to "<name>-")
@@ -787,6 +788,40 @@ func (a *AccountConfig) ReplaceModelEfforts(efforts map[string][]string) bool {
 		}
 	}
 	a.ModelEfforts = next
+	return true
+}
+
+// CustomEffortsFor returns the thinking levels the user set for a model, or
+// for "*" when the model has none of its own.
+func (a *AccountConfig) CustomEffortsFor(model string) []string {
+	if v := a.CustomEfforts[model]; len(v) > 0 {
+		return v
+	}
+	return a.CustomEfforts["*"]
+}
+
+// SetCustomEfforts sets the thinking levels for a model (or "*"). No levels
+// removes the entry. It reports whether anything changed.
+func (a *AccountConfig) SetCustomEfforts(model string, levels []string) bool {
+	model = strings.TrimSpace(model)
+	clean := cleanEffortValues(levels)
+	if len(clean) == 0 {
+		if _, ok := a.CustomEfforts[model]; !ok {
+			return false
+		}
+		delete(a.CustomEfforts, model)
+		if len(a.CustomEfforts) == 0 {
+			a.CustomEfforts = nil
+		}
+		return true
+	}
+	if sameStringSlice(a.CustomEfforts[model], clean) {
+		return false
+	}
+	if a.CustomEfforts == nil {
+		a.CustomEfforts = make(map[string][]string)
+	}
+	a.CustomEfforts[model] = clean
 	return true
 }
 

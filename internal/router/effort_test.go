@@ -131,3 +131,17 @@ func TestAccountModelEffortsFallback(t *testing.T) {
 		t.Fatalf("expected agy/gpt-oss-120b-medium to have no efforts, got %v", byID["agy/gpt-oss-120b-medium"].Efforts)
 	}
 }
+
+func TestCustomEffortsReplaceDiscoveredInCatalog(t *testing.T) {
+	cfg := &config.Config{Accounts: []config.AccountConfig{{
+		ID: "x", Backend: "custom", Name: "x", Kind: config.KindAPIKey, Enabled: true,
+		Models:        []string{"m"},
+		ModelEfforts:  map[string][]string{"m": {"low", "high"}},
+		CustomEfforts: map[string][]string{"m": {"max"}},
+	}}}
+	for _, m := range router.New(cfg).ListModels(false) {
+		if m.Upstream == "m" && !reflect.DeepEqual(m.Efforts, []string{"max"}) {
+			t.Fatalf("efforts = %v", m.Efforts)
+		}
+	}
+}

@@ -835,6 +835,9 @@ func formatAccountModelsSummary(acct config.AccountConfig, groupThinking bool) s
 				effs = acct.ModelEfforts["*"]
 			}
 		}
+		if c := acct.CustomEffortsFor(m); len(c) > 0 {
+			effs = c
+		}
 		if len(effs) > 0 {
 			parts = append(parts, fmt.Sprintf("%s (%s)", m, strings.Join(effs, "/")))
 		} else {

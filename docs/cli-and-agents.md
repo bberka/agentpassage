@@ -27,6 +27,8 @@ apx models fetch deepseek/main
 apx models enable deepseek/main all
 apx models disable deepseek/main deepseek-reasoner
 apx models duplicates --yes   # switch off agent models a direct account already serves
+apx models efforts deepseek/main                 # list thinking levels
+apx models efforts deepseek/main "*" high,max   # set your own (or "clear"); survives refresh
 ```
 
 ## Routing, Project Scoping & Model Fallback

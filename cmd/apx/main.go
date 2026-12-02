@@ -808,6 +808,9 @@ func cmdModels(args []string) error {
 	case "duplicates", "dupes":
 		return cmdModelsDuplicates(dataDir, cfg, args[1:])
 
+	case "efforts", "thinking":
+		return cmdModelsEfforts(dataDir, cfg, args[1:])
+
 	case "import-local":
 		return cmdModelsImportLocal(dataDir)
 
@@ -1927,5 +1930,67 @@ func cmdExportEnv(args []string) error {
 		fmt.Printf("export ANTHROPIC_BASE_URL=%q\n", anthURL)
 		fmt.Printf("export ANTHROPIC_API_KEY=%q\n", key)
 	}
+	return nil
+}
+
+const modelsEffortsUsage = `usage: apx models efforts <account> [<model|*> <low,high,...|clear>]
+Without a model, lists the thinking levels the account shows. With one, sets
+the levels for that model, or for every model of the account with "*". Levels
+you set replace discovered ones and survive a model refresh`
+
+// cmdModelsEfforts lists or sets the thinking levels shown for an account's models.
+func cmdModelsEfforts(dataDir string, cfg *config.Config, args []string) error {
+	if len(args) != 1 && len(args) != 3 {
+		return errors.New(modelsEffortsUsage)
+	}
+	find := func(c *config.Config) *config.AccountConfig {
+		for i := range c.Accounts {
+			a := &c.Accounts[i]
+			if a.ID == args[0] || a.Backend+"/"+a.Name == args[0] {
+				return a
+			}
+		}
+		return nil
+	}
+	if len(args) == 1 {
+		a := find(cfg)
+		if a == nil {
+			return fmt.Errorf("account %q not found", args[0])
+		}
+		for _, m := range a.Models {
+			src, levels := "", a.CustomEffortsFor(m)
+			if len(levels) > 0 {
+				src = " (custom)"
+			} else if levels = a.ModelEfforts[m]; len(levels) == 0 {
+				levels = a.ModelEfforts["*"]
+			}
+			if len(levels) > 0 {
+				fmt.Printf("%s: %s%s\n", m, strings.Join(levels, ", "), src)
+			}
+		}
+		return nil
+	}
+	var levels []string
+	if !strings.EqualFold(args[2], "clear") {
+		levels = strings.Split(args[2], ",")
+	}
+	var changed bool
+	saved, err := config.Update(dataDir, func(c *config.Config) error {
+		a := find(c)
+		if a == nil {
+			return fmt.Errorf("account %q not found", args[0])
+		}
+		changed = a.SetCustomEfforts(args[1], levels)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !changed {
+		fmt.Println("Nothing changed.")
+		return nil
+	}
+	gateway.NotifyRunningDaemon(saved)
+	fmt.Println("Saved.")
 	return nil
 }

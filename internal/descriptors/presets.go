@@ -36,8 +36,8 @@ type ProviderPreset struct {
 	// models of this type are listed, with the list's names and reasoning levels.
 	ModelType string `json:"model_type,omitempty"`
 	// ModelEfforts gives reasoning levels per model ID for a provider whose list
-	// names none. The key "*" covers every model not named, except those in
-	// NoEfforts.
+	// names none. A key may be an exact ID, a glob such as "gpt-5*", or "*" for
+	// every other model, except those in NoEfforts.
 	ModelEfforts map[string][]string `json:"model_efforts,omitempty"`
 	// NoEfforts lists models that take no reasoning level even under "*".
 	NoEfforts []string `json:"no_efforts,omitempty"`
@@ -162,6 +162,11 @@ func presetList() []ProviderPreset {
 				"gpt-4.1-mini",
 				"o4-mini",
 			},
+			ModelEfforts: map[string][]string{
+				"o1*": {"low", "medium", "high"}, "o3*": {"low", "medium", "high"}, "o4*": {"low", "medium", "high"},
+				"gpt-5*": {"minimal", "low", "medium", "high"},
+			},
+			NoEfforts: []string{"gpt-5-chat*"},
 		},
 		{
 			ID:        "anthropic",
@@ -185,7 +190,8 @@ func presetList() []ProviderPreset {
 				"gemini-3.5-flash-lite",
 				"gemini-3.1-flash-lite",
 			},
-			FreeTier: &FreeTier{Catch: "trains on prompts", TrainsOnPrompts: true},
+			FreeTier:     &FreeTier{Catch: "trains on prompts", TrainsOnPrompts: true},
+			ModelEfforts: map[string][]string{"gemini-2.5*": {"low", "medium", "high"}, "gemini-3*": {"low", "medium", "high"}},
 		},
 		{
 			ID:        "groq",
@@ -197,7 +203,8 @@ func presetList() []ProviderPreset {
 				"openai/gpt-oss-20b",
 				"qwen/qwen3.8-27b",
 			},
-			FreeTier: &FreeTier{Catch: "per-model daily caps"},
+			FreeTier:     &FreeTier{Catch: "per-model daily caps"},
+			ModelEfforts: map[string][]string{"openai/gpt-oss-*": {"low", "medium", "high"}},
 		},
 		{
 			ID:        "cloudflare",
@@ -238,6 +245,7 @@ func presetList() []ProviderPreset {
 				"grok-3",
 				"grok-3-mini",
 			},
+			ModelEfforts: map[string][]string{"grok-3-mini*": {"low", "high"}},
 		},
 		{
 			ID:            "comfyui",

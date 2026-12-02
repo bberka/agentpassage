@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 )
 
 // llama.cpp lists "capabilities" as an array, which must not fail the list.
@@ -48,5 +49,40 @@ func TestDeepSeekModelListGetsPresetEfforts(t *testing.T) {
 	}
 	if _, ok := res.Efforts["deepseek-chat"]; ok {
 		t.Fatalf("deepseek-chat got efforts: %v", res.Efforts)
+	}
+}
+
+// OpenRouter says per model whether it takes reasoning_effort.
+func TestOpenRouterEffortsFromSupportedParameters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"a/think","supported_parameters":["reasoning","reasoning_effort"]},{"id":"a/plain","supported_parameters":["tools"]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	acct := config.AccountConfig{ID: "openrouter-x", Backend: "openrouter", Name: "x", Kind: config.KindAPIKey,
+		BaseURL: srv.URL + "/v1", AuthStyle: config.AuthBearer}
+
+	res, err := New().DiscoverAccount(context.Background(), acct, "k")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Efforts["a/think"], []string{"low", "medium", "high"}) || len(res.Efforts["a/plain"]) != 0 {
+		t.Fatalf("efforts = %v", res.Efforts)
+	}
+}
+
+func TestPresetEffortsMatchGlobs(t *testing.T) {
+	p := descriptors.ProviderPreset{
+		ModelEfforts: map[string][]string{"gpt-5*": {"low", "high"}},
+		NoEfforts:    []string{"gpt-5-chat*"},
+	}
+	if got := presetEfforts(p, "gpt-5.2"); !slices.Equal(got, []string{"low", "high"}) {
+		t.Fatalf("gpt-5.2 = %v", got)
+	}
+	if got := presetEfforts(p, "gpt-5-chat-latest"); got != nil {
+		t.Fatalf("chat = %v", got)
+	}
+	if got := presetEfforts(p, "gpt-4o"); got != nil {
+		t.Fatalf("gpt-4o = %v", got)
 	}
 }

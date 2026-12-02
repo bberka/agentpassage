@@ -236,3 +236,22 @@ func TestImagePromptWriterRoundTrip(t *testing.T) {
 		t.Fatalf("image prompt writer = %q, want openai/gpt-4o", loaded.Images.PromptWriter)
 	}
 }
+
+func TestCustomEffortsSetAndFallBackToWildcard(t *testing.T) {
+	a := AccountConfig{}
+	if !a.SetCustomEfforts("*", []string{"Low", "high", "low"}) {
+		t.Fatal("set reported no change")
+	}
+	if got := a.CustomEffortsFor("any"); !sameStringSlice(got, []string{"low", "high"}) {
+		t.Fatalf("wildcard = %v", got)
+	}
+	a.SetCustomEfforts("m", []string{"max"})
+	if got := a.CustomEffortsFor("m"); !sameStringSlice(got, []string{"max"}) {
+		t.Fatalf("model = %v", got)
+	}
+	a.SetCustomEfforts("m", nil)
+	a.SetCustomEfforts("*", nil)
+	if a.CustomEfforts != nil {
+		t.Fatalf("not cleared: %v", a.CustomEfforts)
+	}
+}
