@@ -1,0 +1,9 @@
+#!/bin/sh
+# Block commits made directly on main or master. Work on a branch and open a PR.
+branch=$(git symbolic-ref --short -q HEAD)
+case "$branch" in
+main|master)
+	echo "pre-commit: no direct commits on $branch. Make a branch in a worktree and open a PR." >&2
+	exit 1
+	;;
+esac
