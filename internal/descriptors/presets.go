@@ -35,6 +35,12 @@ type ProviderPreset struct {
 	// ModelType is set when the provider's list gives each model a "type". Only
 	// models of this type are listed, with the list's names and reasoning levels.
 	ModelType string `json:"model_type,omitempty"`
+	// ModelEfforts gives reasoning levels per model ID for a provider whose list
+	// names none. The key "*" covers every model not named, except those in
+	// NoEfforts.
+	ModelEfforts map[string][]string `json:"model_efforts,omitempty"`
+	// NoEfforts lists models that take no reasoning level even under "*".
+	NoEfforts []string `json:"no_efforts,omitempty"`
 	// SessionHeader is the request header in which the provider wants a stable ID
 	// for each conversation. Chat requests carry it; no other provider gets it.
 	SessionHeader string `json:"session_header,omitempty"`
@@ -105,6 +111,10 @@ func presetList() []ProviderPreset {
 				"deepseek-chat",
 				"deepseek-reasoner",
 			},
+			// DeepSeek's list has no capability data. Its thinking mode takes
+			// high and max; the older chat and reasoner names take no level.
+			ModelEfforts: map[string][]string{"*": {"high", "max"}},
+			NoEfforts:    []string{"deepseek-chat", "deepseek-reasoner"},
 		},
 		{
 			ID:        "openrouter",

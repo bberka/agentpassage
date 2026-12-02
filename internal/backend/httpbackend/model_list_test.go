@@ -27,3 +27,26 @@ func TestLlamaCppModelListIsRead(t *testing.T) {
 		t.Fatalf("models = %v, err = %v", models, err)
 	}
 }
+
+// DeepSeek's list names no reasoning levels, so the preset supplies them,
+// except for the old chat and reasoner names.
+func TestDeepSeekModelListGetsPresetEfforts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek"},{"id":"deepseek-chat","object":"model","owned_by":"deepseek"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	acct := config.AccountConfig{ID: "deepseek-default", Backend: "deepseek", Name: "default", Kind: config.KindAPIKey,
+		BaseURL: srv.URL + "/v1", AuthStyle: config.AuthBearer}
+
+	res, err := New().DiscoverAccount(context.Background(), acct, "k")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Efforts["deepseek-v4-pro"], []string{"high", "max"}) {
+		t.Fatalf("efforts = %v", res.Efforts)
+	}
+	if _, ok := res.Efforts["deepseek-chat"]; ok {
+		t.Fatalf("deepseek-chat got efforts: %v", res.Efforts)
+	}
+}

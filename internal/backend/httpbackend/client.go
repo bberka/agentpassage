@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -367,6 +368,12 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 			}
 			res.ModelMeta[id] = meta
 		}
+		if lv := presetEfforts(preset, id); len(lv) > 0 {
+			if res.Efforts == nil {
+				res.Efforts = make(map[string][]string)
+			}
+			res.Efforts[id] = lv
+		}
 		if preset.ModelType == "" {
 			return
 		}
@@ -397,6 +404,18 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 	}
 	sort.Strings(res.Models)
 	return res, nil
+}
+
+// presetEfforts returns the reasoning levels a preset gives a model when the
+// provider's own list names none.
+func presetEfforts(p descriptors.ProviderPreset, id string) []string {
+	if slices.Contains(p.NoEfforts, id) {
+		return nil
+	}
+	if lv, ok := p.ModelEfforts[id]; ok {
+		return slices.Clone(lv)
+	}
+	return slices.Clone(p.ModelEfforts["*"])
 }
 
 // TestAccount checks that the endpoint and API key work with a single request.
