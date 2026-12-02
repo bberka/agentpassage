@@ -22,10 +22,10 @@ AgentPassage (`apx`) is a Go gateway that serves several AI accounts through HTT
 ## Workflow
 
 - When the user asks a question or asks what's next, answer without changing anything.
-- One writer per checkout. Give parallel writing agents their own worktree.
+- Work on a branch in your own worktree, one writer per checkout. Never edit the main checkout.
 - Search with `grep -n`, then read the line range you need. Don't print whole test files or large generated output.
 - Run `make check` before every commit.
-- Commit tested work in focused commits and push it to `main` without being asked. Subjects are imperative, at most 72 characters, with a body only to explain why. No AI co-author trailers. Never rewrite pushed history without approval.
+- Commit tested work in focused commits on the branch, push it, and open a pull request against `main`. Never push to `main` directly; the user merges. Subjects are imperative, at most 72 characters, with a body only to explain why. No AI co-author trailers. Never rewrite pushed history without approval.
 - To update the running install, use `make deploy`. It fails if the tree is dirty or unpushed, or if the new build can't load the config or isn't the one serving.
 
 ## Reporting
