@@ -1,6 +1,10 @@
 package gateway
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/bberka/agentpassage/assets"
+)
 
 func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 	period := r.URL.Query().Get("period")
@@ -18,20 +22,12 @@ func (s *Server) handleFaviconSVG(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(faviconSVG))
+	_, _ = w.Write(assets.LogoSVG)
 }
 
 func (s *Server) handleFaviconICO(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/favicon.svg", http.StatusFound)
 }
-
-const faviconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="2.5"/>
-  <path d="M16 48V29a16 16 0 0 1 32 0v19" fill="none" stroke="#58a6ff" stroke-width="5.5" stroke-linecap="round"/>
-  <path d="M27 30l8 7-8 7" fill="none" stroke="#e6edf3" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="48" cy="16" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="2"/>
-</svg>
-`
 
 const usageHubHTML = `<!doctype html>
 <html lang="en">
