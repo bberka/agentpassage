@@ -3,6 +3,7 @@ package backend
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/config"
@@ -173,4 +174,111 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 			}
 		}
 	}
+	preserveGHKeyringShim(baseEnv, overrides)
+}
+
+// preserveGHKeyringShim writes a tiny gh wrapper under <profile>/.apx-bin/gh
+// and prepends it to PATH when profile isolation disables D-Bus
+// (DBUS_SESSION_BUS_ADDRESS=disabled:). The agent itself still sees disabled
+// D-Bus so its own logins stay isolated, while gh can reach the host's Secret
+// Service keyring without exposing GH_TOKEN in the environment.
+func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if strings.TrimSpace(overrides["DBUS_SESSION_BUS_ADDRESS"]) != "disabled:" {
+		return
+	}
+	profileDir := strings.TrimSpace(overrides["HOME"])
+	if profileDir == "" {
+		return
+	}
+	if info, err := os.Stat(profileDir); err != nil || !info.IsDir() {
+		return
+	}
+
+	var hostDBus, xdgRuntime, basePath string
+	for _, kv := range baseEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "DBUS_SESSION_BUS_ADDRESS":
+			if trimmed := strings.TrimSpace(v); trimmed != "" && trimmed != "disabled:" {
+				hostDBus = trimmed
+			}
+		case "XDG_RUNTIME_DIR":
+			xdgRuntime = strings.TrimSpace(v)
+		case "PATH":
+			basePath = v
+		}
+	}
+	if hostDBus == "" && xdgRuntime != "" {
+		bus := filepath.Join(xdgRuntime, "bus")
+		if _, err := os.Stat(bus); err == nil {
+			hostDBus = "unix:path=" + bus
+		}
+	}
+	if hostDBus == "" {
+		return
+	}
+
+	curPath := basePath
+	if p, ok := overrides["PATH"]; ok {
+		curPath = p
+	}
+	shimDir := filepath.Join(profileDir, ".apx-bin")
+	realGH := findBinaryInPath("gh", curPath, shimDir)
+	if realGH == "" {
+		return
+	}
+
+	if err := os.MkdirAll(shimDir, 0o700); err != nil {
+		return
+	}
+	shimPath := filepath.Join(shimDir, "gh")
+	script := "#!/bin/sh\nexport DBUS_SESSION_BUS_ADDRESS=" + shellSingleQuote(hostDBus) +
+		"\nexec " + shellSingleQuote(realGH) + " \"$@\"\n"
+	if existing, err := os.ReadFile(shimPath); err != nil || string(existing) != script {
+		if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+			return
+		}
+	}
+	overrides["PATH"] = prependPath(curPath, shimDir)
+}
+
+func findBinaryInPath(name, pathEnv, skipDir string) string {
+	cleanSkip := filepath.Clean(skipDir)
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		cleanDir := filepath.Clean(dir)
+		if cleanDir == cleanSkip || filepath.Base(cleanDir) == ".apx-bin" {
+			continue
+		}
+		cand := filepath.Join(dir, name)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return ""
+}
+
+func prependPath(pathEnv, dir string) string {
+	if pathEnv == "" {
+		return dir
+	}
+	cleanDir := filepath.Clean(dir)
+	for _, entry := range filepath.SplitList(pathEnv) {
+		if filepath.Clean(entry) == cleanDir {
+			return pathEnv
+		}
+	}
+	return dir + string(os.PathListSeparator) + pathEnv
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
