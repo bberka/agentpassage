@@ -22,6 +22,10 @@ func TestClassifyAgentError(t *testing.T) {
 		"OAuth callback server could not start":                                 ErrKindTransient,
 		"HTTP 429: rate limit reached, try again in 5m":                         ErrKindRateLimit,
 		"RESOURCE_EXHAUSTED: quota reached":                                     ErrKindRateLimit,
+		"⚠ Weekly limit reached. Resets in 3d 4h.":                              ErrKindRateLimit,
+		"You have reached your 5-hour limit. Try again in 2h.":                  ErrKindRateLimit,
+		"Out of credits for this billing period":                                ErrKindRateLimit,
+		"context limit exceeded for this request":                               ErrKindTransient,
 	} {
 		be, ok := AsBackendError(ClassifyAgentError(errors.New(msg)))
 		if !ok || be.Kind != want {

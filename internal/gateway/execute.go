@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -179,6 +180,11 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 	chain := s.buildModelChain(primaryPlan, project, principal)
 	var lastErr error
 	var last streamResult
+	var emittedAny bool
+	var endedWithNewline bool
+	var needSep bool
+	var totalReplyLen int
+	var partialRaw strings.Builder
 
 	for _, plan := range chain {
 		tried := make(map[string]bool)
@@ -198,21 +204,34 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 			last = streamResult{account: acctName, backendID: acct.Backend, model: plan.RequestedModel}
 			tried[acct.ID] = true
 
-			emitted := false
+			emittedToolCalls := false
 			var reported *backend.Usage
-			var replyLen int
 			deltaRestorer := privSess.NewStreamRestorer()
 			reasonRestorer := privSess.NewStreamRestorer()
 			wrapped := func(ch backend.StreamChunk) error {
+				rawDelta := ch.Delta
 				ch.Delta = deltaRestorer.Push(ch.Delta)
 				ch.Reasoning = reasonRestorer.Push(ch.Reasoning)
 				if ch.FinishReason != "" {
 					ch.Delta += deltaRestorer.Flush()
 					ch.Reasoning += reasonRestorer.Flush()
 				}
+				if len(ch.ToolCalls) > 0 {
+					emittedToolCalls = true
+				}
+				if rawDelta != "" {
+					partialRaw.WriteString(rawDelta)
+				}
 				if ch.Delta != "" {
-					emitted = true
-					replyLen += len(ch.Delta)
+					if needSep {
+						if !endedWithNewline && !strings.HasPrefix(ch.Delta, "\n") {
+							ch.Delta = "\n\n" + ch.Delta
+						}
+						needSep = false
+					}
+					endedWithNewline = strings.HasSuffix(ch.Delta, "\n")
+					emittedAny = true
+					totalReplyLen += len(ch.Delta)
 				}
 				if ch.Usage != nil {
 					reported = ch.Usage
@@ -226,6 +245,18 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 			acctReq := applyRouteDefaults(req, plan.Rule)
 			acctReq.Model = plan.RequestedModel
 			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
+			if partialRaw.Len() > 0 {
+				acctReq.PartialReply = partialRaw.String()
+				if acct.Kind != config.KindACP && acct.Kind != config.KindCLI {
+					msgs := make([]backend.Message, 0, len(acctReq.Messages)+2)
+					msgs = append(msgs, acctReq.Messages...)
+					msgs = append(msgs,
+						backend.Message{Role: "assistant", Content: acctReq.PartialReply},
+						backend.Message{Role: "user", Content: backend.MidTurnContinuePrompt},
+					)
+					acctReq.Messages = msgs
+				}
+			}
 
 			callStart := time.Now()
 			var streamErr error
@@ -242,25 +273,46 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 
 			if streamErr == nil {
 				if td, tr := deltaRestorer.Flush(), reasonRestorer.Flush(); td != "" || tr != "" {
+					if td != "" {
+						if needSep && !endedWithNewline && !strings.HasPrefix(td, "\n") {
+							td = "\n\n" + td
+						}
+						needSep = false
+						endedWithNewline = strings.HasSuffix(td, "\n")
+						emittedAny = true
+						totalReplyLen += len(td)
+					}
 					_ = cb(backend.StreamChunk{Delta: td, Reasoning: tr})
 				}
 				s.pool.RecordSuccess(acct.ID)
 				s.pool.PinSession(req.SessionKey, acct.ID)
 				s.pool.RecordLatency(acct.ID, time.Since(callStart).Milliseconds())
 				s.recordPrivacyHeader(nil, privSess, plan.RequestedModel)
-				last.usage, last.replyLen, last.emitted = reported, replyLen, emitted
+				last.usage, last.replyLen, last.emitted = reported, totalReplyLen, emittedAny
 				return last, nil
 			}
 
 			planErr = streamErr
 			lastErr = streamErr
 			allowFailover := s.recordFailure(ctx, acct.ID, plan, streamErr)
-			if emitted {
-				last.usage, last.replyLen, last.emitted = reported, replyLen, true
+			canMidTurnContinue := allowFailover && !emittedToolCalls && isRateLimitError(streamErr)
+			if emittedAny && !canMidTurnContinue {
+				last.usage, last.replyLen, last.emitted = reported, totalReplyLen, true
 				return last, streamErr
 			}
 			if !allowFailover {
 				break
+			}
+			if emittedAny {
+				if td := deltaRestorer.Flush(); td != "" {
+					endedWithNewline = strings.HasSuffix(td, "\n")
+					totalReplyLen += len(td)
+					_ = cb(backend.StreamChunk{Delta: td})
+				}
+				needSep = true
+				if s.logs != nil {
+					s.logs.Info("router", fmt.Sprintf("mid-turn quota limit on %s (%s); continuing on next account", acctName, plan.RequestedModel))
+				}
 			}
 		}
 
@@ -275,7 +327,14 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 	if lastErr == nil {
 		lastErr = pool.ErrNoAvailableAccount
 	}
+	last.replyLen = totalReplyLen
+	last.emitted = emittedAny
 	return last, lastErr
+}
+
+func isRateLimitError(err error) bool {
+	be, ok := backend.AsBackendError(err)
+	return ok && be.Kind == backend.ErrKindRateLimit
 }
 
 // recordDirectUsage logs a turn that did not come over HTTP (`apx acp`). When

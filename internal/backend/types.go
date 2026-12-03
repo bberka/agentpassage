@@ -83,12 +83,16 @@ type ChatRequest struct {
 	ResumeSession *AgentSession
 	// OnSession receives the agent session a turn left usable for the next
 	// one. A turn that leaves none does not call it.
-	OnSession   func(AgentSession)
-	Messages    []Message
-	Stream      bool
-	Temperature *float64
-	MaxTokens   int
-	SessionKey  string
+	OnSession func(AgentSession)
+	Messages  []Message
+	// PartialReply holds assistant text already streamed to the caller before a
+	// mid-turn quota failover, so the next account can continue from where it
+	// stopped without altering the conversation's user-turn history hash.
+	PartialReply string
+	Stream       bool
+	Temperature  *float64
+	MaxTokens    int
+	SessionKey   string
 	// SharedSession marks a SessionKey that names an end user rather than a
 	// conversation, so a session is reused only when the history matches.
 	SharedSession bool
