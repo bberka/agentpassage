@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -258,7 +259,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 	}()
 
-	promptText := backend.FormatPrompt(req.Messages, reused)
+	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, reused), req.PartialReply)
 
 	m.mu.Lock()
 	toolMode := m.toolActivity
@@ -1897,10 +1898,12 @@ func extractTextFromContent(raw json.RawMessage) string {
 	return ""
 }
 
+var agyQuotaReplyRe = regexp.MustCompile(`(?i)(quota|(usage|weekly|daily|hourly|5[- ]?hour|rate)[ -]?limit).*(reached|exceeded|exhausted)|reached your (usage|weekly|daily|hourly|5[- ]?hour) limit|out of (quota|usage|credits)`)
+
 // isAgyQuotaReply reports whether an agent message chunk is agy's quota notice.
 // agy sends it as reply text and ends the turn normally, not as an RPC error.
 func isAgyQuotaReply(delta string) bool {
 	t := strings.TrimSpace(delta)
 	return strings.HasPrefix(t, "⚠") && len(t) < 400 && !strings.Contains(t, "\n") &&
-		strings.Contains(strings.ToLower(t), "quota reached")
+		agyQuotaReplyRe.MatchString(t)
 }

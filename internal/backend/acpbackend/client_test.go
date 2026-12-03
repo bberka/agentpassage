@@ -488,6 +488,11 @@ func TestAgyQuotaReplyBecomesRateLimitError(t *testing.T) {
 func TestIsAgyQuotaReply(t *testing.T) {
 	for text, want := range map[string]bool{
 		"\n⚠ Individual quota reached. Resets in 38m2s.\n":    true,
+		"\n⚠ Weekly limit reached. Resets in 3d 4h.\n":        true,
+		"⚠ Usage limit exceeded. Try again in 2h.":            true,
+		"⚠ You've reached your weekly limit. Resets in 4d.":   true,
+		"⚠ Out of quota. Resets in 1h.":                       true,
+		"⚠ Context limit reached.":                            false,
 		"The log says: Individual quota reached.":             false,
 		"⚠ Individual quota reached.\nHere is how to fix it.": false,
 		"⚠ This command deletes files.":                       false,
@@ -579,4 +584,63 @@ func TestSessionReplaysHistoryAfterAnotherAccountAnswers(t *testing.T) {
 	// Another conversation reusing the key starts a session of its own.
 	history = []backend.Message{{Role: "user", Content: "unrelated"}, {Role: "assistant", Content: "ok"}}
 	expect(a, "nine", "sess-5", "unrelated")
+}
+
+func TestPartialReplyContinuesWithoutBreakingSessionReuse(t *testing.T) {
+	dataDir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dataDir)
+	mgr := NewManager(dataDir, reg, nil, config.ToolActivityDrop)
+	defer mgr.Close()
+
+	acct := config.AccountConfig{
+		ID:            "partial-a",
+		Name:          "a",
+		Kind:          config.KindACP,
+		Backend:       "agy",
+		Enabled:       true,
+		CustomCommand: []string{os.Args[0], "-test.run=TestHelperACPProcess"},
+		CustomEnv: map[string]string{
+			"APX_TEST_ACP_HELPER": "1",
+			"APX_TEST_PROFILE":    "a",
+		},
+	}
+
+	history := []backend.Message{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "done first"},
+		{Role: "user", Content: "second"},
+	}
+	resp, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Messages:     history,
+		PartialReply: "halfway through second",
+		SessionKey:   "conv-partial",
+	})
+	if err != nil {
+		t.Fatalf("continuation turn: %v", err)
+	}
+	for _, want := range []string{"|sess-1|", "halfway through second", backend.MidTurnContinuePrompt} {
+		if !strings.Contains(resp.Content, want) {
+			t.Fatalf("continuation prompt missing %q: %q", want, resp.Content)
+		}
+	}
+
+	// Next normal turn must reuse sess-1 instead of replaying history, proving
+	// PartialReply did not corrupt the stored user-turn hash.
+	history = append(history,
+		backend.Message{Role: "assistant", Content: "halfway through second\n\nfinished"},
+		backend.Message{Role: "user", Content: "third"},
+	)
+	next, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Messages:   history,
+		SessionKey: "conv-partial",
+	})
+	if err != nil {
+		t.Fatalf("next turn: %v", err)
+	}
+	if !strings.Contains(next.Content, "|sess-1|") {
+		t.Fatalf("next turn did not reuse sess-1: %q", next.Content)
+	}
+	if strings.Contains(next.Content, "first") || strings.Contains(next.Content, "halfway") {
+		t.Fatalf("next turn unexpectedly replayed history: %q", next.Content)
+	}
 }

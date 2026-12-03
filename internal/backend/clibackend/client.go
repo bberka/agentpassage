@@ -315,7 +315,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 	}()
 
-	promptText := backend.FormatPrompt(req.Messages, existingSID != "")
+	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, existingSID != ""), req.PartialReply)
 	promptText += attachmentNotes(ctx, backend.PromptAttachments(req.Messages, existingSID != ""))
 	effectiveAcct := acct
 	if req.PermissionMode != "" {

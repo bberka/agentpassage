@@ -40,6 +40,28 @@ func FormatPrompt(messages []Message, reusedSession bool) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// MidTurnContinuePrompt instructs the next account to pick up a turn that
+// stopped mid-way due to a quota or rate limit.
+const MidTurnContinuePrompt = "The previous response stopped mid-way because the account reached its usage limit. Continue from where it left off without repeating completed work."
+
+// AppendContinuation appends a mid-turn continuation handoff to a rendered
+// prompt when partialReply is non-empty.
+func AppendContinuation(prompt, partialReply string) string {
+	if strings.TrimSpace(partialReply) == "" {
+		return prompt
+	}
+	var sb strings.Builder
+	if prompt != "" {
+		sb.WriteString(prompt)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("[Assistant]\n")
+	sb.WriteString(partialReply)
+	sb.WriteString("\n\n[User]\n")
+	sb.WriteString(MidTurnContinuePrompt)
+	return sb.String()
+}
+
 // SanitizeChildEnv builds a child agent's environment. It drops inherited
 // variables that point back at the apx gateway (the same CLI can be both a
 // connected client and an upstream backend, which would loop), applies extraEnv

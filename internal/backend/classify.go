@@ -14,7 +14,7 @@ var (
 	restrictedRe = regexp.MustCompile(`(?i)\b(account|organi[sz]ation|user)\b[\s:]+(\w+\s+){0,3}?(restricted|suspended|banned|disabled|deactivated|terminated)\b` +
 		`|\b(restricted|suspended|banned|disabled|terminated)\b.{0,80}\bterms of service\b` +
 		`|\bterms of service\b.{0,80}\b(restricted|suspended|banned|disabled|terminated)\b`)
-	rateLimitRe = regexp.MustCompile(`(?i)\b429\b|rate.?limit|too many requests|quota|usage limit|resource.?exhausted`)
+	rateLimitRe = regexp.MustCompile(`(?i)\b429\b|rate.?limit|too many requests|quota|(usage|weekly|daily|hourly|5[- ]?hour) limit|resource.?exhausted|out of (quota|usage|credits)`)
 	signedOutRe = regexp.MustCompile(`(?i)\b40[13]\b|unauthenticated|unauthori[sz]ed|not (logged|signed) in` +
 		`|(log|sign)[ -]?in required|please (log|sign) ?in|authentication.?(required|failed|error|fails)` +
 		`|invalid.{0,20}(api.?key|credentials|auth\w*|access token|refresh token)|(token|session|credentials?) (has |have |is )?(expired|revoked)` +
