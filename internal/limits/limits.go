@@ -30,12 +30,15 @@ const MaxDays = 30
 // Rules are the allowances of one account per period. Zero means no limit.
 // Pace replaces the weekly and monthly allowances with an even share of what
 // remains until that window resets; the numbers stay as the fallback.
+// APXOnly counts only provider quota changes observed after requests sent
+// through this apx instance, ignoring usage from other machines or tools.
 type Rules struct {
 	Days    int
 	Weekly  float64 // percentage points of the whole window
 	Monthly float64
 	Balance float64 // in the balance's currency
 	Pace    bool
+	APXOnly bool
 }
 
 // ParseDays reads a period such as "1d" or "3d".
@@ -73,7 +76,11 @@ func For(cfg *config.Config, acct config.AccountConfig) Rules {
 	if err != nil {
 		days = 1
 	}
-	return Rules{Days: days, Weekly: max(merged.Weekly, 0), Monthly: max(merged.Monthly, 0), Balance: max(merged.Balance, 0), Pace: pace}
+	apxOnly := cfg.Limits.APXOnly != nil && *cfg.Limits.APXOnly
+	if acct.Limits != nil && acct.Limits.APXOnly != nil {
+		apxOnly = *acct.Limits.APXOnly
+	}
+	return Rules{Days: days, Weekly: max(merged.Weekly, 0), Monthly: max(merged.Monthly, 0), Balance: max(merged.Balance, 0), Pace: pace, APXOnly: apxOnly}
 }
 
 func (r Rules) allowance(class string) float64 {
@@ -88,19 +95,20 @@ func (r Rules) allowance(class string) float64 {
 
 // entry is what apx remembers about one limit of one account.
 type entry struct {
-	Account     string    `json:"account"`
-	Class       string    `json:"class"`
-	Scope       string    `json:"scope,omitempty"`
-	Label       string    `json:"label"`
-	Start       time.Time `json:"start"` // local midnight the period began
-	Spent       float64   `json:"spent"`
-	Extra       float64   `json:"extra,omitempty"`        // allowed on top in this period
-	Last        float64   `json:"last"`                   // newest reading
-	WindowSpent float64   `json:"window_spent,omitempty"` // use of the current provider window today
-	WindowStart time.Time `json:"window_start,omitzero"`  // local midnight of that day
-	ResetsAt    time.Time `json:"resets_at,omitzero"`
-	At          time.Time `json:"at"` // when the newest reading was taken
-	Notified    bool      `json:"notified,omitempty"`
+	Account      string    `json:"account"`
+	Class        string    `json:"class"`
+	Scope        string    `json:"scope,omitempty"`
+	Label        string    `json:"label"`
+	Start        time.Time `json:"start"` // local midnight the period began
+	Spent        float64   `json:"spent"`
+	Extra        float64   `json:"extra,omitempty"`        // allowed on top in this period
+	Last         float64   `json:"last"`                   // newest reading
+	WindowSpent  float64   `json:"window_spent,omitempty"` // use of the current provider window today
+	WindowStart  time.Time `json:"window_start,omitzero"`  // local midnight of that day
+	ResetsAt     time.Time `json:"resets_at,omitzero"`
+	At           time.Time `json:"at"`                      // when the newest reading was taken
+	AttributedAt time.Time `json:"attributed_at,omitempty"` // latest apx activity already credited to Spent
+	Notified     bool      `json:"notified,omitempty"`
 }
 
 // Status is one limit that has an allowance.
@@ -148,14 +156,112 @@ func (s Status) Period() string {
 	return fmt.Sprintf("%d day", s.Days)
 }
 
+type modelActivity struct {
+	inFlight int
+	lastEnd  time.Time
+}
+
 // Tracker keeps the counts in limits.json, so a restart doesn't reset them.
 type Tracker struct {
-	mu   sync.Mutex
-	path string
+	mu       sync.Mutex
+	path     string
+	now      func() time.Time
+	activity map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
 }
 
 func New(dataDir string) *Tracker {
-	return &Tracker{path: filepath.Join(dataDir, "limits.json")}
+	return &Tracker{
+		path:     filepath.Join(dataDir, "limits.json"),
+		now:      time.Now,
+		activity: make(map[string]map[string]*modelActivity),
+	}
+}
+
+// BeginActivity records that this apx instance started a request on accountID
+// for upstreamModel and returns a function to call when it finishes.
+func (t *Tracker) BeginActivity(accountID, upstreamModel string) func() {
+	if t == nil || accountID == "" {
+		return func() {}
+	}
+	t.mu.Lock()
+	byModel := t.activity[accountID]
+	if byModel == nil {
+		byModel = make(map[string]*modelActivity)
+		t.activity[accountID] = byModel
+	}
+	act := byModel[upstreamModel]
+	if act == nil {
+		act = &modelActivity{}
+		byModel[upstreamModel] = act
+	}
+	act.inFlight++
+	t.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if act.inFlight > 0 {
+				act.inFlight--
+			}
+			now := t.now()
+			if now.After(act.lastEnd) {
+				act.lastEnd = now
+			}
+		})
+	}
+}
+
+// RecordActivity records a completed apx request on accountID for upstreamModel at at.
+func (t *Tracker) RecordActivity(accountID, upstreamModel string, at time.Time) {
+	if t == nil || accountID == "" || at.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	byModel := t.activity[accountID]
+	if byModel == nil {
+		byModel = make(map[string]*modelActivity)
+		t.activity[accountID] = byModel
+	}
+	act := byModel[upstreamModel]
+	if act == nil {
+		act = &modelActivity{}
+		byModel[upstreamModel] = act
+	}
+	if at.After(act.lastEnd) {
+		act.lastEnd = at
+	}
+}
+
+// attributionLag is how long after a completed apx request a delayed provider
+// quota reading may still be attributed to it when no gain was seen yet.
+const attributionLag = 2 * time.Minute
+
+func (t *Tracker) activeForLimitLocked(acct *config.AccountConfig, e *entry, checkedAt time.Time) (active bool, latestAct time.Time, inFlight bool) {
+	for model, act := range t.activity[acct.ID] {
+		if model != "" && !quota.Meters(acct.Backend, e.Scope, e.Label, model) {
+			continue
+		}
+		if act.inFlight > 0 {
+			active = true
+			inFlight = true
+			continue
+		}
+		if act.lastEnd.IsZero() || !act.lastEnd.After(e.AttributedAt) {
+			continue
+		}
+		betweenPolls := act.lastEnd.After(e.At) && !act.lastEnd.After(checkedAt.Add(time.Second))
+		withinLag := !act.lastEnd.After(e.At) && checkedAt.Sub(act.lastEnd) <= attributionLag
+		if betweenPolls || withinLag {
+			active = true
+			if act.lastEnd.After(latestAct) {
+				latestAct = act.lastEnd
+			}
+		}
+	}
+	return active, latestAct, inFlight
 }
 
 func (t *Tracker) load() (map[string]*entry, error) {
@@ -231,29 +337,45 @@ func (e *entry) rollPace(now time.Time) {
 // still count in a period that began after it.
 const lateStart = 15 * time.Minute
 
-// add counts the change from the previous reading to l.
-func (e *entry) add(l quota.LongLimit, at time.Time) {
+// add counts the change from the previous reading to l. When countSpend is
+// false (apx_only mode with no apx activity), it advances the baseline reading
+// without adding external usage to Spent.
+func (e *entry) add(l quota.LongLimit, at time.Time, countSpend bool) bool {
 	switch {
 	case e.Class == quota.ClassBalance:
 		// A top-up raises the balance and is not negative spending.
-		e.Spent += max(e.Last-l.Value, 0)
+		gain := max(e.Last-l.Value, 0)
 		e.Last = l.Value
-		return
+		if countSpend && gain > 0 {
+			e.Spent += gain
+			return true
+		}
+		return false
 	// The window reset: everything used since then is new. Providers may report
 	// the old reset time for a while, so a clear drop counts as one too.
 	case !e.ResetsAt.IsZero() && !at.Before(e.ResetsAt) && l.ResetsAt.After(e.ResetsAt.Add(time.Hour)),
 		l.Value < e.Last-0.5 && (e.ResetsAt.IsZero() || l.ResetsAt.After(e.ResetsAt.Add(time.Hour))):
+		e.Last = l.Value
+		if !countSpend {
+			e.WindowSpent = 0
+			return false
+		}
 		// The new window's use replaces today's, so the old window can't use up the new share.
 		e.Spent += l.Value
 		e.WindowSpent = l.Value
-		e.Last = l.Value
+		return l.Value > 0
 	// Without a reset a small drop is noise, so the highest reading stays.
 	case l.Value > e.Last:
 		gain := l.Value - e.Last
-		e.Spent += gain
-		e.WindowSpent += gain
 		e.Last = l.Value
+		if countSpend {
+			e.Spent += gain
+			e.WindowSpent += gain
+			return true
+		}
+		return false
 	}
+	return false
 }
 
 // paceShare is today's even share of what remains of a window until resets.
@@ -289,7 +411,7 @@ func (t *Tracker) Observe(cfg *config.Config, rep quota.Report, now time.Time) e
 		if acct == nil || q.CheckedAt.IsZero() {
 			continue
 		}
-		days := For(cfg, *acct).Days
+		rules := For(cfg, *acct)
 		for _, l := range q.LongLimits() {
 			key := strings.Join([]string{q.AccountID, l.Class, l.Scope, l.Label}, "|")
 			e := entries[key]
@@ -303,12 +425,19 @@ func (t *Tracker) Observe(cfg *config.Config, rep quota.Report, now time.Time) e
 				continue
 			}
 			e.preparePace(now)
-			if e.roll(days, now) && e.At.Before(e.Start.Add(-lateStart)) {
+			if e.roll(rules.Days, now) && e.At.Before(e.Start.Add(-lateStart)) {
 				// Use between an old reading and this period isn't counted in it.
 				e.Last = l.Value
 			}
 			e.rollPace(now)
-			e.add(l, q.CheckedAt)
+			if rules.APXOnly {
+				active, latestAct, inFlight := t.activeForLimitLocked(acct, e, q.CheckedAt)
+				if gained := e.add(l, q.CheckedAt, active); gained && !inFlight && latestAct.After(e.AttributedAt) {
+					e.AttributedAt = latestAct
+				}
+			} else {
+				e.add(l, q.CheckedAt, true)
+			}
 			e.ResetsAt, e.At = l.ResetsAt, q.CheckedAt
 			changed = true
 		}
@@ -453,8 +582,17 @@ var Fields = []string{"every", quota.ClassWeekly, quota.ClassMonthly, quota.Clas
 
 // Value returns a setting as text: "" when unset and "off" when removed.
 func Value(c config.LimitsConfig, field string) string {
-	if field == "every" {
+	switch field {
+	case "every":
 		return c.Every
+	case "apx-only", "apx_only":
+		if c.APXOnly == nil {
+			return ""
+		}
+		if *c.APXOnly {
+			return "on"
+		}
+		return "off"
 	}
 	v := *number(&c, field)
 	switch {
@@ -480,6 +618,25 @@ func number(c *config.LimitsConfig, field string) *float64 {
 // means the default. "off" removes the limit.
 func SetValue(c *config.LimitsConfig, field, text string, account bool) error {
 	text = strings.TrimSuffix(strings.TrimSpace(text), "%")
+	if field == "apx-only" || field == "apx_only" {
+		switch strings.ToLower(text) {
+		case "":
+			c.APXOnly = nil
+		case "on", "true", "1", "yes":
+			v := true
+			c.APXOnly = &v
+		case "off", "false", "0", "no":
+			if account {
+				v := false
+				c.APXOnly = &v
+			} else {
+				c.APXOnly = nil
+			}
+		default:
+			return fmt.Errorf("apx-only must be on, off, or empty")
+		}
+		return nil
+	}
 	if field == "every" {
 		if strings.EqualFold(text, "pace") {
 			c.Every = "pace"
@@ -518,6 +675,7 @@ func SetValue(c *config.LimitsConfig, field, text string, account bool) error {
 // Describe lists, in one line each, how much of every limit of an account is
 // used. An account with rules but nothing to count them against says so.
 func Describe(cfg *config.Config, acct config.AccountConfig, list []Status) []string {
+	rules := For(cfg, acct)
 	var out []string
 	for _, s := range list {
 		if s.AccountID != acct.ID {
@@ -529,12 +687,15 @@ func Describe(cfg *config.Config, acct config.AccountConfig, list []Status) []st
 		} else if s.Paced {
 			line += ", paced"
 		}
+		if rules.APXOnly {
+			line += ", apx only"
+		}
 		if s.Reached {
 			line += ", reached"
 		}
 		out = append(out, line)
 	}
-	if r := For(cfg, acct); len(out) == 0 && r.Weekly+r.Monthly+r.Balance > 0 {
+	if len(out) == 0 && rules.Weekly+rules.Monthly+rules.Balance > 0 {
 		out = append(out, "not limited: no matching limit reported by the provider yet")
 	}
 	return out

@@ -1667,6 +1667,7 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 		acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, req.UpstreamModel, acctReq.ReasoningEffort)
 
 		callStart := time.Now()
+		endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
 		var resp *backend.ChatResponse
 		var callErr error
 		switch acct.Kind {
@@ -1678,6 +1679,7 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 			apiKey, _ := s.secrets.Get(acct.ID)
 			resp, callErr = s.httpBE.Complete(ctx, acct, apiKey, acctReq)
 		}
+		endAct()
 		lease.Release()
 
 		if callErr == nil {
@@ -1827,6 +1829,7 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 			acctReq.Model = usedModel
 			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
 
+			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
 			var streamErr error
 			switch acct.Kind {
 			case config.KindACP:
@@ -1837,6 +1840,7 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 				apiKey, _ := s.secrets.Get(acct.ID)
 				streamErr = s.httpBE.Stream(r.Context(), acct, apiKey, acctReq, cb)
 			}
+			endAct()
 			lease.Release()
 
 			if streamErr == nil {

@@ -261,6 +261,7 @@ func (s *Server) executeMedia(ctx context.Context, plan *router.Plan, upstreamSu
 			return client.Do(upReq)
 		}
 
+		endAct := s.beginLimitActivity(acct.ID, plan.UpstreamModel)
 		resp, err := post()
 		if err != nil {
 			// A stopped local server with a start command is started, then asked again.
@@ -268,11 +269,13 @@ func (s *Server) executeMedia(ctx context.Context, plan *router.Plan, upstreamSu
 			if retry {
 				resp, err = post()
 			} else if startErr != nil {
+				endAct()
 				lease.Release()
 				lastErr = startErr
 				continue
 			}
 		}
+		endAct()
 		lease.Release()
 		if err != nil {
 			lastErr = err
