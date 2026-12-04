@@ -34,7 +34,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { id: "agy", cat: "acp", name: "Antigravity (agy)", meta: "agy acp · --gemini-dir", icon: acp("antigravity-acp", "#4285F4") },
   { id: "claude", cat: "acp", name: "Claude Code", meta: "claude-agent-acp", icon: si("claude", "D97757") },
   { id: "codex", cat: "acp", name: "OpenAI Codex", meta: "codex-acp", icon: acp("codex-acp", "#10A37F") },
-  { id: "gemini", cat: "acp", name: "Gemini CLI", meta: "gemini --experimental-acp", icon: si("googlegemini", "8E75B2") },
+  { id: "gemini", cat: "acp", name: "Gemini CLI", meta: "API key or Enterprise", icon: si("googlegemini", "8E75B2") },
   { id: "opencode", cat: "acp", name: "OpenCode", meta: "opencode acp", icon: acp("opencode", "#38BDF8") },
   { id: "cursor", cat: "acp", name: "Cursor Agent", meta: "cursor", icon: si("cursor", "E4E4E7") },
   { id: "pi", cat: "acp", name: "Pi Coding Agent", meta: "pi-acp", icon: acp("pi-acp", "#A78BFA") },
@@ -76,6 +76,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { id: "sigit", cat: "acp", name: "Sigit", meta: "sigit", icon: acp("sigit", "#34D399") },
   { id: "agoragentic-acp", cat: "acp", name: "Agoragentic", meta: "agoragentic-acp", icon: acp("agoragentic-acp", "#60A5FA") },
   { id: "kimi", cat: "acp", name: "Kimi CLI (legacy)", meta: "kimi acp", icon: acp("kimi", "#38BDF8") },
+  { id: "hermes", cat: "acp", name: "Hermes Agent", meta: "hermes acp", fallback: "bot" },
   { id: "custom-acp", cat: "acp", name: "Custom ACP", meta: "custom-acp · YAML", fallback: "wrench" },
 
   // CLI Providers
@@ -83,7 +84,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { id: "claude", cat: "cli", name: "Claude CLI", meta: "claude --print", icon: si("claude", "D97757") },
   { id: "codex", cat: "cli", name: "Codex CLI", meta: "codex exec", icon: acp("codex-acp", "#10A37F") },
   { id: "opencode", cat: "cli", name: "OpenCode CLI", meta: "opencode run", icon: acp("opencode", "#38BDF8") },
-  { id: "gemini", cat: "cli", name: "Gemini CLI", meta: "gemini -p", icon: si("googlegemini", "8E75B2") },
+  { id: "gemini", cat: "cli", name: "Gemini CLI", meta: "API key or Enterprise", icon: si("googlegemini", "8E75B2") },
   { id: "grok", cat: "cli", name: "Grok CLI", meta: "grok -p", icon: acp("grok-build", "#F4F4F5") },
   { id: "cursor", cat: "cli", name: "Cursor CLI", meta: "cursor-agent --print", icon: si("cursor", "E4E4E7") },
   { id: "custom-cli", cat: "cli", name: "Custom CLI", meta: "custom-cli", fallback: "terminal" },
@@ -144,5 +145,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { id: "paseo", cat: "clients", name: "Paseo", meta: "apx connect paseo", fallback: "code" },
   { id: "bb", cat: "clients", name: "GetBB (bb)", meta: "apx connect getbb", fallback: "terminal" },
   { id: "conductor", cat: "clients", name: "Conductor / Emdash / Superset", meta: "apx connect conductor", fallback: "layers" },
+  { id: "emacs", cat: "clients", name: "Emacs (agent-shell)", meta: "apx connect emacs · ACP", icon: si("gnuemacs", "7F5AB6") },
+  { id: "obsidian", cat: "clients", name: "Obsidian (Agent Client)", meta: "apx connect obsidian · ACP", icon: si("obsidian", "7C3AED") },
   { id: "agy", cat: "clients", name: "Shell / Env", meta: "OPENAI_BASE_URL / ANTHROPIC_BASE_URL", fallback: "terminal" },
 ];

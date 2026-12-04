@@ -433,6 +433,22 @@ func ListTargets() []Target {
 			Detected:    hasBin("cline"),
 		},
 		{
+			ID:          "emacs",
+			Name:        "Emacs (agent-shell)",
+			Description: "Custom ACP agent (`apx acp`) for agent-shell",
+			ConfigPath:  "",
+			AutoApply:   false,
+			Detected:    hasBin("emacs"),
+		},
+		{
+			ID:          "obsidian",
+			Name:        "Obsidian (Agent Client)",
+			Description: "Custom ACP agent (`apx acp`) for the Agent Client plugin",
+			ConfigPath:  "",
+			AutoApply:   false,
+			Detected:    hasBin("obsidian") || exists(filepath.Join(home, ".config", "obsidian")),
+		},
+		{
 			ID:          "agy",
 			Name:        "Shell / Env",
 			Description: "Shell exports (OPENAI_BASE_URL / ANTHROPIC_BASE_URL) & `apx acp`",
@@ -492,6 +508,8 @@ var targetAliases = map[string]string{
 	"ampcode":       "amp",
 	"zed-delta":     "delta",
 	"shell":         "agy",
+	"agent-shell":   "emacs",
+	"agent-client":  "obsidian",
 }
 
 func FindTarget(id string) (Target, bool) {
@@ -1612,6 +1630,38 @@ return {
 			baseURL, key, enabledCount, effectiveModels[0],
 		)
 		res.Message = "Copy Cline / Roo / Kilo settings above."
+
+	case "emacs":
+		res.Snippet = fmt.Sprintf(
+			";; init.el\n"+
+				"(require 'agent-shell)\n"+
+				"(defun apx-agent-shell-config ()\n"+
+				"  (agent-shell-make-agent-config\n"+
+				"   :identifier 'apx\n"+
+				"   :mode-line-name \"apx\"\n"+
+				"   :buffer-name \"apx\"\n"+
+				"   :shell-prompt \"apx> \"\n"+
+				"   :shell-prompt-regexp \"apx> \"\n"+
+				"   :client-maker (lambda (buffer)\n"+
+				"                   (agent-shell--make-acp-client\n"+
+				"                    :command %q\n"+
+				"                    :command-params '(\"acp\")\n"+
+				"                    :context-buffer buffer))))\n"+
+				"(add-to-list 'agent-shell-agent-configs #'apx-agent-shell-config)\n",
+			apxBin,
+		)
+		res.Message = "Add this to your Emacs config."
+
+	case "obsidian":
+		res.Snippet = fmt.Sprintf(
+			"Obsidian -> Settings -> Agent Client -> Custom agents -> add:\n"+
+				"  Agent ID:     apx\n"+
+				"  Display name: AgentPassage\n"+
+				"  Path:         %s\n"+
+				"  Arguments:    acp\n",
+			apxBin,
+		)
+		res.Message = "Enter these in the Agent Client plugin settings."
 
 	default:
 		res.Snippet = fmt.Sprintf(
