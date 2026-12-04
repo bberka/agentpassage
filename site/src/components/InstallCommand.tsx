@@ -79,7 +79,7 @@ export function InstallCommand() {
         </Button>
       </div>
 
-      <pre className="m-0 whitespace-pre-wrap break-all bg-background px-3.5 py-3 font-mono text-[12px] leading-relaxed text-foreground">
+      <pre className="m-0 whitespace-pre-wrap break-words bg-background px-4 py-3.5 font-mono text-[13px] leading-relaxed text-foreground">
         <code>{COMMANDS[tab].cmd}</code>
       </pre>
     </div>
