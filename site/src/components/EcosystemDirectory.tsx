@@ -51,17 +51,31 @@ function ItemIcon({ item }: { item: EcoItem }) {
   return (
     <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background overflow-hidden">
       {item.icon && !failed ? (
-        <img
-          src={item.icon.src}
-          alt=""
-          decoding="async"
-          onError={() => setFailed(true)}
-          className={
-            item.icon.invert
-              ? "size-4 object-contain brightness-0 invert-[0.92]"
-              : "size-4 object-contain"
-          }
-        />
+        item.icon.tint ? (
+          <span
+            aria-hidden="true"
+            className="size-4 block"
+            style={{
+              backgroundColor: item.icon.tint,
+              WebkitMaskImage: `url(${item.icon.src})`,
+              maskImage: `url(${item.icon.src})`,
+              WebkitMaskRepeat: "no-repeat",
+              maskRepeat: "no-repeat",
+              WebkitMaskPosition: "center",
+              maskPosition: "center",
+              WebkitMaskSize: "contain",
+              maskSize: "contain",
+            }}
+          />
+        ) : (
+          <img
+            src={item.icon.src}
+            alt=""
+            decoding="async"
+            onError={() => setFailed(true)}
+            className="size-4 object-contain"
+          />
+        )
       ) : (
         <FallbackIcon name={item.fallback} />
       )}
@@ -126,7 +140,7 @@ export function EcosystemDirectory() {
           </TabsList>
         </Tabs>
 
-        <div className="relative w-full md:w-64">
+        <div className="relative w-full md:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
@@ -173,7 +187,7 @@ export function EcosystemDirectory() {
                     </Badge>
                   )}
                 </div>
-                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                <p className="truncate font-mono text-xs text-muted-foreground">
                   {item.meta}
                 </p>
               </div>

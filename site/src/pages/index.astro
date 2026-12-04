@@ -77,29 +77,29 @@ const DOCS = [
       </div>
 
       <div class="grid w-full grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-4 sm:divide-y-0">
-        <div class="px-4 py-3.5">
-          <div class="font-mono text-sm font-bold text-foreground">~12 MB</div>
-          <div class="text-xs text-muted-foreground">static Go binary</div>
+        <div class="px-5 py-4">
+          <div class="font-mono text-lg font-bold text-foreground">~12 MB</div>
+          <div class="mt-0.5 text-sm text-muted-foreground">static Go binary</div>
         </div>
-        <div class="px-4 py-3.5">
-          <div class="font-mono text-sm font-bold text-foreground">46+</div>
-          <div class="text-xs text-muted-foreground">ACP registry agents</div>
+        <div class="px-5 py-4">
+          <div class="font-mono text-lg font-bold text-foreground">45+</div>
+          <div class="mt-0.5 text-sm text-muted-foreground">ACP registry agents</div>
         </div>
-        <div class="px-4 py-3.5">
-          <div class="font-mono text-sm font-bold text-foreground">18</div>
-          <div class="text-xs text-muted-foreground">HTTP &amp; local APIs</div>
+        <div class="px-5 py-4">
+          <div class="font-mono text-lg font-bold text-foreground">18</div>
+          <div class="mt-0.5 text-sm text-muted-foreground">HTTP &amp; local APIs</div>
         </div>
-        <div class="px-4 py-3.5">
-          <div class="font-mono text-sm font-bold text-foreground">35</div>
-          <div class="text-xs text-muted-foreground">IDE connectors</div>
+        <div class="px-5 py-4">
+          <div class="font-mono text-lg font-bold text-foreground">36</div>
+          <div class="mt-0.5 text-sm text-muted-foreground">IDE connectors</div>
         </div>
       </div>
     </section>
 
     <!-- Ecosystem -->
-    <section id="ecosystem" class="border-b border-border py-14 space-y-6">
+    <section id="ecosystem" class="flex flex-col gap-6 border-b border-border py-14">
       <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div class="space-y-1.5">
+        <div class="flex flex-col gap-1.5">
           <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">
             Supported ACPs, CLIs, APIs &amp; Editors
           </h2>
@@ -119,16 +119,18 @@ const DOCS = [
         </a>
       </div>
 
-      <EcosystemDirectory client:load />
+      <div class="w-full">
+        <EcosystemDirectory client:load />
+      </div>
 
-      <p class="text-xs text-muted-foreground">
-        Plus <code class="font-mono text-foreground/80">custom-acp</code>,
-        <code class="font-mono text-foreground/80">custom-cli</code>, and any custom OpenAI-compatible HTTP URL.
+      <p class="text-sm text-muted-foreground">
+        Plus <code class="font-mono text-foreground">custom-acp</code>,
+        <code class="font-mono text-foreground">custom-cli</code>, and any custom OpenAI-compatible HTTP URL.
       </p>
     </section>
 
     <!-- Architecture & Guarantees -->
-    <section id="architecture" class="border-b border-border py-14 space-y-8">
+    <section id="architecture" class="flex flex-col gap-8 border-b border-border py-14">
       <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div class="space-y-1.5">
           <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Gateway, never a harness</h2>
@@ -246,7 +248,7 @@ const DOCS = [
     </section>
 
     <!-- Documentation -->
-    <section id="docs" class="py-14 space-y-6">
+    <section id="docs" class="flex flex-col gap-6 py-14">
       <div class="space-y-1.5">
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Documentation</h2>
         <p class="text-sm text-muted-foreground">
