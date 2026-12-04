@@ -1,0 +1,265 @@
+---
+import Layout from "@/layouts/Layout.astro";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ArrowLeft, Building2, Check, Cloud, Globe, Minus, Terminal, X } from "lucide-react";
+
+type CellStatus = "yes" | "part" | "no";
+interface Cell {
+  status: CellStatus;
+  label: string;
+  note?: string;
+}
+interface Row {
+  cap: string;
+  apx: Cell;
+  cliproxy: Cell;
+  litellm: Cell;
+  openrouter: Cell;
+  direct: Cell;
+}
+
+const ROWS: Row[] = [
+  {
+    cap: "Runtime & footprint",
+    apx: { status: "yes", label: "~12 MB Go binary", note: "Zero deps; Linux, macOS, Windows" },
+    cliproxy: { status: "yes", label: "Go binary", note: "Web management UI" },
+    litellm: { status: "part", label: "Python / Docker", note: "Postgres / Redis for full stack" },
+    openrouter: { status: "yes", label: "Hosted SaaS", note: "No local install" },
+    direct: { status: "yes", label: "Native tools", note: "Separate config per tool" },
+  },
+  {
+    cap: "Native ACP stdio bridge",
+    apx: { status: "yes", label: "apx acp", note: "T3 Code, Zed, Delta, JetBrains, Neovim" },
+    cliproxy: { status: "no", label: "HTTP only" },
+    litellm: { status: "no", label: "HTTP only" },
+    openrouter: { status: "no", label: "HTTP only" },
+    direct: { status: "part", label: "1 account / agent", note: "No pooling or failover" },
+  },
+  {
+    cap: "Real official CLIs (no spoofing)",
+    apx: { status: "yes", label: "46+ ACP + 8 CLIs", note: "Isolated profiles, real binaries" },
+    cliproxy: { status: "part", label: "OAuth / proxy", note: "Emulates upstream protocols" },
+    litellm: { status: "no", label: "API keys only" },
+    openrouter: { status: "no", label: "API billing only" },
+    direct: { status: "yes", label: "Official CLIs" },
+  },
+  {
+    cap: "Primary-first failover & mid-turn continue",
+    apx: { status: "yes", label: "Built-in", note: "Reset parsing + mid-turn handoff" },
+    cliproxy: { status: "part", label: "Account rotation", note: "No mid-turn ACP continuation" },
+    litellm: { status: "part", label: "API retries", note: "HTTP-level fallbacks" },
+    openrouter: { status: "part", label: "Provider fallbacks", note: "Per-request routing" },
+    direct: { status: "no", label: "Manual switch" },
+  },
+  {
+    cap: "Quota rationing, pace & apx_only",
+    apx: { status: "yes", label: "Built-in", note: "Ignore external PC usage" },
+    cliproxy: { status: "no", label: "No" },
+    litellm: { status: "part", label: "Spend budgets", note: "USD/token caps for teams" },
+    openrouter: { status: "part", label: "Credit caps", note: "Per-key USD limits" },
+    direct: { status: "no", label: "No" },
+  },
+  {
+    cap: "Keyboard TUI + headless CLI",
+    apx: { status: "yes", label: "Both", note: "Works over SSH + --json" },
+    cliproxy: { status: "part", label: "Web UI + API" },
+    litellm: { status: "part", label: "Web UI + YAML" },
+    openrouter: { status: "part", label: "Web dashboard" },
+    direct: { status: "part", label: "Per-tool CLI" },
+  },
+  {
+    cap: "Reversible privacy redaction",
+    apx: { status: "yes", label: "Streaming-safe", note: "Redacts & restores placeholders" },
+    cliproxy: { status: "no", label: "No" },
+    litellm: { status: "part", label: "Guardrail hooks", note: "Needs Presidio / plugins" },
+    openrouter: { status: "no", label: "No" },
+    direct: { status: "no", label: "No" },
+  },
+  {
+    cap: "Local models + idle-stop",
+    apx: { status: "yes", label: "Ollama, LM Studio, llama.cpp, vLLM" },
+    cliproxy: { status: "part", label: "OpenAI-compat" },
+    litellm: { status: "yes", label: "Supported" },
+    openrouter: { status: "no", label: "Cloud only" },
+    direct: { status: "part", label: "Manual" },
+  },
+  {
+    cap: "IDE & CLI connectors",
+    apx: { status: "yes", label: "35 connectors", note: "Preview-and-confirm diffs" },
+    cliproxy: { status: "no", label: "Manual config" },
+    litellm: { status: "no", label: "Manual config" },
+    openrouter: { status: "no", label: "Manual config" },
+    direct: { status: "no", label: "N/A" },
+  },
+  {
+    cap: "Enterprise SSO / multi-tenant RBAC",
+    apx: { status: "no", label: "Scoped keys only", note: "Personal & small-team focus" },
+    cliproxy: { status: "no", label: "API keys" },
+    litellm: { status: "yes", label: "Full enterprise", note: "SSO, teams, audit DB" },
+    openrouter: { status: "part", label: "Org accounts" },
+    direct: { status: "part", label: "Per vendor" },
+  },
+];
+---
+
+<Layout
+  title="Compare AgentPassage (apx) vs CLIProxyAPI, LiteLLM & OpenRouter"
+  description="Honest side-by-side comparison of AgentPassage (apx) against CLIProxyAPI, LiteLLM Proxy, OpenRouter, and direct CLI/IDE logins."
+  canonical="https://agentpassage.bbay.dev/compare/"
+  activeNav="compare"
+>
+  <main class="mx-auto max-w-6xl px-4 sm:px-6">
+    <section class="border-b border-border py-12 space-y-4">
+      <a
+        href="/"
+        class="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft className="size-3.5" />
+        Back to AgentPassage
+      </a>
+      <h1 class="text-3xl font-extrabold tracking-tight sm:text-4xl">
+        How AgentPassage compares
+      </h1>
+      <p class="max-w-2xl text-base text-muted-foreground">
+        <code class="font-mono text-foreground">apx</code> is built for developers running multiple
+        AI subscriptions, ACP agents, and API keys locally from one lightweight binary. Here is where
+        it wins &mdash; and where another tool is the better fit.
+      </p>
+    </section>
+
+    <section class="border-b border-border py-12 space-y-5">
+      <div class="space-y-1">
+        <h2 class="text-2xl font-bold tracking-tight">Feature comparison</h2>
+        <p class="text-sm text-muted-foreground">
+          Swipe horizontally on narrow screens to compare all five options.
+        </p>
+      </div>
+
+      <div class="overflow-x-auto rounded-xl border border-border bg-card">
+        <table class="w-full min-w-[780px] border-collapse text-left text-sm">
+          <thead>
+            <tr class="border-b border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+              <th class="w-52 border-r border-border px-4 py-3 font-medium">Capability</th>
+              <th class="border-r border-border bg-primary/10 px-4 py-3 font-semibold text-foreground">
+                AgentPassage (apx)
+              </th>
+              <th class="border-r border-border px-4 py-3 font-medium">CLIProxyAPI</th>
+              <th class="border-r border-border px-4 py-3 font-medium">LiteLLM Proxy</th>
+              <th class="border-r border-border px-4 py-3 font-medium">OpenRouter</th>
+              <th class="px-4 py-3 font-medium">Direct CLIs / IDEs</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            {ROWS.map((row) => {
+              const cells = [
+                { cell: row.apx, hi: true },
+                { cell: row.cliproxy, hi: false },
+                { cell: row.litellm, hi: false },
+                { cell: row.openrouter, hi: false },
+                { cell: row.direct, hi: false },
+              ];
+              return (
+                <tr>
+                  <th class="border-r border-border px-4 py-3.5 align-top font-semibold text-foreground">
+                    {row.cap}
+                  </th>
+                  {cells.map(({ cell, hi }, idx) => (
+                    <td
+                      class:list={[
+                        "px-4 py-3.5 align-top",
+                        idx < cells.length - 1 && "border-r border-border",
+                        hi && "bg-primary/[0.04]",
+                      ]}
+                    >
+                      <div
+                        class:list={[
+                          "inline-flex items-center gap-1.5 font-medium",
+                          cell.status === "yes" && "text-emerald-400",
+                          cell.status === "part" && "text-amber-400",
+                          cell.status === "no" && "text-muted-foreground",
+                        ]}
+                      >
+                        {cell.status === "yes" && <Check className="size-3.5 shrink-0" />}
+                        {cell.status === "part" && <Minus className="size-3.5 shrink-0" />}
+                        {cell.status === "no" && <X className="size-3.5 shrink-0" />}
+                        <span>{cell.label}</span>
+                      </div>
+                      {cell.note && (
+                        <div class="mt-0.5 text-xs text-muted-foreground">{cell.note}</div>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="py-12 space-y-5">
+      <div class="space-y-1">
+        <h2 class="text-2xl font-bold tracking-tight">When to choose another tool</h2>
+        <p class="text-sm text-muted-foreground">Pick the tool that matches your actual setup.</p>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Terminal className="size-4 text-primary" />
+              Choose AgentPassage (apx)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            You use multiple AI subscriptions (Claude, Codex, Antigravity, Gemini, etc.) and API keys
+            across ACP editors like T3 Code or Zed, want a single static binary with a TUI, and want
+            primary-first failover with real quota rationing.
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Globe className="size-4 text-primary" />
+              Choose CLIProxyAPI
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            You prefer a browser-based management dashboard and only need HTTP OpenAI/Anthropic
+            proxying without native <code class="font-mono text-foreground">apx acp</code> stdio
+            integration. Note: <code class="font-mono text-foreground">apx</code> also exposes
+            CLIProxyAPI-compatible <code class="font-mono text-foreground">/v0/management/*</code>
+            and <code class="font-mono text-foreground">/usage</code> endpoints.
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Building2 className="size-4 text-primary" />
+              Choose LiteLLM Proxy
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            You are operating a shared company gateway with SSO, multi-tenant team budgets, Postgres
+            audit logging, and purely API-key-billed cloud providers.
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Cloud className="size-4 text-primary" />
+              Choose OpenRouter
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            You don&apos;t want to run anything locally, don&apos;t need to pool existing CLI/ACP
+            subscriptions, and prefer one pay-per-token cloud bill across model providers.
+          </CardContent>
+        </Card>
+      </div>
+    </section>
+  </main>
+</Layout>

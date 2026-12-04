@@ -3,3 +3,6 @@
 /dist/
 *.test
 *.out
+site/node_modules/
+site/dist/
+site/.astro/
