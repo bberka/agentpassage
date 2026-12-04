@@ -80,6 +80,7 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 	}
 	if acct.Sandbox == "" {
 		preserveHostCLIConfig(baseEnv, overrides)
+		preserveGHKeyringShim(baseEnv, overrides)
 	}
 	overrides["APX_IN_CHILD"] = "1"
 	overrides["APX_CHILD_BACKEND"] = acct.Backend
@@ -174,11 +175,10 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 			}
 		}
 	}
-	preserveGHKeyringShim(baseEnv, overrides)
 }
 
-// preserveGHKeyringShim writes a tiny gh wrapper under <profile>/.apx-bin/gh
-// and prepends it to PATH when profile isolation disables D-Bus
+// preserveGHKeyringShim writes a tiny gh wrapper under <cache>/apx/bin/gh and
+// prepends it to PATH when profile isolation disables D-Bus
 // (DBUS_SESSION_BUS_ADDRESS=disabled:). The agent itself still sees disabled
 // D-Bus so its own logins stay isolated, while gh can reach the host's Secret
 // Service keyring without exposing GH_TOKEN in the environment.
@@ -189,21 +189,18 @@ func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
 	if strings.TrimSpace(overrides["DBUS_SESSION_BUS_ADDRESS"]) != "disabled:" {
 		return
 	}
-	profileDir := strings.TrimSpace(overrides["HOME"])
-	if profileDir == "" {
-		return
-	}
-	if info, err := os.Stat(profileDir); err != nil || !info.IsDir() {
-		return
-	}
 
-	var hostDBus, xdgRuntime, basePath string
+	var hostHome, hostCache, hostDBus, xdgRuntime, basePath string
 	for _, kv := range baseEnv {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
 		switch k {
+		case "HOME":
+			hostHome = strings.TrimSpace(v)
+		case "XDG_CACHE_HOME":
+			hostCache = strings.TrimSpace(v)
 		case "DBUS_SESSION_BUS_ADDRESS":
 			if trimmed := strings.TrimSpace(v); trimmed != "" && trimmed != "disabled:" {
 				hostDBus = trimmed
@@ -224,11 +221,25 @@ func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
 		return
 	}
 
+	var shimDir string
+	switch {
+	case hostCache != "":
+		if info, err := os.Stat(hostCache); err == nil && info.IsDir() {
+			shimDir = filepath.Join(hostCache, "apx", "bin")
+		}
+	case hostHome != "":
+		if info, err := os.Stat(hostHome); err == nil && info.IsDir() {
+			shimDir = filepath.Join(hostHome, ".cache", "apx", "bin")
+		}
+	}
+	if shimDir == "" {
+		return
+	}
+
 	curPath := basePath
 	if p, ok := overrides["PATH"]; ok {
 		curPath = p
 	}
-	shimDir := filepath.Join(profileDir, ".apx-bin")
 	realGH := findBinaryInPath("gh", curPath, shimDir)
 	if realGH == "" {
 		return
@@ -255,7 +266,7 @@ func findBinaryInPath(name, pathEnv, skipDir string) string {
 			continue
 		}
 		cleanDir := filepath.Clean(dir)
-		if cleanDir == cleanSkip || filepath.Base(cleanDir) == ".apx-bin" {
+		if cleanDir == cleanSkip || (filepath.Base(cleanDir) == "bin" && filepath.Base(filepath.Dir(cleanDir)) == "apx") {
 			continue
 		}
 		cand := filepath.Join(dir, name)

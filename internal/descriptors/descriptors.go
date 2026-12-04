@@ -66,23 +66,23 @@ func BuiltInACP() []ACPDescriptor {
 			Command:     []string{"agy", "acp"},
 			// NOTE: On Linux, agy's ChainedAuth checks the shared desktop D-Bus keyring first,
 			// which would make all agy accounts overwrite and share a single Google login!
-			// Setting AGY_ACP_FORCE_FILE_STORAGE=1 + DBUS_SESSION_BUS_ADDRESS=disabled: forces
-			// per-profile file-backed credentials under HOME={profile}/.gemini/antigravity-cli
-			// so each Google account (Free, Plus, Pro, Ultra) stays genuinely isolated AND
-			// shares the exact same directory with `agy --print /usage`.
-			ProfileArgs: []string{"--app-data-dir", "antigravity-cli"},
+			// Passing --gemini-dir {profile}/.gemini keeps each account's auth, sessions,
+			// settings, and skills under {profile}/.gemini/antigravity-cli (matching
+			// `agy --print /usage`) without overriding HOME or XDG_CONFIG_HOME, so tools
+			// the agent spawns (wrangler, aws, git, etc.) keep using the user's real home.
+			// AGY_ACP_FORCE_FILE_STORAGE=1 + DBUS_SESSION_BUS_ADDRESS=disabled: keep agy
+			// off the shared desktop keyring.
+			ProfileArgs: []string{"--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			ProfileEnv: map[string]string{
-				"HOME":                       "{profile}",
-				"XDG_CONFIG_HOME":            "{profile}/.config",
 				"AGY_ACP_FORCE_FILE_STORAGE": "1",
 				"DBUS_SESSION_BUS_ADDRESS":   "disabled:",
 			},
-			Login:       []string{"agy", "acp", "--login", "--app-data-dir", "antigravity-cli"},
+			Login:       []string{"agy", "acp", "--login", "--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			InstallNote: "Install Google Antigravity CLI (agy) from your Antigravity installer.",
 			DefaultModels: []string{
 				"default",
 			},
-			TermsNote: "Runs the official agy CLI over ACP with isolated HOME and unique app-data-dir per account.",
+			TermsNote: "Runs the official agy CLI over ACP with an isolated --gemini-dir per account.",
 			BuiltIn:   true,
 		},
 		{

@@ -146,7 +146,6 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 		t.Skip("POSIX shell shim not used on Windows")
 	}
 	hostHome := t.TempDir()
-	profile := t.TempDir()
 	binDir := t.TempDir()
 	fakeGH := filepath.Join(binDir, "gh")
 	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\nprintf '%s|%s' \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\"\n"), 0o755); err != nil {
@@ -159,9 +158,9 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 		"PATH=" + binDir + ":/usr/bin:/bin",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
 	}
+	// agy ACP disables D-Bus without overriding HOME.
 	extraEnv := []string{
-		"HOME=" + profile,
-		"XDG_CONFIG_HOME=" + filepath.Join(profile, ".config"),
+		"AGY_ACP_FORCE_FILE_STORAGE=1",
 		"DBUS_SESSION_BUS_ADDRESS=disabled:",
 	}
 
@@ -169,7 +168,10 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	if dbus, _ := envLookup(got, "DBUS_SESSION_BUS_ADDRESS"); dbus != "disabled:" {
 		t.Fatalf("child env DBUS_SESSION_BUS_ADDRESS = %q, want disabled:", dbus)
 	}
-	shimDir := filepath.Join(profile, ".apx-bin")
+	if home, _ := envLookup(got, "HOME"); home != hostHome {
+		t.Fatalf("child env HOME = %q, want %q", home, hostHome)
+	}
+	shimDir := filepath.Join(hostHome, ".cache", "apx", "bin")
 	pathVal, _ := envLookup(got, "PATH")
 	if !strings.HasPrefix(pathVal, shimDir+string(os.PathListSeparator)) {
 		t.Fatalf("PATH = %q, want prefix %q", pathVal, shimDir)
@@ -191,13 +193,13 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	if err := os.WriteFile(busFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	profile2 := t.TempDir()
+	hostHome2 := t.TempDir()
 	got2 := SanitizeChildEnv(
-		[]string{"HOME=" + hostHome, "PATH=" + binDir + ":/usr/bin:/bin", "XDG_RUNTIME_DIR=" + rtDir},
-		[]string{"HOME=" + profile2, "DBUS_SESSION_BUS_ADDRESS=disabled:"},
+		[]string{"HOME=" + hostHome2, "PATH=" + binDir + ":/usr/bin:/bin", "XDG_RUNTIME_DIR=" + rtDir},
+		[]string{"DBUS_SESSION_BUS_ADDRESS=disabled:"},
 		acct,
 	)
-	cmd2 := exec.Command(filepath.Join(profile2, ".apx-bin", "gh"), "pr", "list")
+	cmd2 := exec.Command(filepath.Join(hostHome2, ".cache", "apx", "bin", "gh"), "pr", "list")
 	cmd2.Env = got2
 	out2, err := cmd2.Output()
 	if err != nil {
@@ -208,13 +210,17 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	}
 
 	// Sandboxed accounts must not get a D-Bus shim.
-	profileSB := t.TempDir()
+	hostHomeSB := t.TempDir()
 	sandboxAcct := config.AccountConfig{ID: "agy-sb", Backend: "agy", Sandbox: config.SandboxMode("landlock")}
-	gotSB := SanitizeChildEnv(baseEnv, []string{"HOME=" + profileSB, "DBUS_SESSION_BUS_ADDRESS=disabled:"}, sandboxAcct)
-	if _, err := os.Stat(filepath.Join(profileSB, ".apx-bin", "gh")); !os.IsNotExist(err) {
+	gotSB := SanitizeChildEnv(
+		[]string{"HOME=" + hostHomeSB, "PATH=" + binDir + ":/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"},
+		[]string{"DBUS_SESSION_BUS_ADDRESS=disabled:"},
+		sandboxAcct,
+	)
+	if _, err := os.Stat(filepath.Join(hostHomeSB, ".cache", "apx", "bin", "gh")); !os.IsNotExist(err) {
 		t.Fatalf("sandboxed account should not get gh shim")
 	}
-	if p, _ := envLookup(gotSB, "PATH"); strings.Contains(p, ".apx-bin") {
-		t.Fatalf("sandboxed PATH should not contain .apx-bin: %q", p)
+	if p, _ := envLookup(gotSB, "PATH"); strings.Contains(p, filepath.Join("apx", "bin")) {
+		t.Fatalf("sandboxed PATH should not contain apx/bin: %q", p)
 	}
 }
