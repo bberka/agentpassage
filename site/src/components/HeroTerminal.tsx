@@ -26,7 +26,7 @@ export function HeroTerminal() {
             </TabsTrigger>
           </TabsList>
           <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
-            127.0.0.1:8787
+            example output
           </span>
         </div>
 
@@ -48,21 +48,18 @@ export function HeroTerminal() {
             {"\n"}
             {"  "}agy/backup{"       "}
             <span className="text-emerald-400">ready</span>   weekly  19%{"       "}
-            <span className="text-zinc-500">auto-continue</span>
             {"\n"}
             {"  "}codex/pro{"        "}
             <span className="text-emerald-400">ready</span>   5h  9%   7d 22%
             {"\n"}
             {"  "}deepseek/api{"     "}
             <span className="text-emerald-400">ready</span>   $14.80 left{"       "}
-            <span className="text-zinc-500">round-robin</span>
             {"\n"}
             {"  "}ollama/local{"     "}
             <span className="text-emerald-400">ready</span>   local{"             "}
-            <span className="text-zinc-500">idle-stop</span>
             {"\n\n"}
             <span className="text-zinc-500">
-              a add  l limits  r routing  u usage  c connect  q quit
+              enter models  a add account  ? help  q quit
             </span>
           </pre>
         </TabsContent>

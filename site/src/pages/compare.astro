@@ -22,7 +22,7 @@ const ROWS: Row[] = [
   {
     cap: "Runtime & footprint",
     apx: { status: "yes", label: "~12 MB Go binary", note: "Zero deps; Linux, macOS, Windows" },
-    cliproxy: { status: "yes", label: "Go binary", note: "Web management UI" },
+    cliproxy: { status: "yes", label: "Go binary", note: "Web UI and TUI" },
     litellm: { status: "part", label: "Python / Docker", note: "Postgres / Redis for full stack" },
     openrouter: { status: "yes", label: "Hosted SaaS", note: "No local install" },
     direct: { status: "yes", label: "Native tools", note: "Separate config per tool" },
@@ -38,15 +38,15 @@ const ROWS: Row[] = [
   {
     cap: "Real official CLIs (no spoofing)",
     apx: { status: "yes", label: "46+ ACP + 8 CLIs", note: "Isolated profiles, real binaries" },
-    cliproxy: { status: "part", label: "OAuth / proxy", note: "Emulates upstream protocols" },
-    litellm: { status: "no", label: "API keys only" },
+    cliproxy: { status: "part", label: "OAuth proxy", note: "Presents itself as the official CLI" },
+    litellm: { status: "part", label: "Subscription sign-in", note: "Claude Code, Codex, Copilot, Cursor" },
     openrouter: { status: "no", label: "API billing only" },
     direct: { status: "yes", label: "Official CLIs" },
   },
   {
     cap: "Primary-first failover & mid-turn continue",
     apx: { status: "yes", label: "Built-in", note: "Reset parsing + mid-turn handoff" },
-    cliproxy: { status: "part", label: "Account rotation", note: "No mid-turn ACP continuation" },
+    cliproxy: { status: "part", label: "Rotation or fill-first", note: "Retries with cooldown" },
     litellm: { status: "part", label: "API retries", note: "HTTP-level fallbacks" },
     openrouter: { status: "part", label: "Provider fallbacks", note: "Per-request routing" },
     direct: { status: "no", label: "Manual switch" },
@@ -54,15 +54,15 @@ const ROWS: Row[] = [
   {
     cap: "Quota rationing, pace & apx_only",
     apx: { status: "yes", label: "Built-in", note: "Ignore external PC usage" },
-    cliproxy: { status: "no", label: "No" },
-    litellm: { status: "part", label: "Spend budgets", note: "USD/token caps for teams" },
+    cliproxy: { status: "no", label: "No budgets", note: "Cools down exhausted accounts" },
+    litellm: { status: "part", label: "Spend budgets", note: "Per key and team" },
     openrouter: { status: "part", label: "Credit caps", note: "Per-key USD limits" },
     direct: { status: "no", label: "No" },
   },
   {
     cap: "Keyboard TUI + headless CLI",
     apx: { status: "yes", label: "Both", note: "Works over SSH + --json" },
-    cliproxy: { status: "part", label: "Web UI + API" },
+    cliproxy: { status: "yes", label: "TUI + web UI" },
     litellm: { status: "part", label: "Web UI + YAML" },
     openrouter: { status: "part", label: "Web dashboard" },
     direct: { status: "part", label: "Per-tool CLI" },
@@ -71,8 +71,8 @@ const ROWS: Row[] = [
     cap: "Reversible privacy redaction",
     apx: { status: "yes", label: "Streaming-safe", note: "Redacts & restores placeholders" },
     cliproxy: { status: "no", label: "No" },
-    litellm: { status: "part", label: "Guardrail hooks", note: "Needs Presidio / plugins" },
-    openrouter: { status: "no", label: "No" },
+    litellm: { status: "part", label: "Guardrails", note: "Presidio PII masking" },
+    openrouter: { status: "part", label: "Guardrails", note: "Sensitive-info detection" },
     direct: { status: "no", label: "No" },
   },
   {
@@ -84,17 +84,17 @@ const ROWS: Row[] = [
     direct: { status: "part", label: "Manual" },
   },
   {
-    cap: "Image gen & built-in MCP tool",
-    apx: { status: "yes", label: "generate_image MCP + /v1/images", note: "Local ComfyUI & cloud image models" },
-    cliproxy: { status: "no", label: "No MCP tool" },
-    litellm: { status: "part", label: "/v1/images only", note: "No built-in agent MCP server" },
-    openrouter: { status: "part", label: "Cloud API only" },
+    cap: "Image generation",
+    apx: { status: "yes", label: "/v1/images + MCP tool", note: "generate_image for agents" },
+    cliproxy: { status: "yes", label: "/v1/images" },
+    litellm: { status: "yes", label: "/v1/images", note: "Also has an MCP gateway" },
+    openrouter: { status: "yes", label: "Images API" },
     direct: { status: "no", label: "Manual MCP setup" },
   },
   {
     cap: "IDE & CLI connectors",
-    apx: { status: "yes", label: "35 connectors", note: "Preview-and-confirm diffs" },
-    cliproxy: { status: "no", label: "Manual config" },
+    apx: { status: "yes", label: "35 connectors", note: "Preview, then confirm" },
+    cliproxy: { status: "part", label: "Setup guides" },
     litellm: { status: "no", label: "Manual config" },
     openrouter: { status: "no", label: "Manual config" },
     direct: { status: "no", label: "N/A" },
@@ -103,7 +103,7 @@ const ROWS: Row[] = [
     cap: "Enterprise SSO / multi-tenant RBAC",
     apx: { status: "no", label: "Scoped keys only", note: "Personal & small-team focus" },
     cliproxy: { status: "no", label: "API keys" },
-    litellm: { status: "yes", label: "Full enterprise", note: "SSO, teams, audit DB" },
+    litellm: { status: "yes", label: "Yes", note: "SSO and audit logs are paid" },
     openrouter: { status: "part", label: "Org accounts" },
     direct: { status: "part", label: "Per vendor" },
   },
@@ -112,7 +112,7 @@ const ROWS: Row[] = [
 
 <Layout
   title="Compare AgentPassage (apx) vs CLIProxyAPI, LiteLLM & OpenRouter"
-  description="Honest side-by-side comparison of AgentPassage (apx) against CLIProxyAPI, LiteLLM Proxy, OpenRouter, and direct CLI/IDE logins."
+  description="Side-by-side comparison of AgentPassage (apx) against CLIProxyAPI, LiteLLM Proxy, OpenRouter, and direct CLI/IDE logins."
   canonical="https://agentpassage.bbay.dev/compare/"
   activeNav="compare"
 >
@@ -125,22 +125,19 @@ const ROWS: Row[] = [
         <ArrowLeft className="size-3.5" />
         Back to AgentPassage
       </a>
-      <h1 class="text-3xl font-extrabold tracking-tight sm:text-4xl">
+      <h1 class="text-3xl font-bold tracking-tight sm:text-4xl">
         How AgentPassage compares
       </h1>
       <p class="max-w-2xl text-base text-muted-foreground">
         <code class="font-mono text-foreground">apx</code> is built for developers running multiple
-        AI subscriptions, ACP agents, and API keys locally from one lightweight binary. Here is where
-        it wins &mdash; and where another tool is the better fit.
+        AI subscriptions, ACP agents, and API keys from one binary. Here is where
+        it differs, and where another tool is the better fit. Other tools change often; check their docs.
       </p>
     </section>
 
     <section class="flex flex-col gap-5 border-b border-border py-12">
       <div class="space-y-1">
         <h2 class="text-2xl font-bold tracking-tight">Feature comparison</h2>
-        <p class="text-sm text-muted-foreground">
-          Swipe horizontally on narrow screens to compare all five options.
-        </p>
       </div>
 
       <div class="overflow-x-auto rounded-xl border border-border bg-card">
@@ -208,7 +205,6 @@ const ROWS: Row[] = [
     <section class="flex flex-col gap-5 py-12">
       <div class="space-y-1">
         <h2 class="text-2xl font-bold tracking-tight">When to choose another tool</h2>
-        <p class="text-sm text-muted-foreground">Pick the tool that matches your actual setup.</p>
       </div>
 
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -234,11 +230,10 @@ const ROWS: Row[] = [
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground">
-            You prefer a browser-based management dashboard and only need HTTP OpenAI/Anthropic
-            proxying without native <code class="font-mono text-foreground">apx acp</code> stdio
-            integration. Note: <code class="font-mono text-foreground">apx</code> also exposes
-            CLIProxyAPI-compatible <code class="font-mono text-foreground">/v0/management/*</code>
-            and <code class="font-mono text-foreground">/usage</code> endpoints.
+            You want a browser dashboard and only need HTTP proxying, not ACP stdio.
+            <code class="font-mono text-foreground">apx</code> also serves CLIProxyAPI-compatible
+            <code class="font-mono text-foreground">/v0/management/*</code> and
+            <code class="font-mono text-foreground">/usage</code> endpoints.
           </CardContent>
         </Card>
 
@@ -251,7 +246,7 @@ const ROWS: Row[] = [
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground">
             You are operating a shared company gateway with SSO, multi-tenant team budgets, Postgres
-            audit logging, and purely API-key-billed cloud providers.
+            audit logging, and an MCP gateway.
           </CardContent>
         </Card>
 

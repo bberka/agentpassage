@@ -9,7 +9,6 @@ import {
   FastForward,
   FolderLock,
   Gauge,
-  Image as ImageIcon,
   Plug,
   RefreshCw,
   ShieldCheck,
@@ -17,14 +16,19 @@ import {
 
 const ENDPOINTS = [
   { path: "apx acp", desc: "Native ACP stdio bridge (T3 Code, Zed, JetBrains, Neovim)" },
-  { path: "apx mcp", desc: "Built-in MCP server exposing generate_image to coding agents" },
   { path: "POST /v1/chat/completions", desc: "OpenAI-compatible chat & streaming" },
   { path: "POST /v1/responses", desc: "OpenAI Responses API with mid-turn failover" },
   { path: "POST /v1/messages", desc: "Anthropic Messages API" },
-  { path: "POST /v1/images/generations", desc: "Image generation (ComfyUI local & cloud) + /v1/audio/*" },
   { path: "POST /v1/embeddings", desc: "Embeddings & /v1/rerank" },
   { path: "GET /v1/models", desc: "Unified provider-prefixed model list" },
   { path: "/v0/management/*", desc: "CLIProxyAPI-compatible admin & /usage hub" },
+];
+
+const MEDIA = [
+  { path: "POST /v1/images/generations", desc: "Images from OpenAI, OpenRouter, or a local server such as ComfyUI with an OpenAI-compatible add-on" },
+  { path: "POST /v1/audio/speech", desc: "Text to speech on API-key and local accounts" },
+  { path: "POST /v1/audio/transcriptions", desc: "Speech to text on API-key and local accounts" },
+  { path: "apx mcp", desc: "MCP server with a generate_image tool, so coding agents can make images" },
 ];
 
 const DOCS = [
@@ -32,7 +36,7 @@ const DOCS = [
   { title: "Installation", desc: "Linux, macOS, Windows, and systemd / launchd service", href: "https://github.com/bberka/agentpassage/blob/main/docs/installation.md" },
   { title: "Routing & Security", desc: "Primary-first failover, project routing, scoped API keys", href: "https://github.com/bberka/agentpassage/blob/main/docs/routing-and-security.md" },
   { title: "Privacy & Model Fallbacks", desc: "Reversible redaction and cross-provider fallback chains", href: "https://github.com/bberka/agentpassage/blob/main/docs/privacy-and-fallbacks.md" },
-  { title: "ACP Backends", desc: "Embedded 46+ agent registry and custom YAML descriptors", href: "https://github.com/bberka/agentpassage/blob/main/docs/acp-backends.md" },
+  { title: "ACP Backends", desc: "Built-in registry of 45+ agents and custom YAML descriptors", href: "https://github.com/bberka/agentpassage/blob/main/docs/acp-backends.md" },
   { title: "API Reference", desc: "OpenAI, Anthropic, embeddings, rerank, admin endpoints", href: "https://github.com/bberka/agentpassage/blob/main/docs/api-reference.md" },
   { title: "CLI & Agent Automation", desc: "Headless --json commands and agent skill", href: "https://github.com/bberka/agentpassage/blob/main/docs/cli-and-agents.md" },
   { title: "Remote Access", desc: "Tailscale Serve and Cloudflare Tunnel setup", href: "https://github.com/bberka/agentpassage/blob/main/docs/remote-access.md" },
@@ -40,8 +44,8 @@ const DOCS = [
 ---
 
 <Layout
-  title="AgentPassage (apx) — Local AI Gateway & ACP Credential Bridge"
-  description="Single-binary Go gateway that unifies 46+ ACP subscription agents, CLI providers, and 18 HTTP/local APIs behind OpenAI, Anthropic, and native ACP stdio with a keyboard-driven TUI."
+  title="AgentPassage (apx): all your AI subscriptions behind one endpoint"
+  description="Pool several AI subscription accounts with quota failover, and use them over ACP or OpenAI and Anthropic APIs. One Go binary."
   canonical="https://agentpassage.bbay.dev/"
   activeNav="home"
 >
@@ -50,20 +54,15 @@ const DOCS = [
     <section class="flex flex-col gap-8 border-b border-border py-12 lg:py-16">
       <div class="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center lg:gap-10">
         <div class="min-w-0 flex flex-col gap-5 lg:col-span-6">
-          <div class="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-muted-foreground">
-            <span class="size-2 rounded-full bg-emerald-400"></span>
-            Local AI gateway &amp; ACP credential bridge
-          </div>
-
-          <h1 class="text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl sm:leading-[1.06]">
-            One gateway for every AI subscription &amp; API key.
+          <h1 class="text-3xl font-bold tracking-tight text-foreground sm:text-5xl sm:leading-[1.06]">
+            All your AI subscriptions, behind one endpoint.
           </h1>
 
           <p class="max-w-xl text-base leading-relaxed text-muted-foreground">
-            <code class="font-mono text-foreground">apx</code> is a single static Go binary with a
-            keyboard-driven TUI. Unify ACP subscription agents, CLI providers, and HTTP APIs behind
-            OpenAI, Anthropic, and native <code class="font-mono text-foreground">apx acp</code> stdio
-            &mdash; without becoming another chat app or harness.
+            Add several accounts. When one runs out of quota,
+            <code class="font-mono text-foreground">apx</code> continues on the next. Use them from
+            your editor over ACP, or from any OpenAI or Anthropic client. API keys and local models
+            work too.
           </p>
         </div>
 
@@ -75,25 +74,6 @@ const DOCS = [
       <div class="w-full">
         <InstallCommand client:load />
       </div>
-
-      <div class="grid w-full grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-xl border border-border bg-card sm:grid-cols-4 sm:divide-y-0">
-        <div class="px-5 py-4">
-          <div class="font-mono text-lg font-bold text-foreground">~12 MB</div>
-          <div class="mt-0.5 text-sm text-muted-foreground">static Go binary</div>
-        </div>
-        <div class="px-5 py-4">
-          <div class="font-mono text-lg font-bold text-foreground">45+</div>
-          <div class="mt-0.5 text-sm text-muted-foreground">ACP registry agents</div>
-        </div>
-        <div class="px-5 py-4">
-          <div class="font-mono text-lg font-bold text-foreground">18</div>
-          <div class="mt-0.5 text-sm text-muted-foreground">HTTP &amp; local APIs</div>
-        </div>
-        <div class="px-5 py-4">
-          <div class="font-mono text-lg font-bold text-foreground">36</div>
-          <div class="mt-0.5 text-sm text-muted-foreground">IDE connectors</div>
-        </div>
-      </div>
     </section>
 
     <!-- Ecosystem -->
@@ -104,7 +84,7 @@ const DOCS = [
             Supported ACPs, CLIs, APIs &amp; Editors
           </h2>
           <p class="max-w-2xl text-sm text-muted-foreground">
-            Real official binaries in isolated profiles &mdash; never spoofed. Connect your editor with{" "}
+            Each account runs the official binary in its own profile. Connect your editor with{" "}
             <code class="font-mono text-foreground">apx connect</code> or point any OpenAI / Anthropic
             client at <code class="font-mono text-foreground">127.0.0.1:8787</code>.
           </p>
@@ -133,7 +113,7 @@ const DOCS = [
     <section id="architecture" class="flex flex-col gap-8 border-b border-border py-14">
       <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div class="space-y-1.5">
-          <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Gateway, never a harness</h2>
+          <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">A gateway, not a harness</h2>
           <p class="max-w-xl text-sm text-muted-foreground">
             Your editor owns prompts, tools, and permissions.{" "}
             <code class="font-mono text-foreground">apx</code> handles accounts, failover, quotas,
@@ -190,11 +170,11 @@ const DOCS = [
               Isolated profiles, real CLIs
             </h3>
             <p class="text-sm text-muted-foreground">
-              Each account keeps isolated credentials and sessions while preserving your host
-              <code class="font-mono text-foreground">HOME</code>,
+              Each account keeps its own credentials and sessions. Claude, Codex, Antigravity and Pi
+              accounts keep your real <code class="font-mono text-foreground">HOME</code>, so
               <code class="font-mono text-foreground">gh</code>,
-              <code class="font-mono text-foreground">git</code>,
-              <code class="font-mono text-foreground">wrangler</code>, and developer CLI auth.
+              <code class="font-mono text-foreground">git</code> and
+              <code class="font-mono text-foreground">wrangler</code> stay signed in.
             </p>
           </div>
 
@@ -223,19 +203,6 @@ const DOCS = [
 
           <div class="grid grid-cols-1 gap-2 py-4 sm:grid-cols-[200px_1fr] sm:gap-5">
             <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <ImageIcon className="size-4 text-primary shrink-0" />
-              Image gen &amp; MCP tools
-            </h3>
-            <p class="text-sm text-muted-foreground">
-              Built-in <code class="font-mono text-foreground">apx</code> MCP server exposes
-              <code class="font-mono text-foreground">generate_image</code> directly to ACP agents
-              (backed by local ComfyUI or cloud image models), alongside
-              <code class="font-mono text-foreground">/v1/images/generations</code> and audio endpoints.
-            </p>
-          </div>
-
-          <div class="grid grid-cols-1 gap-2 py-4 sm:grid-cols-[200px_1fr] sm:gap-5">
-            <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
               <Plug className="size-4 text-primary shrink-0" />
               Preview before editing
             </h3>
@@ -248,13 +215,32 @@ const DOCS = [
       </div>
     </section>
 
+    <section id="media" class="flex flex-col gap-6 border-b border-border py-14">
+      <div class="flex flex-col gap-1.5">
+        <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Images and audio</h2>
+        <p class="max-w-2xl text-sm text-muted-foreground">
+          The same keys and routing as chat. Image models show up in
+          <code class="font-mono text-foreground">GET /v1/models</code> with
+          <code class="font-mono text-foreground">"model_type": "image"</code>.
+        </p>
+      </div>
+      <Card className="divide-y divide-border overflow-hidden">
+        {MEDIA.map((ep) => (
+          <div class="grid grid-cols-1 gap-1 px-4 py-3 sm:grid-cols-[18rem_1fr] sm:gap-4">
+            <code class="font-mono text-xs font-semibold text-foreground">{ep.path}</code>
+            <span class="text-sm text-muted-foreground">{ep.desc}</span>
+          </div>
+        ))}
+      </Card>
+    </section>
+
     <!-- Documentation -->
     <section id="docs" class="flex flex-col gap-6 py-14">
       <div class="space-y-1.5">
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">Documentation</h2>
         <p class="text-sm text-muted-foreground">
-          Plain Markdown guides in the repository &mdash; plus
-          <code class="font-mono text-foreground">apx agent-guide</code> for headless automation.
+          Guides live in the repository. For scripts and agents, run
+          <code class="font-mono text-foreground">apx agent-guide</code>.
         </p>
       </div>
 
