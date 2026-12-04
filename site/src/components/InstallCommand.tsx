@@ -1,23 +1,27 @@
 import * as React from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Terminal } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 
 const COMMANDS = {
   unix: {
     label: "Linux / macOS",
+    icon: "https://cdn.simpleicons.org/gnubash/4EAA25",
     cmd: "curl -fsSL https://raw.githubusercontent.com/bberka/agentpassage/main/install.sh | sh",
   },
   win: {
     label: "PowerShell",
+    icon: "",
     cmd: "irm https://raw.githubusercontent.com/bberka/agentpassage/main/install.ps1 | iex",
   },
   source: {
     label: "Source",
+    icon: "https://cdn.simpleicons.org/git/F05032",
     cmd: "git clone https://github.com/bberka/agentpassage.git && cd agentpassage && make install",
   },
   go: {
     label: "go install",
+    icon: "https://cdn.simpleicons.org/go/00ADD8",
     cmd: "go install github.com/bberka/agentpassage/cmd/apx@latest",
   },
 } as const;
@@ -52,6 +56,16 @@ export function InstallCommand() {
           <TabsList className="h-7 bg-transparent p-0 gap-1">
             {(Object.keys(COMMANDS) as Key[]).map((k) => (
               <TabsTrigger key={k} value={k} className="font-mono text-xs px-2.5 py-1">
+                {COMMANDS[k].icon ? (
+                  <img
+                    src={COMMANDS[k].icon}
+                    alt=""
+                    decoding="async"
+                    className="size-3.5 shrink-0 object-contain"
+                  />
+                ) : (
+                  <Terminal className="size-3.5 shrink-0 text-[#5391FE]" />
+                )}
                 {COMMANDS[k].label}
               </TabsTrigger>
             ))}
