@@ -54,11 +54,30 @@
     @apply border-border outline-ring/50;
   }
   html {
+    color-scheme: dark;
     scroll-behavior: smooth;
     overflow-x: clip;
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
     overflow-x: clip;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: oklch(1 0 0 / 16%) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: oklch(1 0 0 / 16%);
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: oklch(1 0 0 / 28%);
   }
 }

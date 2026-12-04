@@ -47,7 +47,7 @@ export function InstallCommand() {
             setTab(v as Key);
             setCopied(false);
           }}
-          className="min-w-0 flex-1 overflow-x-auto"
+          className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <TabsList className="h-7 bg-transparent p-0 gap-1">
             {(Object.keys(COMMANDS) as Key[]).map((k) => (
@@ -79,7 +79,7 @@ export function InstallCommand() {
         </Button>
       </div>
 
-      <pre className="m-0 overflow-x-auto bg-background px-3.5 py-3 font-mono text-[12px] leading-relaxed text-foreground">
+      <pre className="m-0 whitespace-pre-wrap break-all bg-background px-3.5 py-3 font-mono text-[12px] leading-relaxed text-foreground">
         <code>{COMMANDS[tab].cmd}</code>
       </pre>
     </div>
