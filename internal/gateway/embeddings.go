@@ -125,6 +125,7 @@ func (s *Server) handleHTTPProxyEndpoint(w http.ResponseWriter, r *http.Request,
 			}
 
 			apiKey, _ := s.secrets.Get(acct.ID)
+			endAct := s.beginLimitActivity(acct.ID, plan.UpstreamModel)
 			var respBody []byte
 			var u backend.Usage
 			var callErr error
@@ -133,6 +134,7 @@ func (s *Server) handleHTTPProxyEndpoint(w http.ResponseWriter, r *http.Request,
 			} else {
 				respBody, u, callErr = s.httpBE.Rerank(r.Context(), acct, apiKey, plan.UpstreamModel, rawBody)
 			}
+			endAct()
 			lease.Release()
 
 			if callErr == nil {

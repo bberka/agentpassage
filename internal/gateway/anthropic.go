@@ -297,6 +297,7 @@ func (s *Server) executeAnthropicStream(w http.ResponseWriter, r *http.Request, 
 			acctReq.Model = usedModel
 			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
 
+			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
 			var streamErr error
 			switch acct.Kind {
 			case config.KindACP:
@@ -307,6 +308,7 @@ func (s *Server) executeAnthropicStream(w http.ResponseWriter, r *http.Request, 
 				apiKey, _ := s.secrets.Get(acct.ID)
 				streamErr = s.httpBE.Stream(r.Context(), acct, apiKey, acctReq, cb)
 			}
+			endAct()
 			lease.Release()
 
 			if streamErr == nil {

@@ -81,3 +81,10 @@ func (s *Server) UsageLimits() ([]limits.Status, error) {
 func (s *Server) AllowMore(accountID string) (int, error) {
 	return s.limits.Allow(s.Config(), accountID, time.Now())
 }
+
+func (s *Server) beginLimitActivity(accountID, upstreamModel string) func() {
+	if s.limits == nil {
+		return func() {}
+	}
+	return s.limits.BeginActivity(accountID, upstreamModel)
+}

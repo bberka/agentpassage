@@ -15,7 +15,8 @@ type limitsEditorState struct {
 	accountID string // "" edits the default for every account
 	title     string
 	every     string
-	focus     int // 0 = period, then one input per remaining limits.Fields
+	apxOnly   string // "", "on", or "off"
+	focus     int    // 0 = period, 1..len(inputs) = numeric fields, len(inputs)+1 = count mode
 	inputs    []textinput.Model
 	used      []string
 }
@@ -41,6 +42,7 @@ func (a *App) openLimitsModal(acct *config.AccountConfig) tea.Cmd {
 		ed.used = limits.Describe(cfg, *acct, list)
 	}
 	ed.every = own.Every
+	ed.apxOnly = limits.Value(own, "apx-only")
 	for _, field := range limits.Fields[1:] {
 		in := textinput.New()
 		in.Prompt = ""
@@ -72,13 +74,14 @@ func (ed *limitsEditorState) periods() []string {
 
 func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	ed := a.limitsEditor
+	apxFocus := len(ed.inputs) + 1
 	move := func(delta int) {
-		if ed.focus > 0 {
+		if ed.focus >= 1 && ed.focus <= len(ed.inputs) {
 			ed.inputs[ed.focus-1].Blur()
 		}
-		total := len(ed.inputs) + 1
+		total := len(ed.inputs) + 2
 		ed.focus = (ed.focus + delta + total) % total
-		if ed.focus > 0 {
+		if ed.focus >= 1 && ed.focus <= len(ed.inputs) {
 			ed.inputs[ed.focus-1].Focus()
 		}
 	}
@@ -86,6 +89,17 @@ func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		choices := ed.periods()
 		i := slices.Index(choices, ed.every)
 		ed.every = choices[(i+delta+len(choices))%len(choices)]
+	}
+	chooseAPXOnly := func(delta int) {
+		choices := []string{"", "on"}
+		if ed.accountID != "" {
+			choices = []string{"", "on", "off"}
+		}
+		i := slices.Index(choices, ed.apxOnly)
+		if i < 0 {
+			i = 0
+		}
+		ed.apxOnly = choices[(i+delta+len(choices))%len(choices)]
 	}
 	switch msg.String() {
 	case "esc":
@@ -144,6 +158,15 @@ func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
+	if ed.focus == apxFocus {
+		switch msg.String() {
+		case "right", " ":
+			chooseAPXOnly(1)
+		case "left":
+			chooseAPXOnly(-1)
+		}
+		return a, nil
+	}
 	var cmd tea.Cmd
 	ed.inputs[ed.focus-1], cmd = ed.inputs[ed.focus-1].Update(msg)
 	return a, cmd
@@ -158,6 +181,10 @@ func (a *App) saveLimits() {
 			a.setStatus(err.Error(), true)
 			return
 		}
+	}
+	if err := limits.SetValue(&next, "apx-only", ed.apxOnly, forAccount); err != nil {
+		a.setStatus(err.Error(), true)
+		return
 	}
 	cfg := a.srv.Config()
 	if !forAccount {
@@ -187,11 +214,15 @@ func limitsSummary(c config.LimitsConfig) string {
 			parts = append(parts, field+" "+v)
 		}
 	}
+	suffix := ""
+	if c.APXOnly != nil && *c.APXOnly {
+		suffix = ", apx only"
+	}
 	if c.Every == "pace" {
 		if len(parts) == 0 {
-			return "pace"
+			return "pace" + suffix
 		}
-		return strings.Join(parts, ", ") + ", pace"
+		return strings.Join(parts, ", ") + ", pace" + suffix
 	}
 	if len(parts) == 0 {
 		return "off"
@@ -200,7 +231,7 @@ func limitsSummary(c config.LimitsConfig) string {
 	if every == "" {
 		every = "1d"
 	}
-	return strings.Join(parts, ", ") + " per " + every
+	return strings.Join(parts, ", ") + " per " + every + suffix
 }
 
 func (a *App) viewLimitsModal() string {
@@ -243,11 +274,29 @@ func (a *App) viewLimitsModal() string {
 			lines = append(lines, truncate(row, innerW))
 		}
 	}
+	defAPXOnly := a.srv.Config().Limits.APXOnly != nil && *a.srv.Config().Limits.APXOnly
+	apxLabel := func(v string) string {
+		switch v {
+		case "on":
+			return "apx only"
+		case "off":
+			return "all usage"
+		default:
+			if ed.accountID == "" {
+				return "all usage"
+			}
+			if defAPXOnly {
+				return "default (apx only)"
+			}
+			return "default (all usage)"
+		}
+	}
 	type field struct{ label, value string }
 	rows := []field{
 		{"Weekly %", ed.inputs[0].View()},
 		{"Monthly %", ed.inputs[1].View()},
 		{"Balance amount", ed.inputs[2].View()},
+		{"Count", apxLabel(ed.apxOnly)},
 	}
 	if ed.focus != 0 {
 		rows = append([]field{{"Period", label(ed.every)}}, rows...)

@@ -15,11 +15,12 @@ import (
 )
 
 const limitsUsage = `usage: apx limits [list] [--json]
-       apx limits set [account] [--every 1d|pace] [--weekly 20] [--monthly 5] [--balance 1.50]
+       apx limits set [account] [--every 1d|pace] [--weekly 20] [--monthly 5] [--balance 1.50] [--apx-only on|off]
        apx limits allow <account>
 Without an account, set changes the default for every account. "off" removes a
 limit; an empty value ("") returns an account to the default. "pace" spreads
-what is left until the window resets, and falls back to the fixed allowance`
+what is left until the window resets, and falls back to the fixed allowance.
+"--apx-only on" counts only quota changes after requests sent through this apx`
 
 // cmdLimits shows and changes how much of the long provider limits each
 // account may use per period.
@@ -81,6 +82,7 @@ func cmdLimits(args []string) error {
 		for _, field := range limits.Fields {
 			values[field] = fs.String(field, "", field)
 		}
+		values["apx-only"] = fs.String("apx-only", "", "apx-only")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}

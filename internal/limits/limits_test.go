@@ -277,3 +277,167 @@ type paceStep struct {
 	wantReached, wantPaced bool
 	wantNote               string
 }
+
+func TestAPXOnlyIgnoresExternalUsageAndCreditsAPXActivity(t *testing.T) {
+	dir := t.TempDir()
+	tr := New(dir)
+	now := time.Date(2026, 4, 10, 9, 0, 0, 0, time.Local)
+	tr.now = func() time.Time { return now }
+
+	on := true
+	cfg := &config.Config{
+		Limits: config.LimitsConfig{Every: "7d", Weekly: 33, APXOnly: &on},
+		Accounts: []config.AccountConfig{
+			{ID: "claude-a", Name: "a", Backend: "claude"},
+			{ID: "agy-a", Name: "a", Backend: "agy"},
+		},
+	}
+	resets := now.Add(5 * 24 * time.Hour)
+	claudeRep := func(at time.Time, pct float64, r time.Time) quota.Report {
+		return quota.Report{Accounts: []quota.AccountQuota{{
+			AccountID: "claude-a", Backend: "claude", Source: "claude-live", CheckedAt: at,
+			Primary: &quota.Window{Label: "Weekly", UsedPercent: pct, ResetsAt: &r},
+		}}}
+	}
+	claudeUsed := func(at time.Time) Status {
+		t.Helper()
+		list, err := tr.Statuses(cfg, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range list {
+			if s.AccountID == "claude-a" {
+				return s
+			}
+		}
+		t.Fatalf("missing claude-a status in %+v", list)
+		return Status{}
+	}
+
+	// 1. Initial baseline: 10% already used.
+	if err := tr.Observe(cfg, claudeRep(now, 10, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 0 {
+		t.Fatalf("baseline used = %v, want 0", s.Used)
+	}
+
+	// 2. External use on another PC (+20%, no apx activity): ignored.
+	now = now.Add(30 * time.Minute)
+	if err := tr.Observe(cfg, claudeRep(now, 30, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 0 || s.Reached {
+		t.Fatalf("after external +20%%: got used=%v reached=%v, want 0/false", s.Used, s.Reached)
+	}
+
+	// 3. Real apx request (+5%): counted.
+	tr.RecordActivity("claude-a", "claude-sonnet-4-6", now.Add(5*time.Minute))
+	now = now.Add(10 * time.Minute)
+	if err := tr.Observe(cfg, claudeRep(now, 35, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 5 {
+		t.Fatalf("after apx +5%%: got used=%v, want 5", s.Used)
+	}
+
+	// 4. External +10% 30s after the already-credited apx request: ignored.
+	now = now.Add(30 * time.Second)
+	if err := tr.Observe(cfg, claudeRep(now, 45, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 5 {
+		t.Fatalf("after external +10%% right after credited apx request: got used=%v, want 5", s.Used)
+	}
+
+	// 5. Delayed provider reporting: apx request at T, poll at T+30s sees +0%,
+	// poll at T+90s sees +4% (within attributionLag): counted.
+	reqAt := now.Add(10 * time.Minute)
+	tr.RecordActivity("claude-a", "claude-sonnet-4-6", reqAt)
+	now = reqAt.Add(30 * time.Second)
+	if err := tr.Observe(cfg, claudeRep(now, 45, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	now = reqAt.Add(90 * time.Second)
+	if err := tr.Observe(cfg, claudeRep(now, 49, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 9 {
+		t.Fatalf("after delayed provider +4%%: got used=%v, want 9", s.Used)
+	}
+
+	// 6. Long in-flight turn: mid-turn poll credits +6%, post-turn poll credits +3%.
+	now = now.Add(15 * time.Minute)
+	end := tr.BeginActivity("claude-a", "claude-sonnet-4-6")
+	now = now.Add(2 * time.Minute)
+	if err := tr.Observe(cfg, claudeRep(now, 55, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 15 {
+		t.Fatalf("mid-turn in-flight +6%%: got used=%v, want 15", s.Used)
+	}
+	now = now.Add(3 * time.Minute)
+	end()
+	now = now.Add(1 * time.Minute)
+	if err := tr.Observe(cfg, claudeRep(now, 58, resets), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 18 {
+		t.Fatalf("post-turn +3%%: got used=%v, want 18", s.Used)
+	}
+
+	// 7. Window reset while idle with 20% external use in the new window: ignored.
+	now = resets.Add(time.Hour)
+	nextReset := resets.Add(7 * 24 * time.Hour)
+	if err := tr.Observe(cfg, claudeRep(now, 20, nextReset), now); err != nil {
+		t.Fatal(err)
+	}
+	if s := claudeUsed(now); s.Used != 18 {
+		t.Fatalf("after idle reset with 20%% external use: got used=%v, want 18", s.Used)
+	}
+
+	// 8. Model scoping: agy Gemini activity must not credit agy Claude & GPT weekly jump.
+	agyRep := func(at time.Time, claudePct float64) quota.Report {
+		return quota.Report{Accounts: []quota.AccountQuota{{
+			AccountID: "agy-a", Backend: "agy", Source: "agy-live", CheckedAt: at,
+			Groups: []quota.QuotaGroup{{
+				ID:        quota.GroupClaudeGPT,
+				Name:      "Claude & GPT",
+				Secondary: &quota.Window{Label: "Weekly", UsedPercent: claudePct, ResetsAt: &nextReset},
+			}},
+		}}}
+	}
+	if err := tr.Observe(cfg, agyRep(now, 10), now); err != nil {
+		t.Fatal(err)
+	}
+	tr.RecordActivity("agy-a", "gemini-4-neon", now.Add(time.Minute))
+	now = now.Add(2 * time.Minute)
+	if err := tr.Observe(cfg, agyRep(now, 25), now); err != nil {
+		t.Fatal(err)
+	}
+	list, err := tr.Statuses(cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list {
+		if s.AccountID == "agy-a" && s.Used != 0 {
+			t.Fatalf("agy Claude & GPT used = %v after Gemini-only activity, want 0", s.Used)
+		}
+	}
+
+	// 9. SetValue / Value and per-account override.
+	var acctLim config.LimitsConfig
+	if err := SetValue(&acctLim, "apx-only", "off", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := Value(acctLim, "apx-only"); got != "off" {
+		t.Fatalf("Value(apx-only) = %q, want off", got)
+	}
+	cfg.Accounts[0].Limits = &acctLim
+	if For(cfg, cfg.Accounts[0]).APXOnly {
+		t.Fatal("account apx_only=false should override global apx_only=true")
+	}
+	if !For(cfg, cfg.Accounts[1]).APXOnly {
+		t.Fatal("account without override should inherit global apx_only=true")
+	}
+}
