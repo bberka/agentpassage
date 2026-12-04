@@ -84,6 +84,14 @@ const ROWS: Row[] = [
     direct: { status: "part", label: "Manual" },
   },
   {
+    cap: "Image gen & built-in MCP tool",
+    apx: { status: "yes", label: "generate_image MCP + /v1/images", note: "Local ComfyUI & cloud image models" },
+    cliproxy: { status: "no", label: "No MCP tool" },
+    litellm: { status: "part", label: "/v1/images only", note: "No built-in agent MCP server" },
+    openrouter: { status: "part", label: "Cloud API only" },
+    direct: { status: "no", label: "Manual MCP setup" },
+  },
+  {
     cap: "IDE & CLI connectors",
     apx: { status: "yes", label: "35 connectors", note: "Preview-and-confirm diffs" },
     cliproxy: { status: "no", label: "Manual config" },

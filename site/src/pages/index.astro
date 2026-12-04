@@ -9,6 +9,7 @@ import {
   FastForward,
   FolderLock,
   Gauge,
+  Image as ImageIcon,
   Plug,
   RefreshCw,
   ShieldCheck,
@@ -16,9 +17,11 @@ import {
 
 const ENDPOINTS = [
   { path: "apx acp", desc: "Native ACP stdio bridge (T3 Code, Zed, JetBrains, Neovim)" },
+  { path: "apx mcp", desc: "Built-in MCP server exposing generate_image to coding agents" },
   { path: "POST /v1/chat/completions", desc: "OpenAI-compatible chat & streaming" },
   { path: "POST /v1/responses", desc: "OpenAI Responses API with mid-turn failover" },
   { path: "POST /v1/messages", desc: "Anthropic Messages API" },
+  { path: "POST /v1/images/generations", desc: "Image generation (ComfyUI local & cloud) + /v1/audio/*" },
   { path: "POST /v1/embeddings", desc: "Embeddings & /v1/rerank" },
   { path: "GET /v1/models", desc: "Unified provider-prefixed model list" },
   { path: "/v0/management/*", desc: "CLIProxyAPI-compatible admin & /usage hub" },
@@ -208,6 +211,19 @@ const DOCS = [
             <p class="text-sm text-muted-foreground">
               Replaces API keys, emails, phone numbers, and custom regex matches with placeholders
               before sending upstream, then restores originals live across streams.
+            </p>
+          </div>
+
+          <div class="grid grid-cols-1 gap-2 py-4 sm:grid-cols-[200px_1fr] sm:gap-5">
+            <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <ImageIcon className="size-4 text-primary shrink-0" />
+              Image gen &amp; MCP tools
+            </h3>
+            <p class="text-sm text-muted-foreground">
+              Built-in <code class="font-mono text-foreground">apx</code> MCP server exposes
+              <code class="font-mono text-foreground">generate_image</code> directly to ACP agents
+              (backed by local ComfyUI or cloud image models), alongside
+              <code class="font-mono text-foreground">/v1/images/generations</code> and audio endpoints.
             </p>
           </div>
 
