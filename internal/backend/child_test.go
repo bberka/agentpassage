@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 )
 
 func envLookup(env []string, key string) (string, bool) {
@@ -236,5 +237,97 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	}
 	if p, _ := envLookup(gotSB, "PATH"); strings.Contains(p, filepath.Join("apx", "bin")) {
 		t.Fatalf("sandboxed PATH should not contain apx/bin: %q", p)
+	}
+}
+
+// TestAllAgentsPreserveHostCLIAuth guards every registered ACP agent and CLI
+// preset against breaking host CLI auth (gh, git, wrangler, aws, etc.) when
+// apx builds its unsandboxed child environment.
+func TestAllAgentsPreserveHostCLIAuth(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell execution test")
+	}
+	reg, err := descriptors.LoadRegistry(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+
+	hostHome := t.TempDir()
+	gitCfg := filepath.Join(hostHome, ".gitconfig")
+	if err := os.WriteFile(gitCfg, []byte("[user]\n\tname = Test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	for _, bin := range []string{"gh", "git"} {
+		script := "#!/bin/sh\nprintf '%s|%s' \"$DBUS_SESSION_BUS_ADDRESS\" \"$GH_CONFIG_DIR\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, bin), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const hostDBus = "unix:path=/run/user/1000/bus"
+	baseEnv := []string{
+		"HOME=" + hostHome,
+		"PATH=" + binDir + ":/usr/bin:/bin",
+		"DBUS_SESSION_BUS_ADDRESS=" + hostDBus,
+	}
+
+	// ACP agents that support native profile isolation must never override HOME
+	// or XDG_CONFIG_HOME (otherwise CLIs like wrangler, aws, ssh, docker break).
+	mustKeepHostHome := map[string]bool{
+		"agy":    true,
+		"claude": true,
+		"codex":  true,
+		"pi":     true,
+	}
+
+	checkEnv := func(t *testing.T, label, backendID string, extraEnv []string, isACP bool) {
+		t.Helper()
+		acct := config.AccountConfig{ID: backendID + "-test", Backend: backendID}
+		got := SanitizeChildEnv(baseEnv, extraEnv, acct)
+
+		gotHome, _ := envLookup(got, "HOME")
+		gotXDG, hasXDG := envLookup(got, "XDG_CONFIG_HOME")
+		if isACP && mustKeepHostHome[backendID] {
+			if gotHome != hostHome {
+				t.Errorf("%s: HOME overridden to %q, want host %q (breaks wrangler/aws/ssh/etc.)", label, gotHome, hostHome)
+			}
+			if hasXDG && gotXDG != "" {
+				t.Errorf("%s: XDG_CONFIG_HOME overridden to %q (breaks wrangler/gcloud/gh/etc.)", label, gotXDG)
+			}
+		}
+
+		// If HOME or XDG_CONFIG_HOME is overridden, GH_CONFIG_DIR and GIT_CONFIG_GLOBAL must preserve host configs.
+		if gotHome != hostHome || hasXDG {
+			wantGH := filepath.Join(hostHome, ".config", "gh")
+			if ghDir, _ := envLookup(got, "GH_CONFIG_DIR"); ghDir != wantGH {
+				t.Errorf("%s: GH_CONFIG_DIR = %q, want %q", label, ghDir, wantGH)
+			}
+			if gitGlobal, _ := envLookup(got, "GIT_CONFIG_GLOBAL"); gitGlobal != gitCfg {
+				t.Errorf("%s: GIT_CONFIG_GLOBAL = %q, want %q", label, gitGlobal, gitCfg)
+			}
+		}
+
+		// Running gh and git through the child's PATH must always reach the host D-Bus keyring.
+		for _, bin := range []string{"gh", "git"} {
+			cmd := exec.Command("/bin/sh", "-c", bin+" --version")
+			cmd.Env = got
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: run %s: %v", label, bin, err)
+			}
+			dbusGot, _, _ := strings.Cut(string(out), "|")
+			if dbusGot != hostDBus {
+				t.Errorf("%s: %s saw DBUS_SESSION_BUS_ADDRESS=%q, want %q", label, bin, dbusGot, hostDBus)
+			}
+		}
+	}
+
+	profile := t.TempDir()
+	for _, d := range reg.ListACP() {
+		checkEnv(t, "ACP/"+d.ID, d.ID, d.ExpandEnv(profile, nil), true)
+	}
+	for _, d := range descriptors.BuiltInCLI() {
+		checkEnv(t, "CLI/"+d.ID, d.ID, d.ExpandEnv(profile, "test", nil), false)
 	}
 }
