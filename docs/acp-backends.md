@@ -51,11 +51,14 @@ In Settings (`7`), toggle ACP Tool Activity:
 
 | ID | Name | Detect Binary | Isolation Mechanism |
 |---|---|---|---|
-| `agy` | Google Antigravity | `agy` | `--app-data-dir antigravity-cli`, `HOME={profile}`, `XDG_CONFIG_HOME={profile}/.config` |
+| `agy` | Google Antigravity | `agy` | `--gemini-dir {profile}/.gemini --app-data-dir antigravity-cli` (real `HOME`) |
 | `gemini` | Gemini CLI | `gemini` | `GEMINI_CLI_HOME={profile}`, `XDG_CONFIG_HOME={profile}/.config` |
+| `hermes` | Hermes Agent | `hermes acp` | `HERMES_HOME={profile}` |
 | `codex` | OpenAI Codex (ACP) | `codex-acp` | `CODEX_HOME={profile}` |
 | `claude` | Claude Code (ACP) | `claude-agent-acp` | `CLAUDE_CONFIG_DIR={profile}` |
 | `custom-acp` | Custom ACP Command | *(user supplied)* | Custom command & env with `{profile}` substitution |
+
+Since 2026-06-18 Gemini CLI serves only API keys and Gemini Code Assist Enterprise; use `agy` for personal Google accounts. ([Google's notice](https://github.com/google-gemini/gemini-cli/discussions/28017))
 
 > **Terms notice:** Check each provider's terms of service before driving a subscription CLI from third-party clients or across multiple accounts.
 

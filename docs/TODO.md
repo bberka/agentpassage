@@ -29,3 +29,7 @@
 ## Agent profiles
 
 - Test MCP and skills sharing live with Pi, Cursor, Gemini, Cline, Muse Code, Kilo, Goose and Amp accounts.
+
+## Untested integrations
+
+- Hermes Agent backend, and the Emacs (`agent-shell`) and Obsidian (Agent Client) connector snippets: built from their docs and source, never run against the real tools.

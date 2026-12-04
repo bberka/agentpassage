@@ -170,6 +170,7 @@ func parseRegistryDescriptors(raw []byte, dataDir string) ([]ACPDescriptor, erro
 				"XDG_CONFIG_HOME": "{profile}/.config",
 			}
 			d.Login = []string{"gemini"}
+			d.TermsNote = "Since 2026-06-18 Gemini CLI serves only API keys and Gemini Code Assist Enterprise; use agy for personal Google accounts."
 			d.Detect = "gemini"
 			d.Command = []string{"gemini", "--experimental-acp"}
 			d.DefaultModels = []string{"default", "gemini-2.5-pro", "gemini-2.5-flash"}

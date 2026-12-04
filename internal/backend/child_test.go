@@ -279,6 +279,7 @@ func TestAllAgentsPreserveHostCLIAuth(t *testing.T) {
 		"claude": true,
 		"codex":  true,
 		"pi":     true,
+		"hermes": true,
 	}
 
 	checkEnv := func(t *testing.T, label, backendID string, extraEnv []string, isACP bool) {

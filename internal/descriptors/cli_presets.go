@@ -105,7 +105,7 @@ func BuiltInCLI() []CLIDescriptor {
 		{
 			ID:           "gemini",
 			Name:         "Gemini CLI (Direct)",
-			Description:  "Direct `gemini --output-format stream-json -p` proxy",
+			Description:  "Direct `gemini -p` proxy. Needs an API key or Gemini Code Assist Enterprise",
 			Binary:       "gemini",
 			BaseArgs:     []string{"--output-format", "stream-json"},
 			ModelFlag:    "--model",

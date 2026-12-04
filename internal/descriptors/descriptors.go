@@ -86,6 +86,21 @@ func BuiltInACP() []ACPDescriptor {
 			BuiltIn:   true,
 		},
 		{
+			ID:          "hermes",
+			Name:        "Hermes Agent",
+			Description: "Nous Research's agent (official hermes CLI)",
+			Website:     "https://hermes-agent.nousresearch.com",
+			Detect:      "hermes",
+			Command:     []string{"hermes", "acp"},
+			// HERMES_HOME moves its config and user data without overriding HOME.
+			ProfileEnv:    map[string]string{"HERMES_HOME": "{profile}"},
+			Login:         []string{"hermes", "acp", "--setup"},
+			InstallNote:   "Install Hermes Agent with the installer from its website.",
+			DefaultModels: []string{"default"},
+			TermsNote:     "Runs the official hermes CLI over ACP with an isolated HERMES_HOME per account.",
+			BuiltIn:       true,
+		},
+		{
 			ID:            "custom-acp",
 			Name:          "Custom ACP Command",
 			Description:   "Any ACP-compatible stdio JSON-RPC command",
