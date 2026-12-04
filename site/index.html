@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentPassage (apx) — Local AI Gateway &amp; ACP Credential Bridge</title>
+  <meta name="description" content="Single-binary Go gateway that unifies ACP subscription agents, CLI providers, and HTTP API-key models behind OpenAI, Anthropic, and native ACP stdio with a keyboard-driven TUI.">
+  <link rel="canonical" href="https://agentpassage.bbay.dev/">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agentpassage.bbay.dev/">
+  <meta property="og:title" content="AgentPassage (apx) — Local AI Gateway &amp; ACP Credential Bridge">
+  <meta property="og:description" content="Unify ACP subscription agents, CLI providers, and API-key models behind one single-binary Go gateway with safe primary-first failover and a keyboard-driven TUI.">
+  <meta name="twitter:card" content="summary">
+  <meta name="theme-color" content="#0d1117">
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --bg-elev: #111720;
+      --bg-code: #0d1117;
+      --border: #1f2a37;
+      --border-strong: #2d3c4e;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --blue: #58a6ff;
+      --blue-soft: rgba(88, 166, 255, 0.12);
+      --green: #3fb950;
+      --green-soft: rgba(63, 185, 80, 0.12);
+      --amber: #d29922;
+      --radius: 12px;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(88, 166, 255, 0.14), transparent 70%),
+        radial-gradient(640px 360px at 82% 8%, rgba(63, 185, 80, 0.08), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 15, 20, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.01em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand code {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--green);
+      background: var(--green-soft);
+      border: 1px solid rgba(63, 185, 80, 0.28);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 14px;
+    }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      color: var(--text) !important;
+      font-weight: 600;
+    }
+    .nav-cta:hover { border-color: var(--blue); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 52px;
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--blue);
+      background: var(--blue-soft);
+      border: 1px solid rgba(88, 166, 255, 0.28);
+      padding: 4px 11px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+    .eyebrow .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(32px, 4.4vw, 48px);
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      font-weight: 800;
+    }
+    .lead {
+      margin: 0 0 28px;
+      color: var(--muted);
+      font-size: 17px;
+      max-width: 560px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.1s;
+    }
+    .btn:hover { text-decoration: none; }
+    .btn-primary {
+      background: var(--blue);
+      color: #08111d;
+    }
+    .btn-primary:hover { background: #79b8ff; }
+    .btn-secondary {
+      background: var(--bg-elev);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .btn-secondary:hover { border-color: var(--blue); }
+
+    .metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 22px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .metrics strong { color: var(--text); font-weight: 600; }
+
+    /* Terminal Window */
+    .term {
+      background: var(--bg-code);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+    }
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: #141b24;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .term-dots { display: flex; gap: 6px; }
+    .term-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #2b3544;
+    }
+    .term-dots span:nth-child(1) { background: #f85149; opacity: 0.8; }
+    .term-dots span:nth-child(2) { background: #d29922; opacity: 0.8; }
+    .term-dots span:nth-child(3) { background: #3fb950; opacity: 0.8; }
+    .term-body {
+      margin: 0;
+      padding: 16px 18px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+      color: #c9d1d9;
+    }
+    .t-dim { color: #6e7681; }
+    .t-blue { color: var(--blue); }
+    .t-green { color: var(--green); }
+    .t-amber { color: var(--amber); }
+    .t-bold { color: #ffffff; font-weight: 700; }
+
+    /* Sections */
+    section { padding: 52px 0; }
+    .section-head {
+      margin-bottom: 28px;
+      max-width: 660px;
+    }
+    .section-head h2 {
+      margin: 0 0 8px;
+      font-size: clamp(24px, 3vw, 32px);
+      letter-spacing: -0.02em;
+    }
+    .section-head p {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    /* Install Box */
+    .install-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 10px 12px 0;
+      border-bottom: 1px solid var(--border);
+      background: rgba(13, 17, 23, 0.55);
+    }
+    .tab {
+      appearance: none;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 8px 14px 10px;
+      cursor: pointer;
+    }
+    .tab:hover { color: var(--text); }
+    .tab[aria-selected="true"] {
+      color: var(--text);
+      border-bottom-color: var(--blue);
+    }
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 18px 20px;
+      background: var(--bg-code);
+    }
+    .cmd-row pre {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      color: var(--text);
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      background: var(--bg-elev);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--blue); }
+    .copy-btn.copied { border-color: var(--green); color: var(--green); }
+
+    /* Architecture Strip */
+    .arch {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr auto 1fr;
+      gap: 16px;
+      align-items: stretch;
+    }
+    .arch-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .arch-box.core {
+      border-color: rgba(88, 166, 255, 0.5);
+      background: linear-gradient(180deg, rgba(88, 166, 255, 0.08), var(--bg-elev) 60%);
+    }
+    .arch-label {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--blue);
+      margin-bottom: 10px;
+    }
+    .arch-box h3 { margin: 0 0 8px; font-size: 17px; }
+    .arch-box ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .arch-box li { margin-bottom: 4px; }
+    .arch-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 20px;
+      color: var(--muted);
+    }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--green);
+      background: var(--green-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+
+    /* Commands + Docs */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .doc-list {
+      display: grid;
+      gap: 10px;
+    }
+    .doc-link {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 16px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .doc-link:hover {
+      border-color: var(--blue);
+      text-decoration: none;
+    }
+    .doc-link span { color: var(--muted); font-size: 13px; }
+
+    footer {
+      margin-top: 32px;
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    @media (max-width: 900px) {
+      .hero, .two-col { grid-template-columns: 1fr; }
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .arch { grid-template-columns: 1fr; }
+      .arch-arrow { transform: rotate(90deg); padding: 2px 0; }
+    }
+    @media (max-width: 600px) {
+      .grid { grid-template-columns: 1fr; }
+      .nav-links a:not(.nav-cta) { display: none; }
+      .hero { padding-top: 44px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#top">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
+          <rect width="64" height="64" rx="15" fill="#0d1117"/>
+          <path d="M16 50V30a16 16 0 0 1 32 0v20" fill="none" stroke="#58a6ff" stroke-width="7" stroke-linecap="round"/>
+          <path d="M32 29c1.2 6 3 7.8 9 9-6 1.2-7.8 3-9 9-1.2-6-3-7.8-9-9 6-1.2 7.8-3 9-9z" fill="#3fb950"/>
+        </svg>
+        <span>AgentPassage</span>
+        <code>apx</code>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#install">Install</a>
+        <a href="#architecture">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#docs">Docs</a>
+        <a class="nav-cta" href="https://github.com/bberka/agentpassage" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <section class="hero">
+      <div>
+        <div class="eyebrow"><span class="dot"></span>Single Go binary &middot; Linux, macOS, Windows</div>
+        <h1>One local gateway for every AI account &amp; ACP agent.</h1>
+        <p class="lead">
+          AgentPassage (<code>apx</code>) unifies ACP subscription agents, CLI providers, and HTTP API-key models
+          behind OpenAI, Anthropic, and native ACP stdio &mdash; with safe primary-first failover, live quotas,
+          and a keyboard-driven TUI.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install">Install apx</a>
+          <a class="btn btn-secondary" href="https://github.com/bberka/agentpassage" rel="noopener">View on GitHub</a>
+        </div>
+        <div class="metrics">
+          <span><strong>~12 MB</strong> static binary</span>
+          <span><strong>Zero</strong> runtime deps</span>
+          <span><strong>45+</strong> ACP registry agents</span>
+          <span><strong>HTTP + ACP</strong> stdio bridge</span>
+        </div>
+      </div>
+
+      <div class="term" aria-label="AgentPassage terminal preview">
+        <div class="term-bar">
+          <div class="term-dots"><span></span><span></span><span></span></div>
+          <span>apx &mdash; Accounts &amp; Live Quotas</span>
+          <span>127.0.0.1:8787</span>
+        </div>
+        <pre class="term-body"><span class="t-bold">◆ Accounts</span>                                    <span class="t-green">● serving</span>
+<span class="t-dim">──────────────────────────────────────────────────────</span>
+<span class="t-blue">&gt;</span> claude/main      <span class="t-green">ready</span>   5h 18%  7d 31%  <span class="t-dim">apx only</span>
+  agy/work         <span class="t-amber">cool</span>    weekly 100%     <span class="t-dim">resets 3d 4h</span>
+  agy/backup       <span class="t-green">ready</span>   weekly  14%     <span class="t-dim">auto-continue</span>
+  codex/pro        <span class="t-green">ready</span>   5h  9%  7d 22%
+  deepseek/api     <span class="t-green">ready</span>   $14.80 left     <span class="t-dim">round-robin</span>
+
+<span class="t-bold">◆ Routing</span>
+<span class="t-dim">──────────────────────────────────────────────────────</span>
+  agy/*            failover &rarr; agy/backup (mid-turn ok)
+  claude/*         failover &middot; limit 33%/7d (apx only)
+  deepseek/*       round-robin &middot; project: work
+
+<span class="t-dim">a add  l limits  r routing  u usage  c connect  q quit</span></pre>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="section-head">
+        <h2>Install in one command</h2>
+        <p>No Node, Python, Docker, or separate web server. Runs as a user service or standalone TUI.</p>
+      </div>
+
+      <div class="install-card">
+        <div class="tabs" role="tablist" aria-label="Install methods">
+          <button class="tab" role="tab" aria-selected="true" data-tab="unix">Linux / macOS</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="win">Windows (PowerShell)</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="source">From source</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="go">Go install</button>
+        </div>
+        <div class="cmd-row">
+          <pre id="install-cmd">curl -fsSL https://raw.githubusercontent.com/bberka/agentpassage/main/install.sh | sh</pre>
+          <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="section-head">
+        <h2>Gateway, never a harness</h2>
+        <p>Your editor or client keeps full control of prompts, tools, and permissions. <code>apx</code> handles accounts, failover, quotas, and privacy.</p>
+      </div>
+
+      <div class="arch">
+        <div class="arch-box">
+          <div class="arch-label">Clients &amp; IDEs</div>
+          <h3>Connect what you use</h3>
+          <ul>
+            <li>T3 Code, Zed, Delta, JetBrains, Neovim via <code>apx acp</code></li>
+            <li>OpenAI SDKs &amp; CLIs via <code>/v1/chat/completions</code></li>
+            <li>Anthropic clients via <code>/v1/messages</code></li>
+            <li>Embeddings &amp; rerank via <code>/v1/embeddings</code>, <code>/v1/rerank</code></li>
+          </ul>
+        </div>
+        <div class="arch-arrow" aria-hidden="true">&rarr;</div>
+        <div class="arch-box core">
+          <div class="arch-label">AgentPassage</div>
+          <h3>Single-binary gateway</h3>
+          <ul>
+            <li>Primary-first account failover &amp; cooldown parsing</li>
+            <li>Mid-turn auto-continue on quota exhaustion</li>
+            <li>Custom usage caps (<code>--apx-only</code>, <code>pace</code>)</li>
+            <li>Reversible PII &amp; secret redaction</li>
+            <li>Per-project routing &amp; scoped API keys</li>
+          </ul>
+        </div>
+        <div class="arch-arrow" aria-hidden="true">&rarr;</div>
+        <div class="arch-box">
+          <div class="arch-label">Backends</div>
+          <h3>Real official CLIs &amp; APIs</h3>
+          <ul>
+            <li>45+ ACP agents: <code>agy</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>pi</code>, <code>gemini</code></li>
+            <li>Isolated profile dirs per account &mdash; no spoofing</li>
+            <li>HTTP APIs: DeepSeek, OpenRouter, OpenAI, Anthropic, Groq, Ollama</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="section-head">
+        <h2>Built for multi-account daily driving</h2>
+        <p>Every capability works identically in the keyboard-driven TUI and scriptable <code>--json</code> CLI.</p>
+      </div>
+
+      <div class="grid">
+        <article class="card">
+          <span class="tag">Failover</span>
+          <h3>Primary-first &amp; mid-turn continue</h3>
+          <p>Uses your primary account fully and switches only on quota/429 or outage. If an account runs out mid-response, <code>apx</code> hands off the partial reply to the next account automatically.</p>
+        </article>
+        <article class="card">
+          <span class="tag">Isolation</span>
+          <h3>Isolated profiles, real host CLIs</h3>
+          <p>Run multiple subscription accounts side by side without login collisions while keeping your real <code>HOME</code>, <code>gh</code>, <code>git</code>, and developer CLIs working cleanly.</p>
+        </article>
+        <article class="card">
+          <span class="tag">Quotas</span>
+          <h3>Rationing, pace &amp; <code>apx_only</code></h3>
+          <p>Cap weekly, monthly, or balance spend per period, auto-pace remaining quota across days until reset, or enable <code>--apx-only</code> to ignore usage from other machines.</p>
+        </article>
+        <article class="card">
+          <span class="tag">ACP</span>
+          <h3>Native <code>apx acp</code> stdio bridge</h3>
+          <p>Expose every configured account &mdash; including API-key models with workspace and MCP tools &mdash; directly to T3 Code, Zed, JetBrains, and Neovim.</p>
+        </article>
+        <article class="card">
+          <span class="tag">Privacy</span>
+          <h3>Reversible redaction filter</h3>
+          <p>Swap API keys, emails, phone numbers, and custom regexes for placeholders before sending upstream, then restore originals seamlessly during streaming.</p>
+        </article>
+        <article class="card">
+          <span class="tag">Automation</span>
+          <h3>Preview-and-confirm connectors</h3>
+          <p>Wire up T3 Code, Zed, VS Code, Continue, Neovim, Codex, Claude Code, Aider, Cursor, and Cline with <code>apx connect</code> &mdash; always previewed before touching any config.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="docs">
+      <div class="section-head">
+        <h2>Quick commands &amp; documentation</h2>
+        <p>Everything you need to add accounts, route projects, ration quotas, and connect your editor.</p>
+      </div>
+
+      <div class="two-col">
+        <div class="term">
+          <div class="term-bar">
+            <div class="term-dots"><span></span><span></span><span></span></div>
+            <span>CLI quickstart</span>
+            <span>sh</span>
+          </div>
+          <pre class="term-body"><span class="t-dim"># Add subscription &amp; API-key accounts</span>
+<span class="t-green">$</span> apx add --kind acp --backend claude --name main
+<span class="t-green">$</span> apx add --kind acp --backend agy --name work
+<span class="t-green">$</span> apx add --kind api_key --backend deepseek --name main
+
+<span class="t-dim"># Cap Claude weekly usage to 33% (counting only this apx)</span>
+<span class="t-green">$</span> apx limits set claude/main --every 7d --weekly 33 --apx-only on
+
+<span class="t-dim"># Cross-model fallback &amp; project routing</span>
+<span class="t-green">$</span> apx routing add "agy/*" --strategy failover --fallback "codex/gpt-5"
+<span class="t-green">$</span> apx keys create laptop --role client --project work
+
+<span class="t-dim"># Connect your editor or launch the TUI</span>
+<span class="t-green">$</span> apx connect t3code
+<span class="t-green">$</span> apx</pre>
+        </div>
+
+        <div class="doc-list">
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/quickstart.md" rel="noopener">
+            <strong>Quickstart</strong><span>First account &amp; TUI keys &rarr;</span>
+          </a>
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/installation.md" rel="noopener">
+            <strong>Installation</strong><span>Linux, macOS, Windows, systemd &rarr;</span>
+          </a>
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/routing-and-security.md" rel="noopener">
+            <strong>Routing &amp; Security</strong><span>Failover, projects, key scopes &rarr;</span>
+          </a>
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/acp-backends.md" rel="noopener">
+            <strong>ACP Backends</strong><span>45+ agents &amp; custom descriptors &rarr;</span>
+          </a>
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/api-reference.md" rel="noopener">
+            <strong>API Reference</strong><span>OpenAI, Anthropic, admin endpoints &rarr;</span>
+          </a>
+          <a class="doc-link" href="https://github.com/bberka/agentpassage/blob/main/docs/remote-access.md" rel="noopener">
+            <strong>Remote Access</strong><span>Tailscale Serve &amp; Cloudflare Tunnel &rarr;</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <span>AgentPassage (<code>apx</code>) &mdash; MIT License</span>
+      <span>
+        <a href="https://github.com/bberka/agentpassage" rel="noopener">GitHub</a> &middot;
+        <a href="https://github.com/bberka/agentpassage/issues" rel="noopener">Issues</a> &middot;
+        <a href="https://agentpassage.bbay.dev/">agentpassage.bbay.dev</a>
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var cmds = {
+        unix: "curl -fsSL https://raw.githubusercontent.com/bberka/agentpassage/main/install.sh | sh",
+        win: "irm https://raw.githubusercontent.com/bberka/agentpassage/main/install.ps1 | iex",
+        source: "git clone https://github.com/bberka/agentpassage.git && cd agentpassage && make install",
+        go: "go install github.com/bberka/agentpassage/cmd/apx@latest"
+      };
+      var pre = document.getElementById("install-cmd");
+      var copyBtn = document.getElementById("copy-btn");
+      var tabs = document.querySelectorAll(".tab");
+
+      tabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          tabs.forEach(function (t) { t.setAttribute("aria-selected", "false"); });
+          tab.setAttribute("aria-selected", "true");
+          pre.textContent = cmds[tab.getAttribute("data-tab")] || cmds.unix;
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("copied");
+        });
+      });
+
+      copyBtn.addEventListener("click", function () {
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(pre.textContent).then(function () {
+          copyBtn.textContent = "Copied";
+          copyBtn.classList.add("copied");
+          setTimeout(function () {
+            copyBtn.textContent = "Copy";
+            copyBtn.classList.remove("copied");
+          }, 1600);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
