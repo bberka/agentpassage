@@ -177,11 +177,12 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 	}
 }
 
-// preserveGHKeyringShim writes a tiny gh wrapper under <cache>/apx/bin/gh and
-// prepends it to PATH when profile isolation disables D-Bus
+// preserveGHKeyringShim writes tiny gh and git wrappers under <cache>/apx/bin
+// and prepends it to PATH when profile isolation disables D-Bus
 // (DBUS_SESSION_BUS_ADDRESS=disabled:). The agent itself still sees disabled
-// D-Bus so its own logins stay isolated, while gh can reach the host's Secret
-// Service keyring without exposing GH_TOKEN in the environment.
+// D-Bus so its own logins stay isolated, while gh (and git calling
+// `!/usr/bin/gh auth git-credential`) can reach the host's Secret Service
+// keyring without exposing GH_TOKEN in the environment.
 func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
 	if runtime.GOOS == "windows" {
 		return
@@ -240,23 +241,28 @@ func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
 	if p, ok := overrides["PATH"]; ok {
 		curPath = p
 	}
-	realGH := findBinaryInPath("gh", curPath, shimDir)
-	if realGH == "" {
-		return
-	}
-
-	if err := os.MkdirAll(shimDir, 0o700); err != nil {
-		return
-	}
-	shimPath := filepath.Join(shimDir, "gh")
-	script := "#!/bin/sh\nexport DBUS_SESSION_BUS_ADDRESS=" + shellSingleQuote(hostDBus) +
-		"\nexec " + shellSingleQuote(realGH) + " \"$@\"\n"
-	if existing, err := os.ReadFile(shimPath); err != nil || string(existing) != script {
-		if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+	wrote := false
+	for _, bin := range []string{"gh", "git"} {
+		realBin := findBinaryInPath(bin, curPath, shimDir)
+		if realBin == "" {
+			continue
+		}
+		if err := os.MkdirAll(shimDir, 0o700); err != nil {
 			return
 		}
+		shimPath := filepath.Join(shimDir, bin)
+		script := "#!/bin/sh\nexport DBUS_SESSION_BUS_ADDRESS=" + shellSingleQuote(hostDBus) +
+			"\nexec " + shellSingleQuote(realBin) + " \"$@\"\n"
+		if existing, err := os.ReadFile(shimPath); err != nil || string(existing) != script {
+			if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+				continue
+			}
+		}
+		wrote = true
 	}
-	overrides["PATH"] = prependPath(curPath, shimDir)
+	if wrote {
+		overrides["PATH"] = prependPath(curPath, shimDir)
+	}
 }
 
 func findBinaryInPath(name, pathEnv, skipDir string) string {

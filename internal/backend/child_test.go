@@ -151,6 +151,10 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	if err := os.WriteFile(fakeGH, []byte("#!/bin/sh\nprintf '%s|%s' \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fakeGit := filepath.Join(binDir, "git")
+	if err := os.WriteFile(fakeGit, []byte("#!/bin/sh\nprintf '%s|%s' \"$DBUS_SESSION_BUS_ADDRESS\" \"$*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	acct := config.AccountConfig{ID: "agy-main", Backend: "agy"}
 	baseEnv := []string{
@@ -185,6 +189,16 @@ func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	}
 	if string(out) != "unix:path=/run/user/1000/bus|auth status" {
 		t.Fatalf("gh shim output = %q, want %q", string(out), "unix:path=/run/user/1000/bus|auth status")
+	}
+
+	gitCmd := exec.Command(filepath.Join(shimDir, "git"), "push", "origin", "HEAD")
+	gitCmd.Env = got
+	gitOut, err := gitCmd.Output()
+	if err != nil {
+		t.Fatalf("run git shim: %v", err)
+	}
+	if string(gitOut) != "unix:path=/run/user/1000/bus|push origin HEAD" {
+		t.Fatalf("git shim output = %q, want %q", string(gitOut), "unix:path=/run/user/1000/bus|push origin HEAD")
 	}
 
 	// Falls back to XDG_RUNTIME_DIR/bus when DBUS_SESSION_BUS_ADDRESS is unset.
