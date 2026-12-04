@@ -118,12 +118,20 @@ func (a *App) updateServiceModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.setStatus("Service is not installed.", false)
 			return a, nil
 		}
-		if err := service.Uninstall(); err != nil {
-			a.setStatus("Uninstall failed: "+err.Error(), true)
-		} else {
-			a.setStatus("Stopped & uninstalled background service", false)
-		}
-		return a, a.refreshServiceCmd()
+		a.askConfirmCmd(
+			"Uninstall Background Service",
+			"Stop and uninstall the apx background service?\nThe service unit file will be removed.",
+			"uninstall",
+			func() tea.Cmd {
+				if err := serviceUninstall(); err != nil {
+					a.setStatus("Uninstall failed: "+err.Error(), true)
+				} else {
+					a.setStatus("Stopped & uninstalled background service", false)
+				}
+				return a.refreshServiceCmd()
+			},
+		)
+		return a, nil
 	}
 	return a, nil
 }

@@ -215,10 +215,11 @@ type App struct {
 	menu *menuState
 
 	// Yes/no window before a delete or a bulk change
-	confirmTitle string
-	confirmText  string
-	confirmYes   string
-	confirmRun   func()
+	confirmTitle  string
+	confirmText   string
+	confirmYes    string
+	confirmRun    func() tea.Cmd
+	confirmReturn modalKind
 
 	// Load-balancing strategy confirmation / subscription ban-risk warning
 	warnRuleIdx  int

@@ -47,7 +47,7 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		a.copyLocalKey()
 	case "g":
-		a.rotateLocalKey()
+		a.confirmRotateLocalKey()
 	case "enter", " ":
 		if len(rows) == 0 {
 			return a, nil
@@ -67,7 +67,7 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		idx := rows[a.settingCursor].idx
 		if idx == settingService || idx == settingService+1 {
-			a.uninstallService()
+			a.confirmUninstallService()
 		}
 	}
 	return a, nil
@@ -101,7 +101,7 @@ func (a *App) localKeyMenu() (row, screen []menuItem) {
 	return []menuItem{
 		{label: "Copy key", key: "c", run: func() tea.Cmd { a.copyLocalKey(); return nil }},
 		a.revealKeyItem(),
-		{label: "New key", key: "g", run: func() tea.Cmd { a.rotateLocalKey(); return nil }},
+		{label: "New key", key: "g", run: func() tea.Cmd { a.confirmRotateLocalKey(); return nil }},
 	}, nil
 }
 
@@ -116,9 +116,18 @@ func (a *App) serviceMenu() (row, screen []menuItem) {
 	}
 	row = []menuItem{{label: label, run: func() tea.Cmd { a.runService(); return nil }}}
 	if st.Installed {
-		row = append(row, menuItem{label: "Uninstall", key: "S", run: func() tea.Cmd { a.uninstallService(); return nil }})
+		row = append(row, menuItem{label: "Uninstall", key: "S", run: func() tea.Cmd { a.confirmUninstallService(); return nil }})
 	}
 	return row, nil
+}
+
+func (a *App) confirmRotateLocalKey() {
+	a.askConfirm(
+		"Rotate Primary API Key",
+		"Generate a new primary local API key?\nThe current key will stop working immediately and connected clients must be updated.",
+		"rotate key",
+		a.rotateLocalKey,
+	)
 }
 
 func (a *App) rotateLocalKey() {
@@ -126,6 +135,15 @@ func (a *App) rotateLocalKey() {
 	cfg.Server.LocalKey = config.GenerateLocalKey()
 	_ = a.srv.ReloadConfig(cfg)
 	a.setStatus("Rotated local API key (clients must use the new key)", false)
+}
+
+func (a *App) confirmUninstallService() {
+	a.askConfirm(
+		"Uninstall Background Service",
+		"Stop and uninstall the apx background service?\nThe service unit file will be removed.",
+		"uninstall",
+		a.uninstallService,
+	)
 }
 
 func (a *App) uninstallService() {

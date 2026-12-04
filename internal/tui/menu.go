@@ -284,10 +284,24 @@ func (a *App) menuRow(it menuItem, selected bool, labelW, keyW, innerW int) stri
 
 // askConfirm shows a yes/no window and runs fn on yes.
 func (a *App) askConfirm(title, text, yes string, fn func()) {
+	var run func() tea.Cmd
+	if fn != nil {
+		run = func() tea.Cmd { fn(); return nil }
+	}
+	a.askConfirmCmd(title, text, yes, run)
+}
+
+// askConfirmCmd shows a yes/no window and runs fn (which may return a tea.Cmd) on yes.
+func (a *App) askConfirmCmd(title, text, yes string, fn func() tea.Cmd) {
+	ret := modalNone
+	if a.modal != modalNone && a.modal != modalMenu && a.modal != modalConfirm {
+		ret = a.modal
+	}
 	a.confirmTitle = title
 	a.confirmText = text
 	a.confirmYes = yes
 	a.confirmRun = fn
+	a.confirmReturn = ret
 	a.modal = modalConfirm
 }
 
@@ -295,14 +309,18 @@ func (a *App) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "Y", "enter":
 		fn := a.confirmRun
+		ret := a.confirmReturn
 		a.confirmRun = nil
-		a.modal = modalNone
+		a.confirmReturn = modalNone
+		a.modal = ret
 		if fn != nil {
-			fn()
+			return a, fn()
 		}
 	case "n", "N", "q", "esc":
+		ret := a.confirmReturn
 		a.confirmRun = nil
-		a.modal = modalNone
+		a.confirmReturn = modalNone
+		a.modal = ret
 	}
 	return a, nil
 }
