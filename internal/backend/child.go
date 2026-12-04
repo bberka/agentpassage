@@ -3,6 +3,7 @@ package backend
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/config"
@@ -79,6 +80,7 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 	}
 	if acct.Sandbox == "" {
 		preserveHostCLIConfig(baseEnv, overrides)
+		preserveGHKeyringShim(baseEnv, overrides)
 	}
 	overrides["APX_IN_CHILD"] = "1"
 	overrides["APX_CHILD_BACKEND"] = acct.Backend
@@ -173,4 +175,127 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 			}
 		}
 	}
+}
+
+// preserveGHKeyringShim writes tiny gh and git wrappers under <cache>/apx/bin
+// and prepends it to PATH when profile isolation disables D-Bus
+// (DBUS_SESSION_BUS_ADDRESS=disabled:). The agent itself still sees disabled
+// D-Bus so its own logins stay isolated, while gh (and git calling
+// `!/usr/bin/gh auth git-credential`) can reach the host's Secret Service
+// keyring without exposing GH_TOKEN in the environment.
+func preserveGHKeyringShim(baseEnv []string, overrides map[string]string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if strings.TrimSpace(overrides["DBUS_SESSION_BUS_ADDRESS"]) != "disabled:" {
+		return
+	}
+
+	var hostHome, hostCache, hostDBus, xdgRuntime, basePath string
+	for _, kv := range baseEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "HOME":
+			hostHome = strings.TrimSpace(v)
+		case "XDG_CACHE_HOME":
+			hostCache = strings.TrimSpace(v)
+		case "DBUS_SESSION_BUS_ADDRESS":
+			if trimmed := strings.TrimSpace(v); trimmed != "" && trimmed != "disabled:" {
+				hostDBus = trimmed
+			}
+		case "XDG_RUNTIME_DIR":
+			xdgRuntime = strings.TrimSpace(v)
+		case "PATH":
+			basePath = v
+		}
+	}
+	if hostDBus == "" && xdgRuntime != "" {
+		bus := filepath.Join(xdgRuntime, "bus")
+		if _, err := os.Stat(bus); err == nil {
+			hostDBus = "unix:path=" + bus
+		}
+	}
+	if hostDBus == "" {
+		return
+	}
+
+	var shimDir string
+	switch {
+	case hostCache != "":
+		if info, err := os.Stat(hostCache); err == nil && info.IsDir() {
+			shimDir = filepath.Join(hostCache, "apx", "bin")
+		}
+	case hostHome != "":
+		if info, err := os.Stat(hostHome); err == nil && info.IsDir() {
+			shimDir = filepath.Join(hostHome, ".cache", "apx", "bin")
+		}
+	}
+	if shimDir == "" {
+		return
+	}
+
+	curPath := basePath
+	if p, ok := overrides["PATH"]; ok {
+		curPath = p
+	}
+	wrote := false
+	for _, bin := range []string{"gh", "git"} {
+		realBin := findBinaryInPath(bin, curPath, shimDir)
+		if realBin == "" {
+			continue
+		}
+		if err := os.MkdirAll(shimDir, 0o700); err != nil {
+			return
+		}
+		shimPath := filepath.Join(shimDir, bin)
+		script := "#!/bin/sh\nexport DBUS_SESSION_BUS_ADDRESS=" + shellSingleQuote(hostDBus) +
+			"\nexec " + shellSingleQuote(realBin) + " \"$@\"\n"
+		if existing, err := os.ReadFile(shimPath); err != nil || string(existing) != script {
+			if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+				continue
+			}
+		}
+		wrote = true
+	}
+	if wrote {
+		overrides["PATH"] = prependPath(curPath, shimDir)
+	}
+}
+
+func findBinaryInPath(name, pathEnv, skipDir string) string {
+	cleanSkip := filepath.Clean(skipDir)
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		cleanDir := filepath.Clean(dir)
+		if cleanDir == cleanSkip || (filepath.Base(cleanDir) == "bin" && filepath.Base(filepath.Dir(cleanDir)) == "apx") {
+			continue
+		}
+		cand := filepath.Join(dir, name)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return ""
+}
+
+func prependPath(pathEnv, dir string) string {
+	if pathEnv == "" {
+		return dir
+	}
+	cleanDir := filepath.Clean(dir)
+	for _, entry := range filepath.SplitList(pathEnv) {
+		if filepath.Clean(entry) == cleanDir {
+			return pathEnv
+		}
+	}
+	return dir + string(os.PathListSeparator) + pathEnv
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
