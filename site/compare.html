@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compare AgentPassage (apx) vs CLIProxyAPI, LiteLLM &amp; OpenRouter</title>
+  <meta name="description" content="Honest side-by-side comparison of AgentPassage (apx) against CLIProxyAPI, LiteLLM Proxy, OpenRouter, and direct CLI/IDE logins.">
+  <link rel="canonical" href="https://agentpassage.bbay.dev/compare.html">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <meta name="theme-color" content="#090c10">
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
+  <style>
+    :root {
+      --bg: #090c10;
+      --surface: #0e131a;
+      --surface-2: #131a23;
+      --line: #1d2633;
+      --line-strong: #2c3849;
+      --text: #e6edf3;
+      --muted: #8b96a5;
+      --dim: #5c6674;
+      --blue: #58a6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --red: #f85149;
+      --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; overflow-x: clip; }
+    body {
+      margin: 0;
+      overflow-x: clip;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15.5px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--mono); font-size: 0.88em; color: #c9d4e0; }
+    svg.lucide { width: 15px; height: 15px; stroke-width: 2; flex-shrink: 0; vertical-align: -2px; }
+
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(9, 12, 16, 0.9);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-cmd {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.35);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 13.5px; }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover, .nav-links a.active { color: var(--text); text-decoration: none; }
+    .nav-gh {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--text) !important;
+      border: 1px solid var(--line-strong);
+      padding: 5px 11px;
+      border-radius: 6px;
+      background: var(--surface);
+      white-space: nowrap;
+    }
+    .nav-gh:hover { border-color: var(--blue); }
+    .gh-short { display: none; }
+
+    .hero {
+      padding: 52px 0 36px;
+      border-bottom: 1px solid var(--line);
+    }
+    .back {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 16px;
+    }
+    .back:hover { color: var(--text); text-decoration: none; }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(28px, 3.8vw, 40px);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      font-weight: 800;
+    }
+    .lead {
+      margin: 0;
+      color: var(--muted);
+      max-width: 680px;
+      font-size: 16px;
+    }
+
+    section.block {
+      padding: 44px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: clamp(20px, 2.5vw, 26px);
+      letter-spacing: -0.02em;
+    }
+    .sub { margin: 0 0 22px; color: var(--muted); max-width: 640px; }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 760px;
+      font-size: 13.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+      border-right: 1px solid var(--line);
+      vertical-align: top;
+    }
+    th:last-child, td:last-child { border-right: none; }
+    tr:last-child td { border-bottom: none; }
+    thead th {
+      background: var(--surface-2);
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    thead th.col-apx {
+      color: var(--text);
+      background: rgba(88, 166, 255, 0.08);
+    }
+    tbody td.col-apx {
+      background: rgba(88, 166, 255, 0.03);
+    }
+    tbody th {
+      font-weight: 600;
+      color: var(--text);
+      width: 210px;
+      background: var(--surface);
+    }
+    .st {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 500;
+    }
+    .st.yes { color: var(--green); }
+    .st.part { color: var(--amber); }
+    .st.no { color: var(--dim); }
+    .note {
+      display: block;
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+
+    .picks {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border-top: 1px solid var(--line);
+      border-left: 1px solid var(--line);
+    }
+    .pick {
+      padding: 20px;
+      border-right: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .pick h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pick h3 svg.lucide { color: var(--blue); }
+    .pick p { margin: 0; font-size: 14px; color: var(--muted); }
+
+    footer { padding: 28px 0 40px; color: var(--muted); font-size: 13px; }
+    .foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .foot-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+    .foot-links a { display: inline-flex; align-items: center; gap: 5px; }
+
+    @media (max-width: 780px) {
+      .picks { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 600px) {
+      .wrap { padding: 0 16px; }
+      .gh-full { display: none; }
+      .gh-short { display: inline; }
+      .nav-links a:not(.nav-gh):not(.nav-keep) { display: none; }
+      .hero { padding: 34px 0 28px; }
+      section.block { padding: 34px 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="index.html">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="26" height="26" aria-hidden="true">
+          <rect width="64" height="64" rx="15" fill="#0d1117"/>
+          <path d="M16 50V30a16 16 0 0 1 32 0v20" fill="none" stroke="#58a6ff" stroke-width="7" stroke-linecap="round"/>
+          <path d="M32 29c1.2 6 3 7.8 9 9-6 1.2-7.8 3-9 9-1.2-6-3-7.8-9-9 6-1.2 7.8-3 9-9z" fill="#3fb950"/>
+        </svg>
+        <span>AgentPassage</span>
+        <span class="brand-cmd">apx</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-keep" href="index.html">Home</a>
+        <a href="index.html#ecosystem">Backends</a>
+        <a class="active" href="compare.html">Compare</a>
+        <a class="nav-gh" href="https://github.com/bberka/agentpassage" rel="noopener" aria-label="AgentPassage on GitHub">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+          <span class="gh-full">bberka/agentpassage</span><span class="gh-short">GitHub</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <a class="back" href="index.html"><i data-lucide="arrow-left"></i>Back to AgentPassage</a>
+      <h1>How AgentPassage compares</h1>
+      <p class="lead">
+        <code>apx</code> is built for developers running multiple AI subscriptions, ACP agents, and API keys locally
+        from one lightweight binary. Here is where it wins &mdash; and where another tool is the better fit.
+      </p>
+    </section>
+
+    <section class="block">
+      <h2>Feature comparison</h2>
+      <p class="sub">Swipe horizontally on narrow screens to compare all five options.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th class="col-apx">AgentPassage (apx)</th>
+              <th>CLIProxyAPI</th>
+              <th>LiteLLM Proxy</th>
+              <th>OpenRouter</th>
+              <th>Direct CLIs / IDEs</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>Runtime &amp; footprint</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>~12 MB Go binary</span><span class="note">Zero deps; Linux, macOS, Windows</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Go binary</span><span class="note">Web management UI</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Python / Docker</span><span class="note">Postgres / Redis for full features</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Hosted SaaS</span><span class="note">No local install</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Native tools</span><span class="note">Separate config per tool</span></td>
+            </tr>
+            <tr>
+              <th>Native ACP stdio bridge</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i><code>apx acp</code></span><span class="note">T3 Code, Zed, Delta, JetBrains, Neovim</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>HTTP only</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>HTTP only</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>HTTP only</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>1 account / agent</span><span class="note">No pooling or failover</span></td>
+            </tr>
+            <tr>
+              <th>Real official CLIs (no spoofing)</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>46+ ACP + 8 CLIs</span><span class="note">Isolated profiles, real binaries</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>OAuth / proxy</span><span class="note">Emulates upstream protocols</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>API keys only</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>API billing only</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Official CLIs</span></td>
+            </tr>
+            <tr>
+              <th>Primary-first failover &amp; mid-turn continue</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>Built-in</span><span class="note">Reset parsing + mid-turn handoff</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Account rotation</span><span class="note">No mid-turn ACP continuation</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>API retries</span><span class="note">HTTP-level fallbacks</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Provider fallbacks</span><span class="note">Per-request routing</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>Manual switch</span></td>
+            </tr>
+            <tr>
+              <th>Quota rationing, pace &amp; <code>apx_only</code></th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>Built-in</span><span class="note">Ignore external PC usage</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>No</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Spend budgets</span><span class="note">USD/token caps for teams</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Credit caps</span><span class="note">Per-key USD limits</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>No</span></td>
+            </tr>
+            <tr>
+              <th>Keyboard TUI + headless CLI</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>Both</span><span class="note">Works over SSH + <code>--json</code></span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Web UI + API</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Web UI + YAML</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Web dashboard</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Per-tool CLI</span></td>
+            </tr>
+            <tr>
+              <th>Reversible privacy redaction</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>Streaming-safe</span><span class="note">Redacts &amp; restores placeholders</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>No</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Guardrail hooks</span><span class="note">Requires external Presidio/plugins</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>No</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>No</span></td>
+            </tr>
+            <tr>
+              <th>Local models + idle-stop</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>Ollama, LM Studio, llama.cpp, vLLM</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>OpenAI-compat</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Supported</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>Cloud only</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Manual</span></td>
+            </tr>
+            <tr>
+              <th>IDE &amp; CLI connectors</th>
+              <td class="col-apx"><span class="st yes"><i data-lucide="check"></i>35 connectors</span><span class="note">Preview-and-confirm diffs</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>Manual config</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>Manual config</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>Manual config</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>N/A</span></td>
+            </tr>
+            <tr>
+              <th>Enterprise SSO / multi-tenant RBAC</th>
+              <td class="col-apx"><span class="st no"><i data-lucide="x"></i>Scoped keys only</span><span class="note">Personal &amp; small-team focus</span></td>
+              <td><span class="st no"><i data-lucide="x"></i>API keys</span></td>
+              <td><span class="st yes"><i data-lucide="check"></i>Full enterprise</span><span class="note">SSO, teams, audit DB</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Org accounts</span></td>
+              <td><span class="st part"><i data-lucide="minus"></i>Per vendor</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>When to choose another tool</h2>
+      <p class="sub">Pick the tool that matches your actual setup.</p>
+
+      <div class="picks">
+        <div class="pick">
+          <h3><i data-lucide="terminal"></i>Choose AgentPassage (apx)</h3>
+          <p>You use multiple AI subscriptions (Claude, Codex, Antigravity, Gemini, etc.) and API keys across ACP editors like T3 Code or Zed, want a single static binary with a TUI, and want primary-first failover with real quota rationing.</p>
+        </div>
+        <div class="pick">
+          <h3><i data-lucide="globe"></i>Choose CLIProxyAPI</h3>
+          <p>You prefer a browser-based management dashboard and only need HTTP OpenAI/Anthropic proxying without native <code>apx acp</code> stdio integration. Note: <code>apx</code> also exposes CLIProxyAPI-compatible <code>/v0/management/*</code> and <code>/usage</code> endpoints.</p>
+        </div>
+        <div class="pick">
+          <h3><i data-lucide="building-2"></i>Choose LiteLLM Proxy</h3>
+          <p>You are operating a shared company gateway with SSO, multi-tenant team budgets, Postgres audit logging, and purely API-key-billed cloud providers.</p>
+        </div>
+        <div class="pick">
+          <h3><i data-lucide="cloud"></i>Choose OpenRouter</h3>
+          <p>You don't want to run anything locally, don't need to pool existing CLI/ACP subscriptions, and prefer one pay-per-token cloud bill across model providers.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <span>AgentPassage (<code>apx</code>) &middot; MIT License &middot; Single-binary Go</span>
+      <span class="foot-links">
+        <a href="index.html">Home</a>
+        <a href="https://github.com/bberka/agentpassage" rel="noopener">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+          GitHub
+        </a>
+        <a href="https://agentpassage.bbay.dev/">agentpassage.bbay.dev</a>
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      if (window.lucide) window.lucide.createIcons();
+    });
+  </script>
+</body>
+</html>
