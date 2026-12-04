@@ -313,12 +313,17 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool { return lastCopied() == a.srv.Config().Server.LocalKey }},
 	{name: "settings/show key", screen: "7", down: settingLocalKey, path: []string{"Show key"}, key: "v",
 		ok: func(a *App) bool { return a.revealKey }},
-	{name: "settings/new key", screen: "7", down: settingLocalKey, path: []string{"New key"}, key: "g",
+	{name: "settings/new key", screen: "7", down: settingLocalKey, path: []string{"New key"}, key: "g", after: []tea.KeyMsg{runes("y")},
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Rotated local API key") }},
+	{name: "settings/new key cancelled", screen: "7", down: settingLocalKey, path: []string{"New key"}, key: "g", after: []tea.KeyMsg{runes("n")},
+		ok: func(a *App) bool { return !strings.HasPrefix(a.statusMsg, "Rotated local API key") }},
 	// Settings, background service row
-	{name: "settings/uninstall service", screen: "7", down: settingService, path: []string{"Uninstall"}, key: "S",
+	{name: "settings/uninstall service", screen: "7", down: settingService, path: []string{"Uninstall"}, key: "S", after: []tea.KeyMsg{runes("y")},
 		setup: func(a *App) { testService = service.StatusInfo{Installed: true, Running: true} },
 		ok:    func(a *App) bool { return testUninstalls == 1 }},
+	{name: "settings/uninstall service cancelled", screen: "7", down: settingService, path: []string{"Uninstall"}, key: "S", after: []tea.KeyMsg{runes("n")},
+		setup: func(a *App) { testService = service.StatusInfo{Installed: true, Running: true} },
+		ok:    func(a *App) bool { return testUninstalls == 0 }},
 }
 
 func TestMenuItems(t *testing.T) {

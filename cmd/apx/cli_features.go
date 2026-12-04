@@ -511,16 +511,38 @@ func cmdRouting(args []string) error {
 	case "remove", "rm", "delete":
 		pattern := ""
 		project := ""
+		yes := false
 		for i := 0; i < len(args); i++ {
 			if args[i] == "--project" && i+1 < len(args) {
 				i++
 				project = args[i]
+			} else if args[i] == "--yes" || args[i] == "-y" {
+				yes = true
 			} else if !strings.HasPrefix(args[i], "-") && pattern == "" {
 				pattern = args[i]
 			}
 		}
 		if pattern == "" {
-			return fmt.Errorf("usage: apx routing remove <pattern> [--project name]")
+			return fmt.Errorf("usage: apx routing remove <pattern> [--project name] [--yes]")
+		}
+		matches := 0
+		for _, r := range cfg.Routing {
+			if r.Pattern == pattern && (project == "" || r.Project == project) {
+				matches++
+			}
+		}
+		if matches == 0 {
+			return fmt.Errorf("routing rule %q not found", pattern)
+		}
+		if !yes {
+			msg := fmt.Sprintf("Remove %d routing rule(s) matching %q?", matches, pattern)
+			if project != "" {
+				msg = fmt.Sprintf("Remove %d routing rule(s) matching %q in project %q?", matches, pattern, project)
+			}
+			if !confirmAction(msg) {
+				fmt.Println("Cancelled.")
+				return nil
+			}
 		}
 		var removed int
 		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
@@ -927,15 +949,18 @@ func cmdExportConfig(args []string) error {
 func cmdImportConfig(args []string) error {
 	inPath := ""
 	merge := false
+	yes := false
 	for _, a := range args {
 		if a == "--merge" {
 			merge = true
+		} else if a == "--yes" || a == "-y" {
+			yes = true
 		} else if !strings.HasPrefix(a, "-") && inPath == "" {
 			inPath = a
 		}
 	}
 	if inPath == "" {
-		return fmt.Errorf("usage: apx import-config <file.toml> [--merge]")
+		return fmt.Errorf("usage: apx import-config <file.toml> [--merge] [--yes]")
 	}
 	raw, err := os.ReadFile(inPath)
 	if err != nil {
@@ -944,6 +969,12 @@ func cmdImportConfig(args []string) error {
 	var incoming config.Config
 	if _, err := toml.Decode(string(raw), &incoming); err != nil {
 		return fmt.Errorf("parse %s: %w", inPath, err)
+	}
+	if !merge && !yes {
+		if !confirmAction(fmt.Sprintf("Replace current config with %s? Existing accounts, routing rules, and settings will be overwritten (API keys are preserved).", inPath)) {
+			fmt.Println("Cancelled.")
+			return nil
+		}
 	}
 	dataDir, err := config.DataDir()
 	if err != nil {

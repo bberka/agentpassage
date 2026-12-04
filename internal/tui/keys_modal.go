@@ -98,15 +98,32 @@ func (a *App) updateKeysModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.setStatus("Primary key cannot be deleted (press 'g' on Settings to rotate it)", true)
 		} else {
 			name := cfg.Server.APIKeys[a.keyCursor-1].Name
-			cfg.DeleteAPIKey(name)
-			_ = a.srv.ReloadConfig(cfg)
-			if a.keyCursor > len(cfg.Server.APIKeys) {
-				a.keyCursor = len(cfg.Server.APIKeys)
-			}
-			a.setStatus("Revoked API key "+name, false)
+			a.confirmRevokeAPIKey(name)
 		}
 	}
 	return a, nil
+}
+
+func (a *App) confirmRevokeAPIKey(name string) {
+	a.askConfirm(
+		"Confirm Key Revocation",
+		fmt.Sprintf("Revoke API key %q?\nClients using it will stop working immediately.", name),
+		"revoke",
+		func() { a.performRevokeAPIKey(name) },
+	)
+}
+
+func (a *App) performRevokeAPIKey(name string) {
+	cfg := a.srv.Config()
+	if !cfg.DeleteAPIKey(name) {
+		a.setStatus("API key "+name+" not found", true)
+		return
+	}
+	_ = a.srv.ReloadConfig(cfg)
+	if a.keyCursor > len(cfg.Server.APIKeys) {
+		a.keyCursor = len(cfg.Server.APIKeys)
+	}
+	a.setStatus("Revoked API key "+name, false)
 }
 
 func (a *App) viewKeysModal() string {

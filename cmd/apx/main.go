@@ -352,6 +352,16 @@ func cmdService(args []string) error {
 		fmt.Println("Disabled auto-start on login for apx service.")
 		return nil
 	case "uninstall", "remove":
+		yes := false
+		for _, a := range args[1:] {
+			if a == "--yes" || a == "-y" {
+				yes = true
+			}
+		}
+		if !yes && !confirmAction("Stop and uninstall the apx background service?") {
+			fmt.Println("Cancelled.")
+			return nil
+		}
 		if err := service.Uninstall(); err != nil {
 			return err
 		}
@@ -393,7 +403,7 @@ func cmdService(args []string) error {
 		fmt.Println(out)
 		return nil
 	default:
-		return fmt.Errorf("usage: apx service <install [--no-autostart]|uninstall|autostart <on|off>|start|stop|restart|status|logs>")
+		return fmt.Errorf("usage: apx service <install [--no-autostart]|uninstall [--yes]|autostart <on|off>|start|stop|restart|status|logs>")
 	}
 }
 
@@ -1790,12 +1800,28 @@ func cmdKeys(args []string) error {
 		return nil
 
 	case "revoke", "delete", "rm":
-		if len(args) == 0 {
-			return fmt.Errorf("usage: apx keys revoke <name>")
+		name := ""
+		yes := false
+		for _, a := range args {
+			if a == "--yes" || a == "-y" {
+				yes = true
+			} else if !strings.HasPrefix(a, "-") && name == "" {
+				name = a
+			}
+		}
+		if name == "" {
+			return fmt.Errorf("usage: apx keys revoke <name> [--yes]")
+		}
+		if cfg.FindAPIKey(name) == nil {
+			return fmt.Errorf("API key %q not found", name)
+		}
+		if !yes && !confirmAction(fmt.Sprintf("Permanently revoke API key %q? Clients using it will stop working immediately.", name)) {
+			fmt.Println("Cancelled.")
+			return nil
 		}
 		cfg, err = config.Update(dataDir, func(cfg *config.Config) error {
-			if !cfg.DeleteAPIKey(args[0]) {
-				return fmt.Errorf("API key %q not found", args[0])
+			if !cfg.DeleteAPIKey(name) {
+				return fmt.Errorf("API key %q not found", name)
 			}
 			return nil
 		})
@@ -1803,11 +1829,11 @@ func cmdKeys(args []string) error {
 			return err
 		}
 		gateway.NotifyRunningDaemon(cfg)
-		fmt.Printf("Revoked API key %q.\n", args[0])
+		fmt.Printf("Revoked API key %q.\n", name)
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx keys [list [--reveal|--json] | create <name> [--role client|admin|dashboard] [--agents] [--models a,b] | agents <name> on|off | models <name> <a,b|all> | enable <name> | disable <name> | revoke <name>]")
+		return fmt.Errorf("usage: apx keys [list [--reveal|--json] | create <name> [--role client|admin|dashboard] [--agents] [--models a,b] | agents <name> on|off | models <name> <a,b|all> | enable <name> | disable <name> | revoke <name> [--yes]]")
 	}
 }
 
