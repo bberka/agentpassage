@@ -48,34 +48,28 @@ function FallbackIcon({ name }: { name?: string }) {
 
 function ItemIcon({ item }: { item: EcoItem }) {
   const [failed, setFailed] = React.useState(false);
+  const tint = item.icon?.tint;
   return (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background overflow-hidden">
+    <span
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background overflow-hidden"
+      style={
+        tint
+          ? { backgroundColor: `${tint}1a`, borderColor: `${tint}40` }
+          : undefined
+      }
+    >
       {item.icon && !failed ? (
-        item.icon.tint ? (
-          <span
-            aria-hidden="true"
-            className="size-4 block"
-            style={{
-              backgroundColor: item.icon.tint,
-              WebkitMaskImage: `url(${item.icon.src})`,
-              maskImage: `url(${item.icon.src})`,
-              WebkitMaskRepeat: "no-repeat",
-              maskRepeat: "no-repeat",
-              WebkitMaskPosition: "center",
-              maskPosition: "center",
-              WebkitMaskSize: "contain",
-              maskSize: "contain",
-            }}
-          />
-        ) : (
-          <img
-            src={item.icon.src}
-            alt=""
-            decoding="async"
-            onError={() => setFailed(true)}
-            className="size-4 object-contain"
-          />
-        )
+        <img
+          src={item.icon.src}
+          alt=""
+          decoding="async"
+          onError={() => setFailed(true)}
+          className={
+            item.icon.invert
+              ? "size-4 object-contain brightness-0 invert-[0.95]"
+              : "size-4 object-contain"
+          }
+        />
       ) : (
         <FallbackIcon name={item.fallback} />
       )}

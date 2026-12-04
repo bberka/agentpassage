@@ -2,7 +2,7 @@ export type EcoCategory = "acp" | "cli" | "http" | "clients";
 
 export interface EcoIcon {
   src: string;
-  /** When set, renders a monochrome SVG via CSS mask in this exact brand color. */
+  invert?: boolean;
   tint?: string;
 }
 
@@ -17,25 +17,27 @@ export interface EcoItem {
 const ACP_CDN = "https://cdn.agentclientprotocol.com/registry/v1/latest/";
 const SI_CDN = "https://cdn.simpleicons.org/";
 
-const acp = (slug: string, tint = "#e6edf3"): EcoIcon => ({
+const acp = (slug: string, tint?: string): EcoIcon => ({
   src: `${ACP_CDN}${slug}.svg`,
+  invert: true,
   tint,
 });
 const si = (slug: string, hex?: string): EcoIcon => ({
   src: hex ? `${SI_CDN}${slug}/${hex}` : `${SI_CDN}${slug}`,
+  tint: hex ? `#${hex}` : undefined,
 });
 
 export const ECOSYSTEM_ITEMS: EcoItem[] = [
   // ACP Agents
   { cat: "acp", name: "Antigravity (agy)", meta: "agy acp · --gemini-dir", icon: acp("antigravity-acp", "#4285F4") },
-  { cat: "acp", name: "Claude Code", meta: "claude-agent-acp", icon: acp("claude-acp", "#D97757") },
+  { cat: "acp", name: "Claude Code", meta: "claude-agent-acp", icon: si("claude", "D97757") },
   { cat: "acp", name: "OpenAI Codex", meta: "codex-acp", icon: acp("codex-acp", "#10A37F") },
-  { cat: "acp", name: "Gemini CLI", meta: "gemini --experimental-acp", icon: acp("gemini", "#8E75B2") },
+  { cat: "acp", name: "Gemini CLI", meta: "gemini --experimental-acp", icon: si("googlegemini", "8E75B2") },
   { cat: "acp", name: "OpenCode", meta: "opencode acp", icon: acp("opencode", "#38BDF8") },
-  { cat: "acp", name: "Cursor Agent", meta: "cursor", icon: acp("cursor", "#E4E4E7") },
+  { cat: "acp", name: "Cursor Agent", meta: "cursor", icon: si("cursor", "E4E4E7") },
   { cat: "acp", name: "Pi Coding Agent", meta: "pi-acp", icon: acp("pi-acp", "#A78BFA") },
   { cat: "acp", name: "Cline", meta: "cline", icon: acp("cline", "#60A5FA") },
-  { cat: "acp", name: "GitHub Copilot CLI", meta: "github-copilot-cli", icon: acp("github-copilot-cli", "#E6EDF3") },
+  { cat: "acp", name: "GitHub Copilot CLI", meta: "github-copilot-cli", icon: si("githubcopilot", "E6EDF3") },
   { cat: "acp", name: "Grok Build", meta: "grok-build", icon: acp("grok-build", "#F4F4F5") },
   { cat: "acp", name: "Kiro", meta: "kiro", icon: acp("kiro", "#9046FF") },
   { cat: "acp", name: "Goose", meta: "goose", icon: acp("goose", "#F59E0B") },
@@ -46,7 +48,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { cat: "acp", name: "JetBrains Junie", meta: "junie", icon: acp("junie", "#22C55E") },
   { cat: "acp", name: "Kilo", meta: "kilo", icon: acp("kilo", "#FACC15") },
   { cat: "acp", name: "Kimi Code", meta: "kimi-code", icon: acp("kimi-code", "#38BDF8") },
-  { cat: "acp", name: "Mistral Vibe", meta: "mistral-vibe", icon: acp("mistral-vibe", "#FA520F") },
+  { cat: "acp", name: "Mistral Vibe", meta: "mistral-vibe", icon: si("mistralai", "FA520F") },
   { cat: "acp", name: "Qwen Code", meta: "qwen-code", icon: acp("qwen-code", "#6366F1") },
   { cat: "acp", name: "MiniMax Code", meta: "minimax-code", icon: acp("minimax-code", "#F43F5E") },
   { cat: "acp", name: "Muse Code", meta: "muse-code", icon: acp("muse-code", "#C084FC") },
@@ -75,12 +77,12 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
 
   // CLI Providers
   { cat: "cli", name: "agy CLI", meta: "agy --print", icon: acp("antigravity-acp", "#4285F4") },
-  { cat: "cli", name: "Claude CLI", meta: "claude --print", icon: acp("claude-acp", "#D97757") },
+  { cat: "cli", name: "Claude CLI", meta: "claude --print", icon: si("claude", "D97757") },
   { cat: "cli", name: "Codex CLI", meta: "codex exec", icon: acp("codex-acp", "#10A37F") },
   { cat: "cli", name: "OpenCode CLI", meta: "opencode run", icon: acp("opencode", "#38BDF8") },
-  { cat: "cli", name: "Gemini CLI", meta: "gemini -p", icon: acp("gemini", "#8E75B2") },
+  { cat: "cli", name: "Gemini CLI", meta: "gemini -p", icon: si("googlegemini", "8E75B2") },
   { cat: "cli", name: "Grok CLI", meta: "grok -p", icon: acp("grok-build", "#F4F4F5") },
-  { cat: "cli", name: "Cursor CLI", meta: "cursor-agent --print", icon: acp("cursor", "#E4E4E7") },
+  { cat: "cli", name: "Cursor CLI", meta: "cursor-agent --print", icon: si("cursor", "E4E4E7") },
   { cat: "cli", name: "Custom CLI", meta: "custom-cli", fallback: "terminal" },
 
   // HTTP & Local APIs (official brand colors)
@@ -88,7 +90,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { cat: "http", name: "OpenRouter", meta: "openrouter · live credits", icon: si("openrouter", "6366F1") },
   { cat: "http", name: "OpenRouter Free", meta: "openrouter-free", icon: si("openrouter", "34D399") },
   { cat: "http", name: "OpenCode Go", meta: "opencode-go", icon: acp("opencode", "#38BDF8") },
-  { cat: "http", name: "OpenAI", meta: "openai", icon: si("openai", "10A37F") },
+  { cat: "http", name: "OpenAI", meta: "openai", icon: acp("codex-acp", "#10A37F") },
   { cat: "http", name: "Anthropic", meta: "anthropic", icon: si("anthropic", "D97757") },
   { cat: "http", name: "Google AI Studio", meta: "google", icon: si("googlegemini", "8E75B2") },
   { cat: "http", name: "Groq", meta: "groq", fallback: "zap" },
@@ -108,19 +110,19 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { cat: "clients", name: "Zed", meta: "apx connect zed · ACP", icon: si("zedindustries", "38BDF8") },
   { cat: "clients", name: "Delta (Zed Agent IDE)", meta: "apx connect delta · ACP", icon: si("zedindustries", "60A5FA") },
   { cat: "clients", name: "JetBrains IDEs", meta: "apx connect jetbrains · ACP", icon: si("jetbrains", "FF318C") },
-  { cat: "clients", name: "VS Code", meta: "apx connect vscode", icon: si("visualstudiocode", "007ACC") },
-  { cat: "clients", name: "VS Code Insiders", meta: "apx connect vscode-insiders", icon: si("visualstudiocode", "24BFA5") },
+  { cat: "clients", name: "VS Code", meta: "apx connect vscode", icon: si("vscodium", "007ACC") },
+  { cat: "clients", name: "VS Code Insiders", meta: "apx connect vscode-insiders", icon: si("vscodium", "24BFA5") },
   { cat: "clients", name: "VSCodium", meta: "apx connect vscodium", icon: si("vscodium", "2F80ED") },
   { cat: "clients", name: "Neovim", meta: "apx connect neovim · ACP", icon: si("neovim", "57A143") },
   { cat: "clients", name: "Continue.dev", meta: "apx connect continue", fallback: "code" },
-  { cat: "clients", name: "Cursor", meta: "apx connect cursor", icon: acp("cursor", "#E4E4E7") },
+  { cat: "clients", name: "Cursor", meta: "apx connect cursor", icon: si("cursor", "E4E4E7") },
   { cat: "clients", name: "Windsurf", meta: "apx connect windsurf", icon: si("windsurf", "09B6A2") },
   { cat: "clients", name: "Cline / Roo / Kilo", meta: "apx connect cline", icon: acp("cline", "#60A5FA") },
-  { cat: "clients", name: "Claude Code", meta: "apx connect claude", icon: acp("claude-acp", "#D97757") },
+  { cat: "clients", name: "Claude Code", meta: "apx connect claude", icon: si("claude", "D97757") },
   { cat: "clients", name: "Codex CLI", meta: "apx connect codex", icon: acp("codex-acp", "#10A37F") },
   { cat: "clients", name: "OpenCode", meta: "apx connect opencode", icon: acp("opencode", "#38BDF8") },
-  { cat: "clients", name: "Gemini CLI", meta: "apx connect gemini", icon: acp("gemini", "#8E75B2") },
-  { cat: "clients", name: "GitHub Copilot CLI", meta: "apx connect copilot", icon: acp("github-copilot-cli", "#E6EDF3") },
+  { cat: "clients", name: "Gemini CLI", meta: "apx connect gemini", icon: si("googlegemini", "8E75B2") },
+  { cat: "clients", name: "GitHub Copilot CLI", meta: "apx connect copilot", icon: si("githubcopilot", "E6EDF3") },
   { cat: "clients", name: "Pi Coding Agent", meta: "apx connect pi", icon: acp("pi-acp", "#A78BFA") },
   { cat: "clients", name: "Grok CLI", meta: "apx connect grok", icon: acp("grok-build", "#F4F4F5") },
   { cat: "clients", name: "Aider", meta: "apx connect aider", fallback: "terminal" },
