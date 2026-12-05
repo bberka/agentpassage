@@ -18,6 +18,7 @@ type fetchModelsMsg struct {
 	accountID string // empty when fetching during Add Account wizard Step 4
 	models    []string
 	meta      map[string]config.ModelMeta
+	efforts   map[string][]string
 	err       error
 }
 
@@ -40,7 +41,8 @@ type modelPickerState struct {
 	models        []string                    // full sorted concrete catalog
 	enabled       map[string]bool             // concrete modelID -> enabled
 	modelMeta     map[string]config.ModelMeta // what the provider's model list said
-	modelEfforts  map[string][]string         // optional ACP thought_level metadata
+	modelEfforts  map[string][]string         // optional discovered/preset thinking levels
+	customEfforts map[string][]string         // user-set thinking levels (replace discovered ones)
 	groupThinking bool
 	agent         config.AccountConfig   // account being edited; its discovered duplicates start off
 	siblings      []config.AccountConfig // all accounts, for the duplicate check
@@ -53,6 +55,9 @@ type modelPickerState struct {
 	searchInput     textinput.Model
 	addingModel     bool
 	addInput        textinput.Model
+	editingEfforts  bool
+	effortModel     string
+	effortInput     textinput.Model
 }
 
 // preselectOnly enables the fetched models that end with suffix and turns the others off.
@@ -93,6 +98,12 @@ func (a *App) newModelPicker(accountID, title string, catalog, enabledList []str
 	ai.CharLimit = 128
 	a.styles.StyleTextInput(&ai)
 
+	ei := textinput.New()
+	ei.Prompt = ""
+	ei.Placeholder = "e.g. low, high, max (empty clears)"
+	ei.CharLimit = 128
+	a.styles.StyleTextInput(&ei)
+
 	en := make(map[string]bool, len(enabledList))
 	for _, m := range enabledList {
 		if m = strings.TrimSpace(m); m != "" {
@@ -121,7 +132,73 @@ func (a *App) newModelPicker(accountID, title string, catalog, enabledList []str
 		groupThinking: true,
 		searchInput:   si,
 		addInput:      ai,
+		effortInput:   ei,
 	}
+}
+
+func cloneStringSliceMap(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		if len(v) > 0 {
+			out[k] = append([]string(nil), v...)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (p *modelPickerState) customEffortsFor(model string) []string {
+	if v := p.customEfforts[model]; len(v) > 0 {
+		return v
+	}
+	return p.customEfforts["*"]
+}
+
+func (p *modelPickerState) effortsFor(base string, variantEfforts []string, hasVariantGroups bool) []string {
+	if c := p.customEffortsFor(base); len(c) > 0 {
+		return c
+	}
+	if len(variantEfforts) > 0 {
+		return variantEfforts
+	}
+	if len(p.modelEfforts) > 0 {
+		if me := p.modelEfforts[base]; len(me) > 0 {
+			return me
+		}
+		if !hasVariantGroups && len(p.modelEfforts["*"]) > 0 {
+			return p.modelEfforts["*"]
+		}
+	}
+	return nil
+}
+
+func (p *modelPickerState) mergeEfforts(efforts map[string][]string) {
+	if len(efforts) == 0 {
+		return
+	}
+	tmp := config.AccountConfig{ModelEfforts: p.modelEfforts}
+	if tmp.MergeModelEfforts(efforts) {
+		p.modelEfforts = tmp.ModelEfforts
+	}
+}
+
+func (p *modelPickerState) setCustomEfforts(model, raw string) []string {
+	var levels []string
+	trimmed := strings.TrimSpace(raw)
+	if trimmed != "" && !strings.EqualFold(trimmed, "clear") {
+		levels = strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		})
+	}
+	tmp := config.AccountConfig{CustomEfforts: p.customEfforts}
+	tmp.SetCustomEfforts(model, levels)
+	p.customEfforts = tmp.CustomEfforts
+	return p.customEfforts[model]
 }
 
 func (p *modelPickerState) rows() []modelPickerRow {
@@ -135,6 +212,7 @@ func (p *modelPickerState) rows() []modelPickerRow {
 			out = append(out, modelPickerRow{
 				id:      m,
 				members: []string{m},
+				efforts: p.effortsFor(m, nil, false),
 				enabled: p.enabled[m],
 			})
 		}
@@ -168,14 +246,7 @@ func (p *modelPickerState) rows() []modelPickerRow {
 				break
 			}
 		}
-		effs := effortsByBase[base]
-		if len(effs) == 0 && len(p.modelEfforts) > 0 {
-			if me := p.modelEfforts[base]; len(me) > 0 {
-				effs = me
-			} else if len(effortsByBase) == 0 && len(p.modelEfforts["*"]) > 0 {
-				effs = p.modelEfforts["*"]
-			}
-		}
+		effs := p.effortsFor(base, effortsByBase[base], len(effortsByBase) > 0)
 		out = append(out, modelPickerRow{
 			id:      base,
 			members: members,
@@ -294,7 +365,7 @@ func (a *App) fetchModelsCmd(accountID string, acct config.AccountConfig, apiKey
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		res, err := a.srv.DiscoverAccountWithKey(ctx, acct, apiKey)
-		return fetchModelsMsg{accountID: accountID, models: res.Models, meta: res.ModelMeta, err: err}
+		return fetchModelsMsg{accountID: accountID, models: res.Models, meta: res.ModelMeta, efforts: res.Efforts, err: err}
 	}
 }
 
@@ -356,7 +427,8 @@ func (a *App) openAccountModelsModal(acct config.AccountConfig) tea.Cmd {
 	a.modelPicker.agent, a.modelPicker.siblings = acct, a.srv.Config().Accounts
 	a.modelPicker.modelMeta = acct.ModelMeta
 	a.modelPicker.groupThinking = !a.srv.Config().Catalog.ShowEffortVariants
-	a.modelPicker.modelEfforts = acct.ModelEfforts
+	a.modelPicker.modelEfforts = cloneStringSliceMap(acct.ModelEfforts)
+	a.modelPicker.customEfforts = cloneStringSliceMap(acct.CustomEfforts)
 	a.modal = modalAccountModels
 	if acct.Kind == config.KindAPIKey {
 		a.modelPicker.loading = true
@@ -378,6 +450,32 @@ func (a *App) updateAccountModelsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if p == nil {
 		a.modal = modalNone
 		return a, nil
+	}
+
+	if p.editingEfforts {
+		switch msg.String() {
+		case "esc":
+			p.editingEfforts = false
+			p.effortModel = ""
+			p.effortInput.Blur()
+			return a, nil
+		case "enter":
+			got := p.setCustomEfforts(p.effortModel, p.effortInput.Value())
+			if len(got) == 0 {
+				a.setStatus("Cleared custom thinking levels for "+p.effortModel, false)
+			} else {
+				a.setStatus(fmt.Sprintf("Thinking levels for %s: %s", p.effortModel, strings.Join(got, ", ")), false)
+			}
+			p.editingEfforts = false
+			p.effortModel = ""
+			p.effortInput.SetValue("")
+			p.effortInput.Blur()
+			return a, nil
+		default:
+			var cmd tea.Cmd
+			p.effortInput, cmd = p.effortInput.Update(msg)
+			return a, cmd
+		}
 	}
 
 	if p.addingModel {
@@ -443,6 +541,16 @@ func (a *App) updateAccountModelsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		p.addInput.SetValue("")
 		p.addInput.Focus()
 		return a, textinput.Blink
+	case "t":
+		if p.cursor >= 0 && p.cursor < len(items) {
+			row := items[p.cursor]
+			p.editingEfforts = true
+			p.effortModel = row.id
+			p.effortInput.SetValue(strings.Join(row.efforts, ", "))
+			p.effortInput.CursorEnd()
+			p.effortInput.Focus()
+			return a, textinput.Blink
+		}
 	case "up", "k":
 		if p.cursor > 0 {
 			p.cursor--
@@ -522,6 +630,8 @@ func (a *App) saveAccountModelsFromPicker() {
 		acct.AvailableModels = catalog
 		acct.Models = enabled
 		acct.DisabledModels = disabled
+		acct.MergeModelEfforts(p.modelEfforts)
+		acct.CustomEfforts = cloneStringSliceMap(p.customEfforts)
 		_ = a.srv.ReloadConfig(cfg)
 		a.setStatus(fmt.Sprintf("Saved %s models (%d enabled / %d total)", acct.Name, len(enabled), len(catalog)), false)
 	}
@@ -538,7 +648,9 @@ func (a *App) renderModelPickerBody(p *modelPickerState, innerW, maxRows int) []
 		lines = append(lines, a.styles.StateWarn.Render("Fetch note: "+truncate(p.fetchErr, innerW-12)))
 	}
 
-	if p.addingModel {
+	if p.editingEfforts {
+		lines = append(lines, a.styles.Highlight.Render("Thinking ("+p.effortModel+"): ")+p.effortInput.View()+" "+a.styles.Muted.Render("(enter/esc)"))
+	} else if p.addingModel {
 		lines = append(lines, a.styles.Highlight.Render("Add model ID: ")+p.addInput.View()+" "+a.styles.Muted.Render("(enter/esc)"))
 	} else if p.searching {
 		lines = append(lines, a.styles.Highlight.Render("Search: ")+p.searchInput.View()+" "+a.styles.Muted.Render("(enter/esc)"))
@@ -629,6 +741,7 @@ func (a *App) viewAccountModelsModal() string {
 		a.styles.KeyHint("f", "fetch all"),
 		a.styles.KeyHint("/", "search"),
 		a.styles.KeyHint("+", "add"),
+		a.styles.KeyHint("t", "thinking"),
 		a.styles.KeyHint("x", "remove"),
 		a.styles.KeyHint("enter", "save"),
 	}, "  "))

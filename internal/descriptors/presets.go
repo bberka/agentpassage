@@ -112,8 +112,8 @@ func presetList() []ProviderPreset {
 				"deepseek-reasoner",
 			},
 			// DeepSeek's list has no capability data. Its thinking mode takes
-			// high and max; the older chat and reasoner names take no level.
-			ModelEfforts: map[string][]string{"*": {"high", "max"}},
+			// low, high and max; the older chat and reasoner names take no level.
+			ModelEfforts: map[string][]string{"*": {"low", "high", "max"}},
 			NoEfforts:    []string{"deepseek-chat", "deepseek-reasoner"},
 		},
 		{

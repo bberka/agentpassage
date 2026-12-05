@@ -44,7 +44,7 @@ func TestDeepSeekModelListGetsPresetEfforts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(res.Efforts["deepseek-v4-pro"], []string{"high", "max"}) {
+	if !slices.Equal(res.Efforts["deepseek-v4-pro"], []string{"low", "high", "max"}) {
 		t.Fatalf("efforts = %v", res.Efforts)
 	}
 	if _, ok := res.Efforts["deepseek-chat"]; ok {

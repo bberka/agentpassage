@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -420,5 +421,74 @@ func TestHostAuthDetectionAndCopyModal(t *testing.T) {
 	pCodex, _ := config.ProfileDir(dir, "codex", "default")
 	if !hostauth.ProfileHasAuth("claude", pClaude) || !hostauth.ProfileHasAuth("codex", pCodex) {
 		t.Fatalf("expected copied credentials in isolated profile dirs")
+	}
+}
+
+func TestModelPickerEditThinkingLevels(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.UI.OnboardingComplete = true
+	cfg.UI.HostAuthPromptDismissed = true
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID:              "deepseek-main",
+			Name:            "main",
+			Kind:            config.KindAPIKey,
+			Backend:         "deepseek",
+			Enabled:         true,
+			BaseURL:         "https://api.deepseek.com/v1",
+			Models:          []string{"deepseek-v4-pro"},
+			AvailableModels: []string{"deepseek-v4-pro"},
+			ModelEfforts:    map[string][]string{"deepseek-v4-pro": {"high", "max"}},
+		},
+	}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(20, dir, sec.KnownSecrets)
+	defer logs.Close()
+	srv := gateway.New(dir, cfg, sec, reg, logs)
+	app := New(srv)
+	defer app.Close()
+	app.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+
+	app.openAccountModelsModal(cfg.Accounts[0])
+	app.modelPicker.loading = false
+
+	// Press 't' to open inline thinking-level editor prefilled with current levels.
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	if !app.modelPicker.editingEfforts || app.modelPicker.effortModel != "deepseek-v4-pro" {
+		t.Fatalf("expected editingEfforts for deepseek-v4-pro, got editing=%v model=%q", app.modelPicker.editingEfforts, app.modelPicker.effortModel)
+	}
+	if got := app.modelPicker.effortInput.Value(); got != "high, max" {
+		t.Fatalf("expected prefilled efforts %q, got %q", "high, max", got)
+	}
+
+	// Replace with "low, high, max" and confirm.
+	app.modelPicker.effortInput.SetValue("low, high, max")
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if app.modelPicker.editingEfforts {
+		t.Fatalf("expected editingEfforts closed after enter")
+	}
+	if !strings.Contains(app.View(), "[thinking:low/high/max]") {
+		t.Fatalf("expected updated thinking levels in view:\n%s", app.View())
+	}
+
+	// Save modal -> persisted in acct.CustomEfforts.
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	saved := srv.Config().FindAccount("deepseek-main")
+	if saved == nil || !slices.Equal(saved.CustomEfforts["deepseek-v4-pro"], []string{"low", "high", "max"}) {
+		t.Fatalf("expected CustomEfforts saved, got %+v", saved)
+	}
+
+	// Reopen and clear with empty input -> removes custom override and falls back to ModelEfforts.
+	app.openAccountModelsModal(*saved)
+	app.modelPicker.loading = false
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	app.modelPicker.effortInput.SetValue("")
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cleared := srv.Config().FindAccount("deepseek-main")
+	if cleared == nil || len(cleared.CustomEfforts) != 0 {
+		t.Fatalf("expected CustomEfforts cleared, got %+v", cleared.CustomEfforts)
 	}
 }
