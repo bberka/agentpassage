@@ -16,7 +16,8 @@ AgentPassage manages authentication, isolated profiles, protocol bridging, routi
 - **Keyboard-driven TUI + headless CLI:** Manage accounts, models, thinking effort levels, routing, logs, and live quotas right in the terminal (`apx`), over SSH, or via `apx <cmd> --json` scripts.
 - **Native ACP stdio bridge (`apx acp`):** Connect directly as a custom ACP agent in T3 Code, Zed, Delta (Zed Agent IDE), JetBrains, and Neovim, not just HTTP.
 - **CLIProxyAPI-compatible endpoints:** Drop-in management and usage hub endpoints (`/v0/management/*`, `/usage`) for tools that already integrate with CLIProxyAPI.
-- **Real official CLIs, no spoofing:** Each account runs its own official binary in an isolated profile directory, and client identity is never disguised.
+- **Real official CLIs:** Each ACP or CLI account runs its own official binary in an isolated profile directory, and that binary sends the model requests. The one direct call with a CLI's sign-in token is the Grok usage check, which identifies itself as `grok-cli`.
+- **Agents run where apx runs:** ACP and CLI agents read files and run commands on the apx machine, even when the request comes from another device. See [Where agents run](docs/acp-backends.md#where-agents-run).
 
 ## Core capabilities
 

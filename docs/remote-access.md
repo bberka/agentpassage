@@ -14,6 +14,8 @@ A `dashboard` key is read-only. It can open `/usage` and the dashboard's `GET /a
 >
 > A client key that can call a model of an account with a [start command](routing-and-security.md#local-servers-that-start-on-request) can make apx run that command on the host. It runs only that fixed command, with no input from the caller.
 
+> **Where agents run:** ACP and CLI agents always run on the `apx` host, not on the device sending the request. See [Where agents run](acp-backends.md#where-agents-run).
+
 Create a separate `client` key per remote device so you can revoke one device without rotating your primary key.
 
 ```bash
