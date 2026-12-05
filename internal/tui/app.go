@@ -331,6 +331,7 @@ func (a *App) applyTheme(theme string) {
 	if a.modelPicker != nil {
 		a.styles.StyleTextInput(&a.modelPicker.searchInput)
 		a.styles.StyleTextInput(&a.modelPicker.addInput)
+		a.styles.StyleTextInput(&a.modelPicker.effortInput)
 	}
 }
 
@@ -452,6 +453,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.modelPicker.fetchErr = ""
 				a.modelPicker.mergeDiscovered(msg.models)
 				a.modelPicker.mergeMeta(msg.meta)
+				a.modelPicker.mergeEfforts(msg.efforts)
 				if suffix := a.modelPicker.preselectSuffix; suffix != "" {
 					a.modelPicker.preselectOnly(msg.models, suffix)
 				}
@@ -465,6 +467,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
 				acct.MergeDiscoveredModels(msg.models, cfg.Accounts...)
 				acct.MergeModelMeta(msg.meta)
+				acct.MergeModelEfforts(msg.efforts)
 				_ = a.srv.ReloadConfig(cfg)
 				a.setStatus(fmt.Sprintf("Loaded %d models for %s/%s (%d enabled)", len(acct.AvailableModels), acct.Backend, acct.Name, len(acct.Models)), false)
 			}

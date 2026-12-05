@@ -1380,6 +1380,7 @@ func (a *App) submitAddAccount() (tea.Model, tea.Cmd) {
 		acct.Models = enabled
 		acct.DisabledModels = disabled
 		acct.MergeModelMeta(a.modelPicker.modelMeta)
+		acct.MergeModelEfforts(a.modelPicker.modelEfforts)
 	}
 
 	cfg := a.srv.Config()
