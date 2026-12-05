@@ -1,6 +1,13 @@
 # ACP Backends & Custom Descriptors
 
-`apx` drives subscription CLIs through the **Agent Client Protocol (ACP)** over stdio JSON-RPC 2.0. It always runs the official CLI binary installed on your machine and never alters client identity or user agents.
+`apx` drives subscription CLIs through the **Agent Client Protocol (ACP)** over stdio JSON-RPC 2.0. It runs the official CLI binary installed on the apx machine, and apx does not change how that binary identifies itself. Outside ACP, the Grok usage check reads the Grok CLI's sign-in token, calls xAI's billing endpoint itself and identifies as `grok-cli`.
+
+## Where agents run
+
+ACP and CLI agents run on the machine where apx runs. A request from another device still reads files and runs commands on the apx machine, and `X-Apx-Cwd` names a folder there. OpenAI and Anthropic `tools` sent by your client are not passed to these agents, so your client can't run their tools for them.
+
+- To work on a device's own files with a subscription agent, install apx on that device and sign in there.
+- Through a remote apx, only API-key and local models return [tool calls](api-reference.md#tool-calls) for your client to run.
 
 ## How ACP Mode Works
 

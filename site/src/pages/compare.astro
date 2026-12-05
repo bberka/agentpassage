@@ -36,12 +36,28 @@ const ROWS: Row[] = [
     direct: { status: "part", label: "1 account / agent", note: "No pooling or failover" },
   },
   {
-    cap: "Real official CLIs (no spoofing)",
-    apx: { status: "yes", label: "45+ ACP + 8 CLIs", note: "Isolated profiles, real binaries" },
-    cliproxy: { status: "part", label: "OAuth proxy", note: "Presents itself as the official CLI" },
+    cap: "Who sends subscription requests",
+    apx: { status: "yes", label: "The official CLI", note: "45+ ACP agents + 8 CLIs, isolated profiles" },
+    cliproxy: { status: "part", label: "The proxy itself", note: "Uses your OAuth sign-in tokens" },
     litellm: { status: "part", label: "Subscription sign-in", note: "Claude Code, Codex, Copilot, Cursor" },
     openrouter: { status: "no", label: "API billing only" },
-    direct: { status: "yes", label: "Official CLIs" },
+    direct: { status: "yes", label: "The official CLI" },
+  },
+  {
+    cap: "Client identity",
+    apx: { status: "yes", label: "CLI's own for models", note: "Grok usage check identifies as grok-cli" },
+    cliproxy: { status: "part", label: "Imitates official CLIs", note: "Claude and Codex cloaking on by default; optional word obfuscation" },
+    litellm: { status: "no", label: "Not checked" },
+    openrouter: { status: "no", label: "N/A", note: "No subscriptions" },
+    direct: { status: "yes", label: "Official" },
+  },
+  {
+    cap: "Subscription agent tools run on your client's machine",
+    apx: { status: "no", label: "On the apx machine", note: "ACP and CLI accounts. API-key models: your client runs HTTP tool calls" },
+    cliproxy: { status: "yes", label: "Yes", note: "Your client runs the tool calls" },
+    litellm: { status: "part", label: "API tool calls", note: "Subscription sign-ins not checked" },
+    openrouter: { status: "no", label: "N/A", note: "No subscriptions" },
+    direct: { status: "yes", label: "Yes", note: "Where you run them" },
   },
   {
     cap: "Primary-first failover & mid-turn continue",
@@ -200,6 +216,13 @@ const ROWS: Row[] = [
           </tbody>
         </table>
       </div>
+      <p class="text-sm text-muted-foreground">
+        Some providers limit how other tools may use subscription sign-ins, and running the official CLI
+        does not guarantee your use is allowed. Read{" "}
+        <a class="underline hover:text-foreground" href="https://code.claude.com/docs/en/legal-and-compliance">Anthropic&apos;s terms</a>{" "}
+        and your other providers&apos; terms. CLIProxyAPI details come from its{" "}
+        <a class="underline hover:text-foreground" href="https://github.com/router-for-me/CLIProxyAPI/blob/main/config.example.yaml">example config</a>.
+      </p>
     </section>
 
     <section class="flex flex-col gap-5 py-12">
@@ -230,7 +253,8 @@ const ROWS: Row[] = [
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground">
-            You want a browser dashboard and only need HTTP proxying, not ACP stdio.
+            You want a browser dashboard and only need HTTP proxying, or want your own agent to run tools on
+            your machine while the proxy uses a subscription.
             <code class="font-mono text-foreground">apx</code> also serves CLIProxyAPI-compatible
             <code class="font-mono text-foreground">/v0/management/*</code> and
             <code class="font-mono text-foreground">/usage</code> endpoints.
