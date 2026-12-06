@@ -105,3 +105,4 @@ Web apps on any origin can call paths under `/v1/`. apx answers the browser's `O
 - `GET /admin/health` & `POST /admin/health/check`: live account health probes.
 - `GET /admin/logs`: redacted recent request and system logs.
 - `POST /admin/reload`: hot-reload `config.toml` and secrets from disk.
+- `POST /admin/export`: export accounts, models, routing, and settings for setting up another device. Requires an `admin` key over HTTPS (or a direct loopback / SSH-forwarded connection). Pass `{"include_api_keys": true}` to also include API-key account secrets; subscription (ACP/CLI) tokens and server keys are never exported.

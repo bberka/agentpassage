@@ -70,6 +70,7 @@ const (
 	modalTools
 	modalLimits
 	modalFreeSources
+	modalDeviceSetup
 )
 
 type tickMsg time.Time
@@ -118,6 +119,7 @@ type App struct {
 	modal  modalKind
 
 	limitsEditor *limitsEditorState
+	deviceSetup  *deviceSetupState
 
 	toolChoices   sharing.Choices
 	toolItems     []sharing.Item
@@ -560,6 +562,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.setStatus(fmt.Sprintf("Updated subscription limits (%d live / %d accounts)", live, len(msg.report.Accounts)), false)
 		return a, nil
 
+	case deviceSetupFetchedMsg:
+		return a.handleDeviceSetupFetched(msg)
+
+	case deviceSetupKeysMsg:
+		return a.handleDeviceSetupKeys(msg)
+
+	case deviceSetupRemoteMsg:
+		return a.handleDeviceSetupRemote(msg)
+
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return a, tea.Quit
@@ -728,6 +739,9 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalFreeSources:
 		return a.updateFreeSourcesModal(msg)
+
+	case modalDeviceSetup:
+		return a.updateDeviceSetupModal(msg)
 
 	case modalLimits:
 		return a.updateLimitsModal(msg)
@@ -1120,6 +1134,9 @@ func (a *App) viewModal() string {
 
 	case modalFreeSources:
 		return a.viewFreeSourcesModal()
+
+	case modalDeviceSetup:
+		return a.viewDeviceSetupModal()
 
 	case modalLimits:
 		return a.viewLimitsModal()

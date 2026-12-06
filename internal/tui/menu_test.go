@@ -213,6 +213,7 @@ var menuCases = []menuCase{
 	{name: "accounts/health", screen: "2", path: []string{"Check health of all"}, key: "T",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Running health check") }},
 	{name: "accounts/connect", screen: "2", path: []string{"Connect apps"}, key: "C", opened: modalConnect},
+	{name: "accounts/existing_apx", screen: "2", path: []string{"Use existing apx"}, opened: modalDeviceSetup},
 	{name: "accounts/shared_tools", screen: "2", path: []string{"Shared tools"}, opened: modalTools},
 
 	// Models, selected row
