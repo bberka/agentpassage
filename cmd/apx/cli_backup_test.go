@@ -30,13 +30,18 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	put(t, src, "config.toml.lock", "")
 	put(t, src, "config.toml.pre-x.123", "old")
 	put(t, src, "profiles/codex/a/auth.json", "tok")
+	put(t, src, "profiles/codex/a/cache/blob", "c")
+	put(t, src, "profiles/codex/a/big.bin", string(make([]byte, maxProfileFile+1)))
 	file := filepath.Join(t.TempDir(), "b.tar.gz")
 	if _, err := backupData(src, file, false); err != nil {
 		t.Fatal(err)
 	}
 	put(t, dst, "config.toml", "local")
 	n, saved, err := restoreData(dst, file)
-	if err != nil || n != 2 {
+	if !exists(dst, "profiles/codex/a/auth.json") {
+		t.Fatal("login in profile not backed up")
+	}
+	if err != nil || n != 3 {
 		t.Fatalf("restore: %d %v", n, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "config.toml")); string(b) != "a=1" {
@@ -45,7 +50,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(saved, "config.toml")); string(b) != "local" {
 		t.Fatal("replaced file not kept")
 	}
-	for _, rel := range []string{"logs/x.log", "bin/apx", "config.toml.lock", "config.toml.pre-x.123", "profiles/codex/a/auth.json"} {
+	for _, rel := range []string{"logs/x.log", "bin/apx", "config.toml.lock", "config.toml.pre-x.123", "profiles/codex/a/cache/blob", "profiles/codex/a/big.bin"} {
 		if exists(dst, rel) {
 			t.Errorf("%s should not be in the backup", rel)
 		}
@@ -55,8 +60,8 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst2 := t.TempDir()
-	if _, _, err := restoreData(dst2, file2); err != nil || !exists(dst2, "profiles/codex/a/auth.json") {
-		t.Fatalf("--profiles missing profile: %v", err)
+	if _, _, err := restoreData(dst2, file2); err != nil || !exists(dst2, "profiles/codex/a/big.bin") || !exists(dst2, "profiles/codex/a/cache/blob") {
+		t.Fatalf("--full dropped profile files: %v", err)
 	}
 }
 

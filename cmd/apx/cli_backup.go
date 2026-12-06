@@ -8,57 +8,80 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
 )
 
+// maxProfileFile is the largest file a lean backup takes from profiles/.
+const maxProfileFile = 2 << 20
+
+// leanSkipDirs are profile folders that hold caches, downloads or tool
+// installs, never logins.
+var leanSkipDirs = map[string]bool{
+	"cache": true, ".cache": true, "logs": true, "log": true, "tmp": true, "go": true,
+	"downloads": true, "node_modules": true, ".local": true, ".npm": true, ".rustup": true,
+	".cargo": true, "playwright": true, "ms-playwright": true,
+}
+
 // backupSkipped names what a backup leaves out: the installed binary, logs,
-// and files that are only locks, sockets, temporary or older backups.
-func backupSkipped(rel string, withProfiles bool) bool {
-	top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+// and files that are only locks, sockets, temporary or older backups. Inside
+// profiles/ a lean backup also leaves out caches and files over 2 MB, which
+// keeps the logins and drops the bulk. full keeps everything there.
+func backupSkipped(rel string, isDir bool, size int64, full bool) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	top := parts[0]
 	switch top {
 	case "bin", "logs":
 		return true
-	case "profiles":
-		return !withProfiles
 	}
 	if strings.HasPrefix(top, "restore-backup-") {
 		return true
 	}
+	if top == "profiles" && !full {
+		for _, p := range parts[1:] {
+			if leanSkipDirs[strings.ToLower(p)] {
+				return true
+			}
+		}
+		if !isDir && size > maxProfileFile {
+			return true
+		}
+	}
 	base := filepath.Base(rel)
-	return strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".tmp") ||
+	return strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".tmp") || strings.Contains(base, ".tmp.") ||
 		strings.HasSuffix(base, ".bak") || strings.Contains(base, ".bak.") ||
 		strings.Contains(base, ".pre-") || strings.Contains(base, ".broken-") ||
 		strings.Contains(base, ".before-")
 }
 
 func cmdBackup(args []string) error {
-	out, withProfiles := "", false
+	out, full := "", false
 	for _, a := range args {
 		switch {
-		case a == "--profiles":
-			withProfiles = true
+		case a == "--full":
+			full = true
 		case !strings.HasPrefix(a, "-") && out == "":
 			out = a
 		}
 	}
 	if out == "" {
-		return fmt.Errorf("usage: apx backup <file.tar.gz> [--profiles]")
+		return fmt.Errorf("usage: apx backup <file.tar.gz> [--full]")
 	}
 	dataDir, err := config.DataDir()
 	if err != nil {
 		return err
 	}
-	n, err := backupData(dataDir, out, withProfiles)
+	n, err := backupData(dataDir, out, full)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Backed up %d files to %s\n", n, out)
 	fmt.Println("The file holds API keys, logins and chat text. Keep it private.")
-	if !withProfiles {
-		fmt.Println("Agent profiles (their own logins and sessions, often large) are left out. Add --profiles to include them.")
+	if !full {
+		fmt.Println("Agent profiles keep their logins and settings. Caches and files over 2 MB are left out; --full keeps everything.")
 	}
 	return nil
 }
@@ -84,11 +107,14 @@ func cmdRestore(args []string) error {
 		fmt.Println("Cancelled.")
 		return nil
 	}
-	n, saved, err := restoreData(dataDir, in)
+	n, skipped, saved, err := restoreDataSkipping(dataDir, in)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Restored %d files.\n", n)
+	if skipped > 0 {
+		fmt.Printf("Skipped %d files whose names Windows does not allow.\n", skipped)
+	}
 	if saved != "" {
 		fmt.Println("Replaced files were moved to", saved)
 	}
@@ -97,7 +123,7 @@ func cmdRestore(args []string) error {
 }
 
 // backupData writes the data directory to a gzip tar at out.
-func backupData(dataDir, out string, withProfiles bool) (int, error) {
+func backupData(dataDir, out string, full bool) (int, error) {
 	absOut, _ := filepath.Abs(out)
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -115,7 +141,13 @@ func backupData(dataDir, out string, withProfiles bool) (int, error) {
 		if err != nil || rel == "." {
 			return err
 		}
-		if backupSkipped(rel, withProfiles) {
+		var size int64
+		if !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				size = info.Size()
+			}
+		}
+		if backupSkipped(rel, d.IsDir(), size, full) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -164,56 +196,67 @@ func backupData(dataDir, out string, withProfiles bool) (int, error) {
 // restoreData unpacks a backup into dataDir. A file that exists and differs is
 // moved into restore-backup-<time>/ first. Names that leave dataDir are refused.
 func restoreData(dataDir, in string) (int, string, error) {
+	n, _, saved, err := restoreDataSkipping(dataDir, in)
+	return n, saved, err
+}
+
+// restoreDataSkipping also returns how many files it could not place because
+// their names are not valid on this system.
+func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 	f, err := os.Open(in)
 	if err != nil {
-		return 0, "", err
+		return 0, 0, "", err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return 0, "", fmt.Errorf("%s is not a backup: %w", in, err)
+		return 0, 0, "", fmt.Errorf("%s is not a backup: %w", in, err)
 	}
 	tr := tar.NewReader(gz)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return 0, "", err
+		return 0, 0, "", err
 	}
 	saveDir := filepath.Join(dataDir, "restore-backup-"+time.Now().Format("20060102-150405"))
-	count, usedSave := 0, false
+	count, skipped, usedSave := 0, 0, false
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return count, "", err
+			return count, skipped, "", err
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		name := filepath.FromSlash(hdr.Name)
 		if filepath.IsAbs(name) || name != filepath.Clean(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
-			return count, "", fmt.Errorf("backup has an unsafe path %q", hdr.Name)
+			return count, skipped, "", fmt.Errorf("backup has an unsafe path %q", hdr.Name)
+		}
+		if runtime.GOOS == "windows" && strings.ContainsAny(hdr.Name, `<>:"|?*`) {
+			skipped++
+			continue
 		}
 		dest := filepath.Join(dataDir, name)
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			return count, "", err
+			return count, skipped, "", err
 		}
 		if st, err := os.Lstat(dest); err == nil {
 			if !st.Mode().IsRegular() {
-				return count, "", fmt.Errorf("%s is not a regular file; move it away first", dest)
+				return count, skipped, "", fmt.Errorf("%s is not a regular file; move it away first", dest)
 			}
 			old, _ := os.ReadFile(dest)
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(saveDir, name)), 0o700); err != nil {
-				return count, "", err
+				return count, skipped, "", err
 			}
 			if err := os.WriteFile(filepath.Join(saveDir, name), old, 0o600); err != nil {
-				return count, "", err
+				return count, skipped, "", err
 			}
 			usedSave = true
 		}
 		tmp, err := os.CreateTemp(filepath.Dir(dest), ".restore-*.tmp")
 		if err != nil {
-			return count, "", err
+			return count, skipped, "", err
 		}
 		_, cerr := io.Copy(tmp, tr)
 		if e := tmp.Close(); cerr == nil {
@@ -227,12 +270,12 @@ func restoreData(dataDir, in string) (int, string, error) {
 		}
 		if cerr != nil {
 			_ = os.Remove(tmp.Name())
-			return count, "", cerr
+			return count, skipped, "", cerr
 		}
 		count++
 	}
 	if !usedSave {
 		saveDir = ""
 	}
-	return count, saveDir, nil
+	return count, skipped, saveDir, nil
 }
