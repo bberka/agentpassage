@@ -52,6 +52,14 @@ type Styles struct {
 	BannerWarn lipgloss.Style
 }
 
+// PrimeTerminalTheme detects the terminal's dark/light background before Bubble
+// Tea starts reading stdin. Without this, AdaptiveColor triggers termenv's
+// OSC 11 query lazily during the first View() render, where Bubble Tea's input
+// reader steals the reply and causes a 5-second startup freeze.
+func PrimeTerminalTheme() {
+	_ = lipgloss.HasDarkBackground()
+}
+
 func NewStyles(theme string) Styles {
 	var (
 		hasBg                            = true

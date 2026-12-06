@@ -504,37 +504,55 @@ func (s *Server) SyncFromDaemon() {
 	defer cancel()
 
 	base := "http://" + addr + "/admin/"
-	if st, ok := fetchDaemon[struct {
-		Accounts []pool.AccountSnapshot `json:"accounts"`
-		Banners  []pool.HealthBanner    `json:"banners"`
-	}](ctx, base+"state", key); ok {
-		s.mu.Lock()
-		s.remoteSnaps = st.Accounts
-		s.remoteBans = st.Banners
-		s.mu.Unlock()
-	}
-	if lg, ok := fetchDaemon[struct {
-		Entries []logbuf.Entry `json:"entries"`
-	}](ctx, base+"logs", key); ok {
-		s.mu.Lock()
-		s.remoteLogs = lg.Entries
-		s.mu.Unlock()
-	}
-	if sum, ok := fetchDaemon[usage.Summary](ctx, base+"usage", key); ok {
-		s.mu.Lock()
-		s.remoteUsage = &sum
-		s.mu.Unlock()
-	}
-	if rep, ok := fetchDaemon[health.Report](ctx, base+"health", key); ok {
-		s.mu.Lock()
-		s.remoteHealth = &rep
-		s.mu.Unlock()
-	}
-	if rep, ok := fetchDaemon[quota.Report](ctx, base+"quota", key); ok {
-		s.mu.Lock()
-		s.remoteQuota = &rep
-		s.mu.Unlock()
-	}
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		if st, ok := fetchDaemon[struct {
+			Accounts []pool.AccountSnapshot `json:"accounts"`
+			Banners  []pool.HealthBanner    `json:"banners"`
+		}](ctx, base+"state", key); ok {
+			s.mu.Lock()
+			s.remoteSnaps = st.Accounts
+			s.remoteBans = st.Banners
+			s.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if lg, ok := fetchDaemon[struct {
+			Entries []logbuf.Entry `json:"entries"`
+		}](ctx, base+"logs", key); ok {
+			s.mu.Lock()
+			s.remoteLogs = lg.Entries
+			s.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if sum, ok := fetchDaemon[usage.Summary](ctx, base+"usage", key); ok {
+			s.mu.Lock()
+			s.remoteUsage = &sum
+			s.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if rep, ok := fetchDaemon[health.Report](ctx, base+"health", key); ok {
+			s.mu.Lock()
+			s.remoteHealth = &rep
+			s.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if rep, ok := fetchDaemon[quota.Report](ctx, base+"quota", key); ok {
+			s.mu.Lock()
+			s.remoteQuota = &rep
+			s.mu.Unlock()
+		}
+	}()
+	wg.Wait()
 }
 
 // fetchDaemon GETs and decodes a daemon admin endpoint; ok is false on any failure.
