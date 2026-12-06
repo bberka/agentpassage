@@ -129,6 +129,23 @@ func TestHelperACPProcess(t *testing.T) {
 				continue
 			}
 
+			if strings.Contains(text, "LONG_TOOL") {
+				for _, st := range []string{"in_progress", "completed"} {
+					upd, _ := json.Marshal(map[string]any{
+						"sessionId": p.SessionID,
+						"update":    map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": st},
+					})
+					writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: upd})
+					if st == "in_progress" {
+						time.Sleep(300 * time.Millisecond)
+					}
+				}
+				if strings.Contains(text, "LONG_TOOL_THEN_SILENT") {
+					continue
+				}
+				text = "tool done"
+			}
+
 			// Optional permission roundtrip test
 			if strings.Contains(text, "NEED_PERM") {
 				permReq, _ := json.Marshal(map[string]any{

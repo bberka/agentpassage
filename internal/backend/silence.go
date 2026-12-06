@@ -25,6 +25,7 @@ type SilenceWatch struct {
 	timer    *time.Timer
 	limit    time.Duration
 	paused   int
+	tools    map[string]struct{}
 	stopped  bool
 	onExpire func()
 }
@@ -89,6 +90,34 @@ func (w *SilenceWatch) Resume() {
 	w.paused--
 	if w.paused == 0 && w.timer != nil && !w.stopped {
 		w.timer.Reset(w.limit)
+	}
+}
+
+// ToolRunning marks a tool call as running or finished. While any tool call
+// runs the limit is paused, because a long command is not a hung agent.
+func (w *SilenceWatch) ToolRunning(id string, running bool) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	_, was := w.tools[id]
+	if running == was {
+		w.mu.Unlock()
+		return
+	}
+	if running {
+		if w.tools == nil {
+			w.tools = make(map[string]struct{})
+		}
+		w.tools[id] = struct{}{}
+	} else {
+		delete(w.tools, id)
+	}
+	w.mu.Unlock()
+	if running {
+		w.Pause()
+	} else {
+		w.Resume()
 	}
 }
 
