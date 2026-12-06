@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	put(t, src, "profiles/codex/a/cache/blob", "c")
 	put(t, src, "profiles/codex/a/big.bin", string(make([]byte, maxProfileFile+1)))
 	file := filepath.Join(t.TempDir(), "b.tar.gz")
-	if _, err := backupData(src, file, false, map[string]string{"acct": "sekret"}); err != nil {
+	if _, _, err := backupData(src, file, false, map[string]string{"acct": "sekret"}); err != nil {
 		t.Fatal(err)
 	}
 	put(t, dst, "config.toml", "local")
@@ -60,7 +61,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 		}
 	}
 	file2 := filepath.Join(t.TempDir(), "p.tar.gz")
-	if _, err := backupData(src, file2, true, nil); err != nil {
+	if _, _, err := backupData(src, file2, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	dst2 := t.TempDir()
@@ -93,7 +94,7 @@ func TestRestoreRefusesSymlinkedFolder(t *testing.T) {
 	src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
 	put(t, src, "profiles/codex/a/auth.json", "tok")
 	file := filepath.Join(t.TempDir(), "b.tar.gz")
-	if _, err := backupData(src, file, false, nil); err != nil {
+	if _, _, err := backupData(src, file, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dst, "profiles", "codex"), 0o700); err != nil {
@@ -117,7 +118,7 @@ func TestBackupReplacesLooseFileWithPrivateMode(t *testing.T) {
 	if err := os.WriteFile(out, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := backupData(src, out, false, nil); err != nil {
+	if _, _, err := backupData(src, out, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := os.Stat(out); st.Mode().Perm()&0o077 != 0 && filepath.Separator == '/' {
@@ -130,10 +131,37 @@ func TestBackupFailureKeepsOldFile(t *testing.T) {
 	put(t, src, "secrets.json", "not json")
 	out := filepath.Join(t.TempDir(), "b.tar.gz")
 	os.WriteFile(out, []byte("old"), 0o600)
-	if _, err := backupData(src, out, false, nil); err == nil {
+	if _, _, err := backupData(src, out, false, nil); err == nil {
 		t.Fatal("bad secrets.json accepted")
 	}
 	if b, _ := os.ReadFile(out); string(b) != "old" {
 		t.Fatal("earlier backup destroyed by a failed run")
+	}
+}
+
+func TestBackupCountsSymlinks(t *testing.T) {
+	src := t.TempDir()
+	put(t, src, "config.toml", "a=1")
+	if err := os.Symlink("/nowhere", filepath.Join(src, "link")); err != nil {
+		t.Skip("symlinks not available:", err)
+	}
+	_, links, err := backupData(src, filepath.Join(t.TempDir(), "b.tar.gz"), false, nil)
+	if err != nil || links != 1 {
+		t.Fatalf("links=%d err=%v", links, err)
+	}
+}
+
+func TestPortServing(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	if !portServing(port) {
+		t.Fatal("open port not detected")
+	}
+	l.Close()
+	if portServing(port) {
+		t.Fatal("closed port reported as serving")
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,12 +83,15 @@ func cmdBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := backupData(dataDir, out, full, keyringSecrets(dataDir))
+	n, links, err := backupData(dataDir, out, full, keyringSecrets(dataDir))
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Backed up %d files to %s\n", n, out)
 	fmt.Println("The file holds API keys, logins and chat text. Keep it private.")
+	if links > 0 {
+		fmt.Printf("Left out %d symlinks (such as skill folders linked from your home). They point at paths of this machine; link them again after a restore.\n", links)
+	}
 	if !full {
 		fmt.Println("Agent profiles keep their logins and settings. Caches and files over 2 MB are left out; --full keeps everything.")
 	}
@@ -94,9 +99,11 @@ func cmdBackup(args []string) error {
 }
 
 func cmdRestore(args []string) error {
-	in, yes := "", false
+	in, yes, force := "", false, false
 	for _, a := range args {
 		switch {
+		case a == "--force":
+			force = true
 		case a == "--yes" || a == "-y":
 			yes = true
 		case !strings.HasPrefix(a, "-") && in == "":
@@ -106,11 +113,20 @@ func cmdRestore(args []string) error {
 		}
 	}
 	if in == "" {
-		return fmt.Errorf("usage: apx restore <file.tar.gz> [--yes]")
+		return fmt.Errorf("usage: apx restore <file.tar.gz> [--yes] [--force]")
 	}
 	dataDir, err := config.DataDir()
 	if err != nil {
 		return err
+	}
+	if !force {
+		port := config.DefaultPort
+		if cfg, _, err := config.Load(dataDir); err == nil && cfg != nil && cfg.Server.Port > 0 {
+			port = cfg.Server.Port
+		}
+		if portServing(port) {
+			return fmt.Errorf("something is listening on 127.0.0.1:%d; stop apx first (apx service stop), or pass --force", port)
+		}
 	}
 	if !yes && !confirmAction(fmt.Sprintf("Restore %s into %s? Stop apx first. Files that differ are moved to a restore-backup folder.", in, dataDir)) {
 		fmt.Println("Cancelled.")
@@ -157,20 +173,20 @@ func writeAtomic(out string, write func(io.Writer) error) error {
 }
 
 // backupData writes the data directory to a gzip tar at out.
-func backupData(dataDir, out string, full bool, extra map[string]string) (int, error) {
+func backupData(dataDir, out string, full bool, extra map[string]string) (int, int, error) {
 	merged := map[string]string{}
 	switch raw, err := os.ReadFile(filepath.Join(dataDir, "secrets.json")); {
 	case err == nil:
 		if err := json.Unmarshal(raw, &merged); err != nil {
-			return 0, fmt.Errorf("read secrets.json: %w", err)
+			return 0, 0, fmt.Errorf("read secrets.json: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
-		return 0, fmt.Errorf("read secrets.json: %w", err)
+		return 0, 0, fmt.Errorf("read secrets.json: %w", err)
 	}
 	for k, v := range extra {
 		merged[k] = v
 	}
-	count := 0
+	count, links := 0, 0
 	err := writeAtomic(out, func(w io.Writer) error {
 		gz := gzip.NewWriter(w)
 		tw := tar.NewWriter(gz)
@@ -197,8 +213,12 @@ func backupData(dataDir, out string, full bool, extra map[string]string) (int, e
 			if rel == "secrets.json" {
 				return nil // written below, merged with the keyring
 			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				links++ // a link points at a path of this machine, so it is not kept
+				return nil
+			}
 			if d.IsDir() || !d.Type().IsRegular() {
-				return nil // directories are recreated on restore; links and sockets are skipped
+				return nil // directories are recreated on restore; sockets are skipped
 			}
 			info, err := d.Info()
 			if err != nil {
@@ -244,9 +264,9 @@ func backupData(dataDir, out string, full bool, extra map[string]string) (int, e
 		return gz.Close()
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return count, nil
+	return count, links, nil
 }
 
 // restoreData unpacks a backup into dataDir. A file that exists and differs is
@@ -428,4 +448,15 @@ func keyringUsers(service string) []string {
 		}
 	}
 	return ids
+}
+
+// portServing reports whether something accepts connections on the loopback
+// port, which is how a running apx shows itself.
+func portServing(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
