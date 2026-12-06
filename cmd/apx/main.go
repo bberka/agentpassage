@@ -96,6 +96,8 @@ func run(args []string) error {
 			return cmdKeys(args[1:])
 		case "remote":
 			return cmdRemote(args[1:])
+		case "setup":
+			return cmdSetup(args[1:])
 		case "bench":
 			return cmdBench(args[1:])
 		case "decision":
@@ -171,6 +173,7 @@ Usage:
   apx uninstall [--yes]           Disconnect all IDEs/CLIs and uninstall the background service
   apx install <tool|all>          Install an ACP agent from the 45+ agent registry
   apx remote                      Show Tailscale Serve & Cloudflare Tunnel setup guide
+  apx setup [copy|remote]         Set up this device from an existing apx install
   apx doctor                      Check CLIs, profiles, storage, and config
   apx registry sync               Fetch latest official ACP Registry JSON
   apx export-env [--shell sh]     Print shell exports for OpenAI/Anthropic clients

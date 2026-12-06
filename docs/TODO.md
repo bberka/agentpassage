@@ -33,7 +33,3 @@
 ## Untested integrations
 
 - Hermes Agent backend, and the Emacs (`agent-shell`) and Obsidian (Agent Client) connector snippets: built from their docs and source, never run against the real tools.
-
-## Second device
-
-- Set up a new device from an existing apx install ([#73](https://github.com/bberka/agentpassage/issues/73)).

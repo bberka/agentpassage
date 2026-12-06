@@ -433,6 +433,9 @@ func (a *App) updateWelcomeModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		a.detectHostLogins()
 		return a, nil
+	case "e":
+		a.openDeviceSetup()
+		return a, nil
 	case "enter":
 		cfg := a.srv.Config()
 		added := 0
@@ -520,6 +523,9 @@ func (a *App) viewWelcomeModal() string {
 	}
 	lines = append(lines, a.styles.Title.Render(title))
 	lines = append(lines, a.styles.Muted.Render("Press Space + Enter to add installed agents, 'i' to install new ones, or 'f' for installed only."))
+	if len(a.srv.Config().Accounts) == 0 {
+		lines = append(lines, a.styles.Muted.Render("Have apx on another device? Press 'e' to copy its setup or use it as a remote API."))
+	}
 	if len(a.hostAuthItems) > 0 {
 		names := make([]string, 0, len(a.hostAuthItems))
 		for _, hl := range a.hostAuthItems {
@@ -631,6 +637,7 @@ func (a *App) viewWelcomeModal() string {
 	lines = append(lines, a.styles.JoinHints(
 		a.styles.KeyHint("R", "sync registry"),
 		a.styles.KeyHint("c", "copy logins"),
+		a.styles.KeyHint("e", "existing apx"),
 		a.styles.KeyHint("a", "API key"),
 		a.styles.KeyHint("C", "connect CLIs"),
 		a.styles.KeyHint("esc", "close"),

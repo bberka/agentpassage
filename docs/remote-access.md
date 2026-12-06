@@ -148,3 +148,13 @@ curl -s https://ai.yourdomain.com/v1/models \
 
 ### Quick reference command
 Run `apx remote` anytime (or open `7 Settings`, then `Remote Access`, in the TUI) to print and copy commands pre-filled with your active `apx` port.
+
+## Setting up a second device
+
+Run `apx setup` on the new device (or press `e` in the TUI setup screen / open `Use existing apx` in the Accounts menu) to choose between:
+
+1. **Copy the setup and run here** (`apx setup copy`): copies accounts, models, routing, and settings from your existing `apx` over HTTPS (or an SSH-forwarded loopback address) using an `admin` key. ACP and CLI agents run locally on the new device.
+   - Asks separately before copying API-key account secrets into the new device's keychain.
+   - Never copies subscription (ACP/CLI) tokens; sign in again on the new device. Two devices on one subscription track quota separately and providers may treat it as account sharing, so imported subscription accounts stay disabled unless you opt in.
+   - Previews imported `start_command`, `stop_command`, `custom_command`, and `custom_login` entries before keeping them, and flags folder paths that do not exist on the new device.
+2. **Use the other apx as a remote API** (`apx setup remote`): adds the existing `apx` as a custom OpenAI-compatible HTTP account. ACP and CLI agents stay on the host `apx`; for API-key models, tool calls pass through so the client on the new device runs them.

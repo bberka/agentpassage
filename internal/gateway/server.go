@@ -781,6 +781,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/health", s.withDashboardReadAuth(s.handleAdminHealth))
 	mux.HandleFunc("POST /admin/health/check", s.withAdminAuth(s.handleAdminHealthCheck))
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
+	mux.HandleFunc("POST /admin/export", s.withAdminAuth(s.handleAdminExport))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
 	mux.HandleFunc("POST /v1/chat/completions", s.withAuth(s.withKeyBudget(s.handleChatCompletions)))
 	mux.HandleFunc("POST /v1/responses", s.withAuth(s.withKeyBudget(s.handleOpenAIResponses)))
