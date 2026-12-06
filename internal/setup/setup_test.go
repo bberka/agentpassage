@@ -215,7 +215,7 @@ func TestApplyRemoteAPI(t *testing.T) {
 
 	acct, err := ApplyRemoteAPI(cur, store, RemoteAPIOptions{
 		URL:    "https://host.tailnet.ts.net",
-		APIKey: "apx-client-key",
+		APIKey: "test-key-one",
 		Name:   "home-apx",
 		Models: []string{"openai/gpt-4o", "claude-acp/claude-sonnet-4-6"},
 	})
@@ -225,7 +225,7 @@ func TestApplyRemoteAPI(t *testing.T) {
 	if acct.Kind != config.KindAPIKey || acct.Backend != "custom" || acct.BaseURL != "https://host.tailnet.ts.net/v1" {
 		t.Fatalf("unexpected remote account: %+v", acct)
 	}
-	if got, err := store.Get(acct.ID); err != nil || got != "apx-client-key" {
+	if got, err := store.Get(acct.ID); err != nil || got != "test-key-one" {
 		t.Fatalf("expected remote API key stored, got %q err=%v", got, err)
 	}
 	if !cur.UI.OnboardingComplete {
@@ -235,7 +235,7 @@ func TestApplyRemoteAPI(t *testing.T) {
 	// Second remote with same name gets unique suffix.
 	acct2, err := ApplyRemoteAPI(cur, store, RemoteAPIOptions{
 		URL:    "https://host2.tailnet.ts.net/v1/",
-		APIKey: "apx-client-key-2",
+		APIKey: "test-key-two",
 		Name:   "home-apx",
 	})
 	if err != nil {

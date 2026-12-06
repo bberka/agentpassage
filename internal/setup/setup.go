@@ -109,10 +109,7 @@ func NormalizeGatewayURL(raw string) (baseURL, v1URL string, err error) {
 	}
 	u.RawQuery = ""
 	u.Fragment = ""
-	u.Path = strings.TrimRight(u.Path, "/")
-	if strings.HasSuffix(u.Path, "/v1") {
-		u.Path = strings.TrimSuffix(u.Path, "/v1")
-	}
+	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/v1")
 	baseURL = strings.TrimRight(u.String(), "/")
 	v1URL = baseURL + "/v1"
 	return baseURL, v1URL, nil
