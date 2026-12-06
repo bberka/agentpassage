@@ -110,6 +110,10 @@ func run(args []string) error {
 			return cmdExportConfig(args[1:])
 		case "import-config":
 			return cmdImportConfig(args[1:])
+		case "backup":
+			return cmdBackup(args[1:])
+		case "restore":
+			return cmdRestore(args[1:])
 		case "export-sessions":
 			return cmdExportSessions(args[1:])
 		case "import-sessions":
@@ -181,6 +185,8 @@ Usage:
   apx doctor                      Check CLIs, profiles, storage, and config
   apx registry sync               Fetch latest official ACP Registry JSON
   apx export-env [--shell sh]     Print shell exports for OpenAI/Anthropic clients
+  apx backup <file.tar.gz>        Full backup: config, keys, logins, sessions, usage (--profiles adds agent profiles)
+  apx restore <file.tar.gz>       Restore a backup; replaced files go to restore-backup-<time>/
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
   apx agent-guide                 Print compact CLI automation reference for AI agents

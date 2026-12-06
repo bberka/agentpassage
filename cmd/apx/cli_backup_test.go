@@ -1,0 +1,81 @@
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func put(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(root, rel string) bool { _, err := os.Stat(filepath.Join(root, rel)); return err == nil }
+
+func TestBackupRestoreRoundTrip(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	put(t, src, "config.toml", "a=1")
+	put(t, src, "sessions/s.json", "{}")
+	put(t, src, "logs/x.log", "log")
+	put(t, src, "bin/apx", "bin")
+	put(t, src, "config.toml.lock", "")
+	put(t, src, "config.toml.pre-x.123", "old")
+	put(t, src, "profiles/codex/a/auth.json", "tok")
+	file := filepath.Join(t.TempDir(), "b.tar.gz")
+	if _, err := backupData(src, file, false); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dst, "config.toml", "local")
+	n, saved, err := restoreData(dst, file)
+	if err != nil || n != 2 {
+		t.Fatalf("restore: %d %v", n, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "config.toml")); string(b) != "a=1" {
+		t.Fatalf("config not restored: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(saved, "config.toml")); string(b) != "local" {
+		t.Fatal("replaced file not kept")
+	}
+	for _, rel := range []string{"logs/x.log", "bin/apx", "config.toml.lock", "config.toml.pre-x.123", "profiles/codex/a/auth.json"} {
+		if exists(dst, rel) {
+			t.Errorf("%s should not be in the backup", rel)
+		}
+	}
+	file2 := filepath.Join(t.TempDir(), "p.tar.gz")
+	if _, err := backupData(src, file2, true); err != nil {
+		t.Fatal(err)
+	}
+	dst2 := t.TempDir()
+	if _, _, err := restoreData(dst2, file2); err != nil || !exists(dst2, "profiles/codex/a/auth.json") {
+		t.Fatalf("--profiles missing profile: %v", err)
+	}
+}
+
+func TestRestoreRejectsTraversal(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "evil.tar.gz")
+	f, _ := os.Create(file)
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	tw.WriteHeader(&tar.Header{Name: "../evil", Mode: 0o600, Size: 1, Typeflag: tar.TypeReg})
+	tw.Write([]byte("x"))
+	tw.Close()
+	gz.Close()
+	f.Close()
+	parent := t.TempDir()
+	dst := filepath.Join(parent, "data")
+	if _, _, err := restoreData(dst, file); err == nil {
+		t.Fatal("traversal accepted")
+	}
+	if exists(parent, "evil") {
+		t.Fatal("file escaped data dir")
+	}
+}

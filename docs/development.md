@@ -18,6 +18,12 @@ Set `APX_PUBLIC_URL=https://your.domain make deploy` to also check a public addr
 
 `go test` skips the live Antigravity check unless `APX_LIVE_AGY=1` is set.
 
+## Backup and restore
+
+`apx backup <file.tar.gz>` packs the data directory: `config.toml` (with API keys), `auth`, `sessions`, `usage.jsonl`, `limits.json`, `tools.json`, `servers`, `images`. It leaves out `bin`, `logs`, lock, temporary and older `.bak` files. `--profiles` adds `profiles/`, the agents' own homes with their logins and sessions, which can be many GB. The file is private: it holds keys, logins and chat text.
+
+`apx restore <file.tar.gz>` unpacks it into the data directory. Stop apx first. A file that already exists is moved to `restore-backup-<time>/` before it is replaced. `apx export-sessions` and `apx import-sessions` move only the conversations.
+
 ## Packages
 
 | Path | Contents |
