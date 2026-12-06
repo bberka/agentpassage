@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,15 +34,18 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	put(t, src, "profiles/codex/a/cache/blob", "c")
 	put(t, src, "profiles/codex/a/big.bin", string(make([]byte, maxProfileFile+1)))
 	file := filepath.Join(t.TempDir(), "b.tar.gz")
-	if _, err := backupData(src, file, false); err != nil {
+	if _, err := backupData(src, file, false, map[string]string{"acct": "sekret"}); err != nil {
 		t.Fatal(err)
 	}
 	put(t, dst, "config.toml", "local")
 	n, saved, err := restoreData(dst, file)
+	if b, _ := os.ReadFile(filepath.Join(dst, "secrets.json")); !strings.Contains(string(b), "sekret") {
+		t.Fatal("keyring secret not in backup")
+	}
 	if !exists(dst, "profiles/codex/a/auth.json") {
 		t.Fatal("login in profile not backed up")
 	}
-	if err != nil || n != 3 {
+	if err != nil || n != 4 {
 		t.Fatalf("restore: %d %v", n, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "config.toml")); string(b) != "a=1" {
@@ -56,7 +60,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 		}
 	}
 	file2 := filepath.Join(t.TempDir(), "p.tar.gz")
-	if _, err := backupData(src, file2, true); err != nil {
+	if _, err := backupData(src, file2, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	dst2 := t.TempDir()

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/secrets"
 )
 
 // maxProfileFile is the largest file a lean backup takes from profiles/.
@@ -74,7 +76,7 @@ func cmdBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := backupData(dataDir, out, full)
+	n, err := backupData(dataDir, out, full, keyringSecrets(dataDir))
 	if err != nil {
 		return err
 	}
@@ -123,7 +125,7 @@ func cmdRestore(args []string) error {
 }
 
 // backupData writes the data directory to a gzip tar at out.
-func backupData(dataDir, out string, full bool) (int, error) {
+func backupData(dataDir, out string, full bool, extra map[string]string) (int, error) {
 	absOut, _ := filepath.Abs(out)
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -156,6 +158,9 @@ func backupData(dataDir, out string, full bool) (int, error) {
 		if abs, _ := filepath.Abs(p); abs == absOut {
 			return nil
 		}
+		if rel == "secrets.json" {
+			return nil // written below, merged with the keyring
+		}
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil // directories are recreated on restore; links and sockets are skipped
 		}
@@ -183,6 +188,26 @@ func backupData(dataDir, out string, full bool) (int, error) {
 	})
 	if walkErr != nil {
 		return 0, walkErr
+	}
+	merged := map[string]string{}
+	if raw, err := os.ReadFile(filepath.Join(dataDir, "secrets.json")); err == nil {
+		_ = json.Unmarshal(raw, &merged)
+	}
+	for k, v := range extra {
+		merged[k] = v
+	}
+	if len(merged) > 0 {
+		raw, err := json.MarshalIndent(merged, "", "  ")
+		if err != nil {
+			return 0, err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: "secrets.json", Mode: 0o600, Size: int64(len(raw)), ModTime: time.Now(), Typeflag: tar.TypeReg}); err != nil {
+			return 0, err
+		}
+		if _, err := tw.Write(raw); err != nil {
+			return 0, err
+		}
+		count++
 	}
 	if err := tw.Close(); err != nil {
 		return 0, err
@@ -278,4 +303,22 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 		saveDir = ""
 	}
 	return count, skipped, saveDir, nil
+}
+
+// keyringSecrets reads each account's API key from wherever apx keeps it,
+// the OS keychain or secrets.json, so the backup carries keys that are not in
+// any file of the data directory.
+func keyringSecrets(dataDir string) map[string]string {
+	out := map[string]string{}
+	cfg, _, err := config.Load(dataDir)
+	if err != nil || cfg == nil {
+		return out
+	}
+	store := secrets.New(dataDir)
+	for _, a := range cfg.Accounts {
+		if v, err := store.Get(a.ID); err == nil && v != "" {
+			out[a.ID] = v
+		}
+	}
+	return out
 }

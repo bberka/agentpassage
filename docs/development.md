@@ -20,7 +20,7 @@ Set `APX_PUBLIC_URL=https://your.domain make deploy` to also check a public addr
 
 ## Backup and restore
 
-`apx backup <file.tar.gz>` packs the data directory: `config.toml` (with API keys), `auth`, `sessions`, `usage.jsonl`, `limits.json`, `tools.json`, `servers`, `images`, and the agents' logins and settings from `profiles/`. It leaves out `bin`, `logs`, lock, temporary and older `.bak` files, and inside `profiles/` caches, tool installs and files over 2 MB. `--full` keeps all of `profiles/`, which can be many GB. Symlinks are skipped. The file is private: it holds keys, logins and chat text.
+`apx backup <file.tar.gz>` packs the data directory: `config.toml`, `secrets.json` (API keys read from the OS keychain), `auth`, `sessions`, `usage.jsonl`, `limits.json`, `tools.json`, `servers`, `images`, and the agents' logins and settings from `profiles/`. It leaves out `bin`, `logs`, lock, temporary and older `.bak` files, and inside `profiles/` caches, tool installs and files over 2 MB. `--full` keeps all of `profiles/`, which can be many GB. Symlinks are skipped. The file is private: it holds keys, logins and chat text.
 
 `apx restore <file.tar.gz>` unpacks it into the data directory. Stop apx first. A file that already exists is moved to `restore-backup-<time>/` before it is replaced. `apx export-sessions` and `apx import-sessions` move only the conversations.
 
