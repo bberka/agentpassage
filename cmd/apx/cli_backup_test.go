@@ -88,3 +88,52 @@ func TestRestoreRejectsTraversal(t *testing.T) {
 		t.Fatal("file escaped data dir")
 	}
 }
+
+func TestRestoreRefusesSymlinkedFolder(t *testing.T) {
+	src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	put(t, src, "profiles/codex/a/auth.json", "tok")
+	file := filepath.Join(t.TempDir(), "b.tar.gz")
+	if _, err := backupData(src, file, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dst, "profiles", "codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dst, "profiles", "codex", "a")); err != nil {
+		t.Skip("symlinks not available:", err)
+	}
+	if _, _, err := restoreData(dst, file); err == nil {
+		t.Fatal("restore followed a symlinked folder")
+	}
+	if exists(outside, "auth.json") {
+		t.Fatal("file written outside the data directory")
+	}
+}
+
+func TestBackupReplacesLooseFileWithPrivateMode(t *testing.T) {
+	src := t.TempDir()
+	put(t, src, "config.toml", "a=1")
+	out := filepath.Join(t.TempDir(), "b.tar.gz")
+	if err := os.WriteFile(out, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backupData(src, out, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(out); st.Mode().Perm()&0o077 != 0 && filepath.Separator == '/' {
+		t.Fatalf("backup mode %v is not private", st.Mode().Perm())
+	}
+}
+
+func TestBackupFailureKeepsOldFile(t *testing.T) {
+	src := t.TempDir()
+	put(t, src, "secrets.json", "not json")
+	out := filepath.Join(t.TempDir(), "b.tar.gz")
+	os.WriteFile(out, []byte("old"), 0o600)
+	if _, err := backupData(src, out, false, nil); err == nil {
+		t.Fatal("bad secrets.json accepted")
+	}
+	if b, _ := os.ReadFile(out); string(b) != "old" {
+		t.Fatal("earlier backup destroyed by a failed run")
+	}
+}

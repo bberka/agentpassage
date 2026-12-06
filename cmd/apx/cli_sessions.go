@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +30,8 @@ func cmdExportSessions(args []string) error {
 			out = args[i]
 		} else if !strings.HasPrefix(args[i], "-") && out == "" {
 			out = args[i]
+		} else {
+			return fmt.Errorf("unknown argument %q\nusage: apx export-sessions <file.json>", args[i])
 		}
 	}
 	if out == "" {
@@ -55,6 +59,8 @@ func cmdImportSessions(args []string) error {
 			overwrite = true
 		case !strings.HasPrefix(a, "-") && in == "":
 			in = a
+		default:
+			return fmt.Errorf("unknown argument %q\nusage: apx import-sessions <file.json> [--overwrite]", a)
 		}
 	}
 	if in == "" {
@@ -78,9 +84,15 @@ func cmdImportSessions(args []string) error {
 // exportSessions writes every saved conversation to out. The agent's own
 // session ID is left out: it only resolves on the machine that made it.
 func exportSessions(dataDir, out string) (int, error) {
-	files, err := filepath.Glob(filepath.Join(dataDir, "sessions", "*.json"))
-	if err != nil {
+	entries, err := os.ReadDir(filepath.Join(dataDir, "sessions"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, err
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			files = append(files, filepath.Join(dataDir, "sessions", e.Name()))
+		}
 	}
 	b := sessionBackup{Version: sessionBackupVersion, ExportedAt: time.Now().UTC(), Sessions: []map[string]json.RawMessage{}}
 	for _, f := range files {
@@ -99,7 +111,7 @@ func exportSessions(dataDir, out string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := os.WriteFile(out, data, 0o600); err != nil {
+	if err := writeAtomic(out, func(w io.Writer) error { _, err := w.Write(data); return err }); err != nil {
 		return 0, err
 	}
 	return len(b.Sessions), nil

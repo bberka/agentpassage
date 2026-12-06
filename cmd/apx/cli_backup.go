@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -69,6 +70,8 @@ func cmdBackup(args []string) error {
 			full = true
 		case !strings.HasPrefix(a, "-") && out == "":
 			out = a
+		default:
+			return fmt.Errorf("unknown argument %q\nusage: apx backup <file.tar.gz> [--full]", a)
 		}
 	}
 	if out == "" {
@@ -98,6 +101,8 @@ func cmdRestore(args []string) error {
 			yes = true
 		case !strings.HasPrefix(a, "-") && in == "":
 			in = a
+		default:
+			return fmt.Errorf("unknown argument %q\nusage: apx restore <file.tar.gz> [--yes]", a)
 		}
 	}
 	if in == "" {
@@ -126,98 +131,122 @@ func cmdRestore(args []string) error {
 	return nil
 }
 
+// writeAtomic writes out through a private temporary file in the same folder
+// and renames it into place, so a failed run never leaves half a file or
+// keeps a looser mode from an older file at that path.
+func writeAtomic(out string, write func(io.Writer) error) error {
+	dir := filepath.Dir(out)
+	tmp, err := os.CreateTemp(dir, ".apx-backup-*.tmp")
+	if err != nil {
+		return err
+	}
+	werr := write(tmp)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), out)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return werr
+}
+
 // backupData writes the data directory to a gzip tar at out.
 func backupData(dataDir, out string, full bool, extra map[string]string) (int, error) {
-	absOut, _ := filepath.Abs(out)
-	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	gz := gzip.NewWriter(f)
-	tw := tar.NewWriter(gz)
-	count := 0
-	walkErr := filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dataDir, p)
-		if err != nil || rel == "." {
-			return err
-		}
-		var size int64
-		if !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				size = info.Size()
-			}
-		}
-		if backupSkipped(rel, d.IsDir(), size, full) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if abs, _ := filepath.Abs(p); abs == absOut {
-			return nil
-		}
-		if rel == "secrets.json" {
-			return nil // written below, merged with the keyring
-		}
-		if d.IsDir() || !d.Type().IsRegular() {
-			return nil // directories are recreated on restore; links and sockets are skipped
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		hdr := &tar.Header{Name: filepath.ToSlash(rel), Mode: 0o600, Size: info.Size(), ModTime: info.ModTime(), Typeflag: tar.TypeReg}
-		if info.Mode()&0o100 != 0 {
-			hdr.Mode = 0o700
-		}
-		src, err := os.Open(p)
-		if err != nil {
-			return err
-		}
-		defer src.Close()
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if _, err := io.CopyN(tw, src, info.Size()); err != nil {
-			return err
-		}
-		count++
-		return nil
-	})
-	if walkErr != nil {
-		return 0, walkErr
-	}
 	merged := map[string]string{}
-	if raw, err := os.ReadFile(filepath.Join(dataDir, "secrets.json")); err == nil {
-		_ = json.Unmarshal(raw, &merged)
+	switch raw, err := os.ReadFile(filepath.Join(dataDir, "secrets.json")); {
+	case err == nil:
+		if err := json.Unmarshal(raw, &merged); err != nil {
+			return 0, fmt.Errorf("read secrets.json: %w", err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return 0, fmt.Errorf("read secrets.json: %w", err)
 	}
 	for k, v := range extra {
 		merged[k] = v
 	}
-	if len(merged) > 0 {
-		raw, err := json.MarshalIndent(merged, "", "  ")
-		if err != nil {
-			return 0, err
+	count := 0
+	err := writeAtomic(out, func(w io.Writer) error {
+		gz := gzip.NewWriter(w)
+		tw := tar.NewWriter(gz)
+		walkErr := filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(dataDir, p)
+			if err != nil || rel == "." {
+				return err
+			}
+			var size int64
+			if !d.IsDir() {
+				if info, err := d.Info(); err == nil {
+					size = info.Size()
+				}
+			}
+			if backupSkipped(rel, d.IsDir(), size, full) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if rel == "secrets.json" {
+				return nil // written below, merged with the keyring
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil // directories are recreated on restore; links and sockets are skipped
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			hdr := &tar.Header{Name: filepath.ToSlash(rel), Mode: 0o600, Size: info.Size(), ModTime: info.ModTime(), Typeflag: tar.TypeReg}
+			if info.Mode()&0o100 != 0 {
+				hdr.Mode = 0o700
+			}
+			src, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			defer src.Close()
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			if _, err := io.CopyN(tw, src, info.Size()); err != nil {
+				return err
+			}
+			count++
+			return nil
+		})
+		if walkErr != nil {
+			return walkErr
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: "secrets.json", Mode: 0o600, Size: int64(len(raw)), ModTime: time.Now(), Typeflag: tar.TypeReg}); err != nil {
-			return 0, err
+		if len(merged) > 0 {
+			raw, err := json.MarshalIndent(merged, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: "secrets.json", Mode: 0o600, Size: int64(len(raw)), ModTime: time.Now(), Typeflag: tar.TypeReg}); err != nil {
+				return err
+			}
+			if _, err := tw.Write(raw); err != nil {
+				return err
+			}
+			count++
 		}
-		if _, err := tw.Write(raw); err != nil {
-			return 0, err
+		if err := tw.Close(); err != nil {
+			return err
 		}
-		count++
-	}
-	if err := tw.Close(); err != nil {
+		return gz.Close()
+	})
+	if err != nil {
 		return 0, err
 	}
-	if err := gz.Close(); err != nil {
-		return 0, err
-	}
-	return count, f.Close()
+	return count, nil
 }
 
 // restoreData unpacks a backup into dataDir. A file that exists and differs is
@@ -225,6 +254,33 @@ func backupData(dataDir, out string, full bool, extra map[string]string) (int, e
 func restoreData(dataDir, in string) (int, string, error) {
 	n, _, saved, err := restoreDataSkipping(dataDir, in)
 	return n, saved, err
+}
+
+// rejectSymlinkedParents fails when a folder between root and dir is a
+// symlink, which would send a write outside root.
+func rejectSymlinkedParents(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return err
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." || part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink; move it away first", cur)
+		}
+	}
+	return nil
 }
 
 // restoreDataSkipping also returns how many files it could not place because
@@ -239,6 +295,7 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("%s is not a backup: %w", in, err)
 	}
+	defer gz.Close()
 	tr := tar.NewReader(gz)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return 0, 0, "", err
@@ -257,7 +314,7 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 			continue
 		}
 		name := filepath.FromSlash(hdr.Name)
-		if filepath.IsAbs(name) || name != filepath.Clean(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		if !filepath.IsLocal(name) || name != filepath.Clean(name) {
 			return count, skipped, "", fmt.Errorf("backup has an unsafe path %q", hdr.Name)
 		}
 		if runtime.GOOS == "windows" && strings.ContainsAny(hdr.Name, `<>:"|?*`) {
@@ -265,21 +322,11 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 			continue
 		}
 		dest := filepath.Join(dataDir, name)
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		if err := rejectSymlinkedParents(dataDir, filepath.Dir(dest)); err != nil {
 			return count, skipped, "", err
 		}
-		if st, err := os.Lstat(dest); err == nil {
-			if !st.Mode().IsRegular() {
-				return count, skipped, "", fmt.Errorf("%s is not a regular file; move it away first", dest)
-			}
-			old, _ := os.ReadFile(dest)
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(saveDir, name)), 0o700); err != nil {
-				return count, skipped, "", err
-			}
-			if err := os.WriteFile(filepath.Join(saveDir, name), old, 0o600); err != nil {
-				return count, skipped, "", err
-			}
-			usedSave = true
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return count, skipped, "", err
 		}
 		tmp, err := os.CreateTemp(filepath.Dir(dest), ".restore-*.tmp")
 		if err != nil {
@@ -293,6 +340,20 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 			cerr = os.Chmod(tmp.Name(), os.FileMode(hdr.Mode)&0o700|0o600)
 		}
 		if cerr == nil {
+			// The file being replaced is moved, not copied, so nothing is read
+			// into memory and a failure leaves it where it was.
+			if st, err := os.Lstat(dest); err == nil {
+				if !st.Mode().IsRegular() {
+					cerr = fmt.Errorf("%s is not a regular file; move it away first", dest)
+				} else if kept := filepath.Join(saveDir, name); fileMissing(kept) {
+					if cerr = os.MkdirAll(filepath.Dir(kept), 0o700); cerr == nil {
+						cerr = os.Rename(dest, kept)
+					}
+					usedSave = usedSave || cerr == nil
+				}
+			}
+		}
+		if cerr == nil {
 			cerr = os.Rename(tmp.Name(), dest)
 		}
 		if cerr != nil {
@@ -301,10 +362,18 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 		}
 		count++
 	}
+	if err := gz.Close(); err != nil {
+		return count, skipped, "", fmt.Errorf("%s is damaged: %w", in, err)
+	}
 	if !usedSave {
 		saveDir = ""
 	}
 	return count, skipped, saveDir, nil
+}
+
+func fileMissing(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // keyringSecrets reads apx's API keys from wherever they live: the OS keychain
@@ -320,6 +389,9 @@ func keyringSecrets(dataDir string) map[string]string {
 				out[a.ID] = v
 			}
 		}
+	}
+	if store.UsingFileFallback() {
+		return out // keychain off (APX_NO_KEYRING) or unusable
 	}
 	for _, svc := range []string{"agentpassage", "acpx"} {
 		for _, id := range keyringUsers(svc) {
