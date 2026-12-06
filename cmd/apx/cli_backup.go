@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/zalando/go-keyring"
 )
 
 // maxProfileFile is the largest file a lean backup takes from profiles/.
@@ -305,20 +307,53 @@ func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
 	return count, skipped, saveDir, nil
 }
 
-// keyringSecrets reads each account's API key from wherever apx keeps it,
-// the OS keychain or secrets.json, so the backup carries keys that are not in
-// any file of the data directory.
+// keyringSecrets reads apx's API keys from wherever they live: the OS keychain
+// or secrets.json. It reads each configured account, and on Linux also every
+// keychain entry apx or its older name (acpx) ever wrote, such as keys of
+// accounts that were deleted since. Reads never write to the keychain.
 func keyringSecrets(dataDir string) map[string]string {
 	out := map[string]string{}
-	cfg, _, err := config.Load(dataDir)
-	if err != nil || cfg == nil {
-		return out
-	}
 	store := secrets.New(dataDir)
-	for _, a := range cfg.Accounts {
-		if v, err := store.Get(a.ID); err == nil && v != "" {
-			out[a.ID] = v
+	if cfg, _, err := config.Load(dataDir); err == nil && cfg != nil {
+		for _, a := range cfg.Accounts {
+			if v, err := store.Get(a.ID); err == nil && v != "" {
+				out[a.ID] = v
+			}
+		}
+	}
+	for _, svc := range []string{"agentpassage", "acpx"} {
+		for _, id := range keyringUsers(svc) {
+			if _, ok := out[id]; ok {
+				continue
+			}
+			if v, err := keyring.Get(svc, id); err == nil && v != "" {
+				out[id] = v
+			}
 		}
 	}
 	return out
+}
+
+// keyringUsers lists the account names stored under a keychain service.
+// Only the Linux Secret Service can be listed; elsewhere it returns nothing
+// and the configured accounts are all that is backed up.
+func keyringUsers(service string) []string {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	path, err := exec.LookPath("secret-tool")
+	if err != nil {
+		return nil
+	}
+	raw, err := exec.Command(path, "search", "--all", "service", service).CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "attribute.username = "); ok && strings.TrimSpace(v) != "" {
+			ids = append(ids, strings.TrimSpace(v))
+		}
+	}
+	return ids
 }
