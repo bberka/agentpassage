@@ -101,3 +101,33 @@ func TestACPSilenceTimeoutPausesForPermission(t *testing.T) {
 		t.Fatalf("reply = %q, want an approved permission", reply.String())
 	}
 }
+
+func TestACPSilenceTimeoutPausesWhileToolRuns(t *testing.T) {
+	mgr, acct := silenceACP(t, config.PermDeny)
+	mgr.SetSilenceTimeout(100 * time.Millisecond)
+
+	var reply strings.Builder
+	err := mgr.Stream(context.Background(), acct, silenceRequest("LONG_TOOL"), func(ch backend.StreamChunk) error {
+		reply.WriteString(ch.Delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("turn with a long tool call failed: %v", err)
+	}
+	if !strings.Contains(reply.String(), "tool done") {
+		t.Fatalf("reply = %q, want the turn to finish", reply.String())
+	}
+}
+
+func TestACPSilenceTimeoutResumesAfterTool(t *testing.T) {
+	shortCancelWait(t, 50*time.Millisecond)
+	mgr, acct := silenceACP(t, config.PermDeny)
+	mgr.SetSilenceTimeout(100 * time.Millisecond)
+
+	err := mgr.Stream(context.Background(), acct, silenceRequest("LONG_TOOL_THEN_SILENT"), func(backend.StreamChunk) error {
+		return nil
+	})
+	if !errors.Is(err, backend.ErrSilent) {
+		t.Fatalf("silent after tool error = %v, want ErrSilent", err)
+	}
+}

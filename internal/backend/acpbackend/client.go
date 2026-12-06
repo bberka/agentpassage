@@ -974,6 +974,26 @@ func (w *worker) touchSilence(sessionID string) {
 	w.silenceWatch(sessionID).Touch()
 }
 
+// noteToolActivity pauses the silence limit while a tool call runs.
+func (w *worker) noteToolActivity(sessionID string, raw json.RawMessage) {
+	var u struct {
+		SessionUpdate string `json:"sessionUpdate"`
+		ToolCallID    string `json:"toolCallId"`
+		Status        string `json:"status"`
+	}
+	if json.Unmarshal(raw, &u) != nil || u.ToolCallID == "" {
+		return
+	}
+	if u.SessionUpdate != "tool_call" && u.SessionUpdate != "tool_call_update" {
+		return
+	}
+	running := u.Status != "completed" && u.Status != "failed"
+	if u.SessionUpdate == "tool_call_update" && u.Status == "" {
+		return
+	}
+	w.silenceWatch(sessionID).ToolRunning(u.ToolCallID, running)
+}
+
 func (w *worker) pauseSilence(sessionID string) {
 	w.silenceWatch(sessionID).Pause()
 }
@@ -1034,6 +1054,7 @@ func (w *worker) readStdout(r io.Reader) {
 			var p sessionUpdateParams
 			if err := json.Unmarshal(msg.Params, &p); err == nil {
 				w.touchSilence(p.SessionID)
+				w.noteToolActivity(p.SessionID, p.Update)
 				w.noteCommands(p.SessionID, p.Update)
 				w.noteConfigOptions(p.SessionID, p.Update)
 				w.streamMu.RLock()
