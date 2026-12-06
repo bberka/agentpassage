@@ -239,6 +239,7 @@ func startTUI(port int, bind string, allowRemote bool) error {
 	app := tui.New(srv)
 	defer app.Close()
 
+	tui.PrimeTerminalTheme()
 	p := tea.NewProgram(app, tea.WithAltScreen())
 	_, err = p.Run()
 	return err
