@@ -72,10 +72,16 @@ func BuiltInACP() []ACPDescriptor {
 			// the agent spawns (wrangler, aws, git, etc.) keep using the user's real home.
 			// AGY_ACP_FORCE_FILE_STORAGE=1 + DBUS_SESSION_BUS_ADDRESS=disabled: keep agy
 			// off the shared desktop keyring.
+			// agy 1.5 ignores AGY_ACP_FORCE_FILE_STORAGE and keeps every profile's sign-in
+			// in one OS keyring entry (Windows Credential Manager), unless it believes it
+			// runs over SSH. SSH_CONNECTION makes it keep the login in the profile's own
+			// token file, which is how T3 Code separates Antigravity accounts too. Signing
+			// in then asks for the code the Google page shows.
 			ProfileArgs: []string{"--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			ProfileEnv: map[string]string{
 				"AGY_ACP_FORCE_FILE_STORAGE": "1",
 				"DBUS_SESSION_BUS_ADDRESS":   "disabled:",
+				"SSH_CONNECTION":             "127.0.0.1 0 127.0.0.1 0",
 			},
 			Login:       []string{"agy", "acp", "--login", "--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			InstallNote: "Install Google Antigravity CLI (agy) from your Antigravity installer.",

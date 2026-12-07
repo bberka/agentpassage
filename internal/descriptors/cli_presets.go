@@ -47,6 +47,7 @@ func BuiltInCLI() []CLIDescriptor {
 				"XDG_CONFIG_HOME":            "{profile}/.config",
 				"AGY_ACP_FORCE_FILE_STORAGE": "1",
 				"DBUS_SESSION_BUS_ADDRESS":   "disabled:",
+				"SSH_CONNECTION":             "127.0.0.1 0 127.0.0.1 0",
 			},
 			DefaultModels: []string{"default"},
 		},

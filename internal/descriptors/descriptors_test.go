@@ -46,6 +46,7 @@ default_models: ["m1", "m2"]
 	wantEnv := []string{
 		"AGY_ACP_FORCE_FILE_STORAGE=1",
 		"DBUS_SESSION_BUS_ADDRESS=disabled:",
+		"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
 	}
 	if !reflect.DeepEqual(gotEnv, wantEnv) {
 		t.Fatalf("agy env mismatch: got=%v want=%v", gotEnv, wantEnv)
@@ -96,4 +97,18 @@ default_models: ["m1", "m2"]
 	if !ok || !reflect.DeepEqual(grokCLI.LoginCmd, []string{"grok", "login"}) {
 		t.Fatalf("unexpected grok CLI descriptor: ok=%v login=%v", ok, grokCLI.LoginCmd)
 	}
+}
+
+// agy 1.5 keeps every profile's sign-in in one OS keyring entry unless it
+// believes it runs over SSH; without this the accounts would share a login.
+func TestAgyProfilesKeepTheirLoginInTheirOwnFile(t *testing.T) {
+	for _, d := range BuiltInACP() {
+		if d.ID == "agy" {
+			if d.ProfileEnv["SSH_CONNECTION"] == "" {
+				t.Fatalf("agy ACP profile env has no SSH_CONNECTION: %v", d.ProfileEnv)
+			}
+			return
+		}
+	}
+	t.Fatal("no agy ACP descriptor")
 }
