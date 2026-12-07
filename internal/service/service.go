@@ -181,7 +181,7 @@ func Install(dataDir string, autoStart bool) (string, error) {
 		return plistPath, nil
 
 	case "windows":
-		tr := fmt.Sprintf(`"%s" serve`, bin)
+		tr := WindowsTaskCommand(bin)
 		if out, err := exec.Command("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", winTaskName, "/TR", tr).CombinedOutput(); err != nil {
 			return winTaskName, fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
@@ -328,7 +328,10 @@ func Stop() error {
 		}
 		return nil
 	case "windows":
-		if out, err := exec.Command("schtasks", "/End", "/TN", winTaskName).CombinedOutput(); err != nil {
+		// /End stops conhost.exe, not the gateway it started.
+		out, err := exec.Command("schtasks", "/End", "/TN", winTaskName).CombinedOutput()
+		stopWindowsGateway()
+		if err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -432,4 +435,28 @@ func Logs(dataDir string, lines int) (string, error) {
 		all = all[len(all)-lines:]
 	}
 	return strings.Join(all, "\n"), nil
+}
+
+// WindowsTaskCommand is what the Windows task runs. apx.exe is a console
+// program, so a task that ran it directly would open a console window at every
+// logon. conhost.exe --headless runs it with no window.
+func WindowsTaskCommand(bin string) string {
+	return fmt.Sprintf(`conhost.exe --headless "%s" serve`, bin)
+}
+
+// stopWindowsGateway ends the gateway the task started. Ending the task stops
+// only conhost.exe, so the gateway would otherwise keep the port. It matches on
+// this binary's path and the serve command, so agents the host app started
+// with the same binary are left alone.
+func stopWindowsGateway() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	bin, err := binaryPath()
+	if err != nil {
+		return
+	}
+	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -eq '%s' -and $_.ExecutablePath -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+		strings.ReplaceAll(filepath.Base(bin), "'", "''"), strings.ReplaceAll(bin, "'", "''"))
+	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Run()
 }
