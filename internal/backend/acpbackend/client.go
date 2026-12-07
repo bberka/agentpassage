@@ -1179,9 +1179,11 @@ func (w *worker) handlePermission(msg rpcMessage) {
 			}
 		} else {
 			outcome = pickOption(false)
+			w.warnDenied(acct, permMode, p.ToolCall)
 		}
 	default: // PermDeny
 		outcome = pickOption(false)
+		w.warnDenied(acct, permMode, p.ToolCall)
 	}
 
 	resBytes, _ := json.Marshal(permissionResult{Outcome: outcome})
@@ -1927,4 +1929,31 @@ func isAgyQuotaReply(delta string) bool {
 	t := strings.TrimSpace(delta)
 	return strings.HasPrefix(t, "⚠") && len(t) < 400 && !strings.Contains(t, "\n") &&
 		agyQuotaReplyRe.MatchString(t)
+}
+
+// warnDenied logs a permission request that apx refused without asking
+// anyone, so a silent "user denied permission" from the agent has a visible
+// cause and a way to change it.
+func (w *worker) warnDenied(acct config.AccountConfig, mode string, toolCall json.RawMessage) {
+	if w.mgr.logs == nil {
+		return
+	}
+	var tc permissionToolCallMeta
+	_ = json.Unmarshal(toolCall, &tc)
+	what := firstNonEmptyStr(tc.Title, tc.Name, "a tool call")
+	w.mgr.logs.Add(logbuf.Entry{
+		Level:   logbuf.LevelWarn,
+		Kind:    "acp",
+		Account: acct.Name,
+		Message: fmt.Sprintf("denied %q without asking: permission_mode is %q. Change it with: apx accounts edit %s --permission auto-approve|ask", what, mode, acct.ID),
+	})
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
