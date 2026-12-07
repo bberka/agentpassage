@@ -90,11 +90,11 @@ func saveLogin(app *App, id string) {
 	if err != nil {
 		panic(err)
 	}
-	file := filepath.Join(dir, ".gemini", "antigravity-cli", "oauth_creds.json")
+	file := filepath.Join(dir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(file, []byte(`{"token":"x"}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"token":{"access_token":"a","refresh_token":"r"},"id_token_email":"test@example.com"}`), 0o600); err != nil {
 		panic(err)
 	}
 }
