@@ -97,6 +97,7 @@ func saveLogin(app *App, id string) {
 	if err := os.WriteFile(file, []byte(`{"token":{"access_token":"a","refresh_token":"r"},"id_token_email":"test@example.com"}`), 0o600); err != nil {
 		panic(err)
 	}
+	app.srv.Pool().RefreshLogins()
 }
 
 func hiddenModels(app *App) int {
