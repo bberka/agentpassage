@@ -152,18 +152,15 @@ func (b *Buffer) Add(e Entry) {
 			_, _ = b.file.Write(append(raw, '\n'))
 		}
 	}
-	subs := make([]chan Entry, 0, len(b.subs))
+	// Send while still holding the lock: Unsubscribe closes a channel under the
+	// same lock, so a send can never land on a closed channel. The sends never block.
 	for _, ch := range b.subs {
-		subs = append(subs, ch)
-	}
-	b.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- e:
 		default:
 		}
 	}
+	b.mu.Unlock()
 }
 
 func (b *Buffer) Info(kind, msg string) {
