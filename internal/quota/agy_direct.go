@@ -33,12 +33,6 @@ func agyTokenPath(pdir string) string {
 	return filepath.Join(pdir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 }
 
-// agyProfileSignedIn reports whether the profile holds its own agy login.
-func agyProfileSignedIn(pdir string) bool {
-	fi, err := os.Stat(agyTokenPath(pdir))
-	return err == nil && fi.Size() > 0
-}
-
 // fetchAgyQuotaDirect reads the quota of the account whose login lives in pdir.
 // The endpoint reports the 5-hour limit only; the weekly limit is not exposed.
 func fetchAgyQuotaDirect(ctx context.Context, acct config.AccountConfig, pdir string, now time.Time) (AccountQuota, error) {
