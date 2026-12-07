@@ -1785,8 +1785,10 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	switch {
 	case req.PermissionMode != "":
 		w.permByID[sess.id] = req.PermissionMode
-	case req.HostDecidesPermissions && !w.account().PermissionModeExplicit:
-		// No host mode and no account override: ask the host.
+	case req.HostDecidesPermissions && (!w.account().PermissionModeExplicit || w.account().PermissionMode == config.PermDeny):
+		// No host mode and no account override: ask the host. An account left on
+		// deny asks too, so a refusal comes from the host that can approve it
+		// (Full access answers for itself) and not from a silent reject.
 		w.permByID[sess.id] = config.PermAsk
 	}
 	if req.PermissionHandler != nil {

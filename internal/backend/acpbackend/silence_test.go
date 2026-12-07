@@ -131,3 +131,29 @@ func TestACPSilenceTimeoutResumesAfterTool(t *testing.T) {
 		t.Fatalf("silent after tool error = %v, want ErrSilent", err)
 	}
 }
+
+// An account left on deny must not refuse in silence when the host can answer:
+// the host's own choice (Full access approves, Manual prompts) applies.
+func TestACPDeniedAccountAsksTheHostWhenItSetNoMode(t *testing.T) {
+	mgr, acct := silenceACP(t, config.PermDeny)
+	acct.PermissionModeExplicit = true
+
+	var asked int
+	req := silenceRequest("NEED_PERM")
+	req.HostDecidesPermissions = true
+	req.PermissionHandler = func(context.Context, backend.PermissionRequest) backend.PermissionDecision {
+		asked++
+		return backend.PermissionDecision{Approved: true}
+	}
+	var reply strings.Builder
+	err := mgr.Stream(context.Background(), acct, req, func(ch backend.StreamChunk) error {
+		reply.WriteString(ch.Delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if asked != 1 || !strings.Contains(reply.String(), "perm=allow_once") {
+		t.Fatalf("asked=%d reply=%q, want the host asked once and approving", asked, reply.String())
+	}
+}
