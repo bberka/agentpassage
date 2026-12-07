@@ -37,6 +37,7 @@ import (
 )
 
 func main() {
+	config.PrependPrivateBin()
 	sandbox.MaybeRunHelper()
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "apx: %v\n", err)
