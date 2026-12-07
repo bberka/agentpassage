@@ -296,13 +296,15 @@ func startHeadless(port int, bind string, allowRemote bool) error {
 		logs.Info("server", "a new apx binary was installed: restarting")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := srv.Stop(ctx)
-		if serr := service.ScheduleRestart(); serr != nil {
-			logs.Warn("server", "could not schedule the restart: "+serr.Error())
+		if err := srv.Stop(ctx); err != nil {
+			logs.Warn("server", "stopping for the restart: "+err.Error())
+		}
+		if err := service.ScheduleRestart(); err != nil {
+			logs.Warn("server", "could not schedule the restart: "+err.Error())
 		}
 		logs.Close()
 		os.Exit(service.RestartExitCode)
-		return err
+		return nil
 	}
 }
 
