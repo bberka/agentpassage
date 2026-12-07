@@ -1179,9 +1179,11 @@ func (w *worker) handlePermission(msg rpcMessage) {
 			}
 		} else {
 			outcome = pickOption(false)
+			w.warnDenied(acct, permMode, p.ToolCall)
 		}
 	default: // PermDeny
 		outcome = pickOption(false)
+		w.warnDenied(acct, permMode, p.ToolCall)
 	}
 
 	resBytes, _ := json.Marshal(permissionResult{Outcome: outcome})
@@ -1783,8 +1785,10 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	switch {
 	case req.PermissionMode != "":
 		w.permByID[sess.id] = req.PermissionMode
-	case req.HostDecidesPermissions && !w.account().PermissionModeExplicit:
-		// No host mode and no account override: ask the host.
+	case req.HostDecidesPermissions && (!w.account().PermissionModeExplicit || w.account().PermissionMode == config.PermDeny):
+		// No host mode and no account override: ask the host. An account left on
+		// deny asks too, so a refusal comes from the host that can approve it
+		// (Full access answers for itself) and not from a silent reject.
 		w.permByID[sess.id] = config.PermAsk
 	}
 	if req.PermissionHandler != nil {
@@ -1927,4 +1931,31 @@ func isAgyQuotaReply(delta string) bool {
 	t := strings.TrimSpace(delta)
 	return strings.HasPrefix(t, "⚠") && len(t) < 400 && !strings.Contains(t, "\n") &&
 		agyQuotaReplyRe.MatchString(t)
+}
+
+// warnDenied logs a permission request that apx refused without asking
+// anyone, so a silent "user denied permission" from the agent has a visible
+// cause and a way to change it.
+func (w *worker) warnDenied(acct config.AccountConfig, mode string, toolCall json.RawMessage) {
+	if w.mgr.logs == nil {
+		return
+	}
+	var tc permissionToolCallMeta
+	_ = json.Unmarshal(toolCall, &tc)
+	what := firstNonEmptyStr(tc.Title, tc.Name, "a tool call")
+	w.mgr.logs.Add(logbuf.Entry{
+		Level:   logbuf.LevelWarn,
+		Kind:    "acp",
+		Account: acct.Name,
+		Message: fmt.Sprintf("denied %q without asking: permission_mode is %q. Change it with: apx accounts edit %s --permission auto-approve|ask", what, mode, acct.ID),
+	})
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

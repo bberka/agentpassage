@@ -17,6 +17,7 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/hostmcp"
+	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
@@ -217,7 +218,9 @@ func TestHelperACPProcess(t *testing.T) {
 func TestACPStreamingSessionReuseAndPermissions(t *testing.T) {
 	dataDir := t.TempDir()
 	reg, _ := descriptors.LoadRegistry(dataDir)
-	mgr := NewManager(dataDir, reg, nil, config.ToolActivityDrop)
+	logs := logbuf.New(100, "", nil)
+	defer logs.Close()
+	mgr := NewManager(dataDir, reg, logs, config.ToolActivityDrop)
 	defer mgr.Close()
 
 	acct := config.AccountConfig{
@@ -275,6 +278,15 @@ func TestACPStreamingSessionReuseAndPermissions(t *testing.T) {
 	}
 	if !strings.Contains(resp.Content, "sess-1|gemini-3.1-pro] perm=reject_once") {
 		t.Fatalf("expected session reuse + deny permission, got %q", resp.Content)
+	}
+	var warned bool
+	for _, e := range logs.Entries() {
+		if e.Level == logbuf.LevelWarn && strings.Contains(e.Message, "denied") && strings.Contains(e.Message, "apx accounts edit custom-acp-work --permission") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("a refused permission request left no warning in the log: %+v", logs.Entries())
 	}
 }
 
