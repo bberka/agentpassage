@@ -52,17 +52,21 @@ func TestProblemsFlagsMissingAndDuplicateLogins(t *testing.T) {
 	}
 }
 
-func TestDuplicateOfSeesAnotherProfilesAccount(t *testing.T) {
+func TestEvictDuplicatesKeepsTheFreshSignIn(t *testing.T) {
 	dir := t.TempDir()
-	list := accts("bb", "emre")
-	signIn(t, dir, "bb", "a@example.com")
-	signIn(t, dir, "emre", "b@example.com")
-	if got := DuplicateOf(dir, list, list[1]); got != "" {
-		t.Fatalf("distinct accounts reported as duplicate of %q", got)
+	list := accts("bb", "emre", "zdk")
+	signIn(t, dir, "emre", "a@example.com") // stale copy of the host account
+	signIn(t, dir, "zdk", "z@example.com")
+	signIn(t, dir, "bb", "a@example.com") // fresh sign-in
+	got := EvictDuplicates(dir, list, list[0])
+	if len(got) != 1 || got[0] != "agy/emre" {
+		t.Fatalf("evicted = %v, want [agy/emre]", got)
 	}
-	signIn(t, dir, "emre", "a@example.com")
-	if got := DuplicateOf(dir, list, list[1]); got != "agy/bb" {
-		t.Fatalf("DuplicateOf = %q, want agy/bb", got)
+	bb, _ := config.ProfileDir(dir, "agy", "bb")
+	emre, _ := config.ProfileDir(dir, "agy", "emre")
+	zdk, _ := config.ProfileDir(dir, "agy", "zdk")
+	if Email(bb) != "a@example.com" || Email(emre) != "" || Email(zdk) != "z@example.com" {
+		t.Fatalf("bb=%q emre=%q zdk=%q", Email(bb), Email(emre), Email(zdk))
 	}
 }
 
