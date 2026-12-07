@@ -517,6 +517,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case loginDoneMsg:
+		// The login ran in the terminal, outside the menu that started it. Return
+		// to the Accounts screen with that menu closed, so the result is visible.
+		a.menu = nil
+		a.modal = modalNone
+		a.switchScreen(ScreenAccounts)
 		if msg.err != nil {
 			a.setStatus("Login exited: "+msg.err.Error(), true)
 		} else {
