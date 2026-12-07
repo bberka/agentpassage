@@ -881,6 +881,13 @@ func parseHeaderTime(raw string, now time.Time) *time.Time {
 // --- Official Antigravity CLI `agy --print /usage --output-format json` ---
 
 func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir string) (AccountQuota, error) {
+	if agyGOOS == "windows" && !acct.UseHostProfile {
+		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
+		if err != nil {
+			return AccountQuota{}, err
+		}
+		return fetchAgyQuotaDirect(ctx, acct, pdir, time.Now())
+	}
 	bin, err := exec.LookPath("agy")
 	if err != nil {
 		return AccountQuota{}, fmt.Errorf("agy binary not on PATH")
@@ -895,17 +902,6 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 
 // agyGOOS is runtime.GOOS, replaceable in tests.
 var agyGOOS = runtime.GOOS
-
-// agyProfileSignedIn reports whether the profile holds its own agy login.
-func agyProfileSignedIn(pdir string) bool {
-	dir := filepath.Join(pdir, ".gemini", "antigravity-cli")
-	for _, name := range []string{"antigravity-oauth-token", "oauth_creds.json"} {
-		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && fi.Size() > 0 {
-			return true
-		}
-	}
-	return false
-}
 
 // agyUsageTimeout bounds one `agy /usage` run.
 var agyUsageTimeout = 12 * time.Second
@@ -927,15 +923,6 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
 		env = setEnvVar(env, "AGY_ACP_FORCE_FILE_STORAGE", "1")
 		env = setEnvVar(env, "DBUS_SESSION_BUS_ADDRESS", "disabled:")
-		if agyGOOS == "windows" {
-			// agy.exe ignores HOME and falls back to the shared Windows
-			// Credential Manager entry, so every account would report the host
-			// session's quota. `agy --print` has no --gemini-dir, so the most we can do
-			// is refuse to poll a profile that has no login of its own.
-			if !agyProfileSignedIn(pdir) {
-				return AccountQuota{}, false, fmt.Errorf("agy account %q is not signed in", acct.Name)
-			}
-		}
 	}
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
