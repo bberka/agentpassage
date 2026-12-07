@@ -1219,3 +1219,21 @@ func TestMenuMarksSubmenusAndScroll(t *testing.T) {
 		t.Errorf("title of a menu that fits is %q, want agy/main alone", got)
 	}
 }
+
+// A login runs outside the menu that started it. When it ends the Accounts
+// screen shows again with no menu or dialog left open.
+func TestLoginDoneClosesMenuAndReturnsToAccounts(t *testing.T) {
+	app := newMenuApp(t, "2", 0)
+	app.Update(enterKey)
+	if app.modal != modalMenu {
+		t.Fatalf("modal = %v, want the account menu open before the login", app.modal)
+	}
+	app.screen = ScreenDashboard
+	app.Update(loginDoneMsg{accountID: "none", err: fmt.Errorf("closed")})
+	if app.modal != modalNone || app.menu != nil {
+		t.Fatalf("modal=%v menu=%v, want everything closed", app.modal, app.menu)
+	}
+	if app.screen != ScreenAccounts {
+		t.Fatalf("screen = %v, want the Accounts screen", app.screen)
+	}
+}

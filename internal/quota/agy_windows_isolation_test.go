@@ -28,6 +28,8 @@ func writeAgyToken(t *testing.T, pdir, access string, expiry time.Time) {
 // fakeAgyQuota serves per-token buckets so two accounts can differ.
 func fakeAgyQuota(t *testing.T) {
 	t.Helper()
+	soon := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	week := time.Now().Add(100 * time.Hour).UTC().Format(time.RFC3339)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gemini := "1"
 		switch r.Header.Get("Authorization") {
@@ -40,8 +42,9 @@ func fakeAgyQuota(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"buckets":[
-			{"modelId":"gemini-3-flash","remainingFraction":` + gemini + `,"resetTime":"2026-12-07T11:56:05Z"},
-			{"modelId":"claude-sonnet-5-5-low","remainingFraction":1,"resetTime":"2026-12-07T16:46:57Z"},
+			{"modelId":"gemini-3-flash","remainingFraction":` + gemini + `,"resetTime":"` + soon + `"},
+			{"modelId":"gemini-3-pro","remainingFraction":0.2,"resetTime":"` + week + `"},
+			{"modelId":"claude-sonnet-5-5-low","remainingFraction":1,"resetTime":"` + soon + `"},
 			{"modelId":"tab_flash_lite_preview","remainingFraction":1}]}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -69,6 +72,9 @@ func TestAgyWindowsQuotaIsPerProfile(t *testing.T) {
 		}
 		if q.Source != "agy-live" || q.Primary == nil || q.Primary.LeftPercent != left {
 			t.Fatalf("%s: source=%q primary=%+v, want %v%% left", name, q.Source, q.Primary, left)
+		}
+		if q.Secondary == nil || q.Secondary.Label != "Weekly" || q.Secondary.LeftPercent != 20 {
+			t.Fatalf("%s: secondary = %+v, want the weekly limit at 20%% left", name, q.Secondary)
 		}
 		if len(q.Groups) != 2 {
 			t.Fatalf("%s: groups = %+v, want Gemini and Claude & GPT", name, q.Groups)
