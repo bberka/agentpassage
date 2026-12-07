@@ -78,28 +78,34 @@ func Problems(dataDir string, accts []config.AccountConfig) map[string]string {
 	return out
 }
 
-// DuplicateOf returns the other agy account already signed in as the same
-// Google account as acct, or "" when it is unique or has no login.
-func DuplicateOf(dataDir string, accts []config.AccountConfig, acct config.AccountConfig) string {
+// EvictDuplicates signs out every other agy account that holds the same Google
+// account as acct, and returns their names. A fresh sign-in is the truth: a
+// profile that still holds the account is a stale copy (agy refreshes the host
+// login into whichever profile it runs for), so it must not block the new one.
+func EvictDuplicates(dataDir string, accts []config.AccountConfig, acct config.AccountConfig) []string {
 	if !applies(acct) {
-		return ""
+		return nil
 	}
 	dir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 	if err != nil {
-		return ""
+		return nil
 	}
 	email := Email(dir)
 	if email == "" {
-		return ""
+		return nil
 	}
+	var evicted []string
 	for _, o := range accts {
 		if o.ID == acct.ID || !applies(o) {
 			continue
 		}
 		od, err := config.ProfileDir(dataDir, o.Backend, o.Name)
-		if err == nil && Email(od) == email {
-			return o.Backend + "/" + o.Name
+		if err != nil || Email(od) != email {
+			continue
+		}
+		if Remove(od) == nil {
+			evicted = append(evicted, o.Backend+"/"+o.Name)
 		}
 	}
-	return ""
+	return evicted
 }

@@ -530,15 +530,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.srv.Pool().ClearHealth(msg.accountID)
 			cfg := a.srv.Config()
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
-				// One Google account can be signed in on one profile only: two profiles
-				// sharing it would split one quota across two accounts and hide the rest.
-				if other := agylogin.DuplicateOf(a.srv.DataDir(), cfg.Accounts, *acct); other != "" {
-					if dir, err := config.ProfileDir(a.srv.DataDir(), acct.Backend, acct.Name); err == nil {
-						_ = agylogin.Remove(dir)
-					}
+				// One Google account lives on one profile only. The fresh sign-in wins;
+				// other profiles still holding it are stale copies and are signed out.
+				if evicted := agylogin.EvictDuplicates(a.srv.DataDir(), cfg.Accounts, *acct); len(evicted) > 0 {
 					a.srv.Pool().RefreshLogins()
-					a.setStatus(fmt.Sprintf("%s/%s signed in as the same Google account as %s, so it was signed out again. Sign in with a different Google account.", acct.Backend, acct.Name, other), true)
-					return a, nil
+					a.setStatus(fmt.Sprintf("%s/%s signed in. Signed out %s, which held the same Google account.", acct.Backend, acct.Name, strings.Join(evicted, ", ")), false)
 				}
 				acct.Enabled = true
 				acct.DisabledReason = ""
