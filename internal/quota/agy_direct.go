@@ -73,7 +73,10 @@ func fetchAgyQuotaDirect(ctx context.Context, acct config.AccountConfig, pdir st
 }
 
 // parseAgyQuotaBuckets turns retrieveUserQuota buckets into per-family groups.
-// Models of one family share a limit, so the lowest remaining fraction wins.
+// The endpoint reports one limit per model: the 5-hour window while it is
+// running, and the weekly one once the 5-hour window has reset. A reset more
+// than a day away is the weekly limit. Models of one family share a limit, so
+// the lowest remaining fraction wins within each window.
 func parseAgyQuotaBuckets(body []byte, now time.Time) (AccountQuota, error) {
 	var env struct {
 		Buckets []struct {
@@ -85,15 +88,24 @@ func parseAgyQuotaBuckets(body []byte, now time.Time) (AccountQuota, error) {
 	if err := json.Unmarshal(body, &env); err != nil {
 		return AccountQuota{}, fmt.Errorf("agy quota response: %w", err)
 	}
-	type fam struct {
+	type cell struct {
 		left  float64
 		reset string
 	}
+	type fam struct{ windows map[string]*cell }
 	fams := map[string]*fam{}
 	var order []string
 	for _, b := range env.Buckets {
 		if b.RemainingFraction == nil || b.ResetTime == "" {
 			continue // tab-completion models carry no limit
+		}
+		reset, err := time.Parse(time.RFC3339, b.ResetTime)
+		if err != nil {
+			continue
+		}
+		window := "5h"
+		if reset.Sub(now) > 24*time.Hour {
+			window = "weekly"
 		}
 		name := "Gemini"
 		if id := strings.ToLower(b.ModelID); strings.Contains(id, "claude") || strings.Contains(id, "gpt") {
@@ -101,38 +113,45 @@ func parseAgyQuotaBuckets(body []byte, now time.Time) (AccountQuota, error) {
 		}
 		f, ok := fams[name]
 		if !ok {
-			f = &fam{left: *b.RemainingFraction * 100, reset: b.ResetTime}
+			f = &fam{windows: map[string]*cell{}}
 			fams[name] = f
 			order = append(order, name)
-		} else if l := *b.RemainingFraction * 100; l < f.left {
-			f.left, f.reset = l, b.ResetTime
+		}
+		l := *b.RemainingFraction * 100
+		if c, ok := f.windows[window]; !ok || l < c.left {
+			f.windows[window] = &cell{left: l, reset: b.ResetTime}
 		}
 	}
 	if len(order) == 0 {
 		return AccountQuota{}, fmt.Errorf("agy quota response had no limits")
 	}
-	var groups []agyUsageGroup
+	type outBucket struct {
+		Window           string  `json:"window"`
+		RemainingPercent float64 `json:"remaining_percent"`
+		ResetTime        string  `json:"reset_time"`
+	}
+	type outGroup struct {
+		ModelGroup string      `json:"model_group"`
+		Buckets    []outBucket `json:"buckets"`
+	}
+	var out []outGroup
 	for _, name := range order {
-		f := fams[name]
-		groups = append(groups, agyUsageGroup{
-			ModelGroup: name,
-			Buckets: []struct {
-				BucketID          string   `json:"bucket_id"`
-				DisplayName       string   `json:"display_name"`
-				Window            string   `json:"window"`
-				Label             string   `json:"label"`
-				UsageFraction     *float64 `json:"usage_fraction"`
-				RemainingFraction *float64 `json:"remaining_fraction"`
-				UsedPercent       *float64 `json:"used_percent"`
-				RemainingPercent  *float64 `json:"remaining_percent"`
-				ResetTime         string   `json:"reset_time"`
-				ResetInSeconds    int      `json:"reset_in_seconds"`
-			}{{Window: "5h", RemainingPercent: &f.left, ResetTime: f.reset}},
-		})
+		g := outGroup{ModelGroup: name}
+		for _, w := range []string{"5h", "weekly"} {
+			if c, ok := fams[name].windows[w]; ok {
+				g.Buckets = append(g.Buckets, outBucket{Window: w, RemainingPercent: c.left, ResetTime: c.reset})
+			}
+		}
+		out = append(out, g)
+	}
+	raw, _ := json.Marshal(out)
+	var groups []agyUsageGroup
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		return AccountQuota{}, err
 	}
 	q := AccountQuota{Source: "agy-live", PlanType: "agy"}
 	applyAgyGroups(&q, groups, now)
-	if q.Primary == nil {
+	if q.Primary == nil && q.Secondary == nil {
 		return AccountQuota{}, fmt.Errorf("agy quota response had no limits")
 	}
 	return q, nil
