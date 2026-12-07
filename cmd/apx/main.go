@@ -31,6 +31,7 @@ import (
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/selfupdate"
 	"github.com/bberka/agentpassage/internal/service"
 	"github.com/bberka/agentpassage/internal/tui"
 	"github.com/bberka/agentpassage/internal/usage"
@@ -285,11 +286,75 @@ func startHeadless(port int, bind string, allowRemote bool) error {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
+	restartCh := watchForNewBinary(logs)
+	select {
+	case <-sigCh:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Stop(ctx)
+	case <-restartCh:
+		logs.Info("server", "a new apx binary was installed: restarting")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := srv.Stop(ctx)
+		if serr := service.ScheduleRestart(); serr != nil {
+			logs.Warn("server", "could not schedule the restart: "+serr.Error())
+		}
+		logs.Close()
+		os.Exit(service.RestartExitCode)
+		return err
+	}
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Stop(ctx)
+// watchForNewBinary returns a channel that fires once when the installed apx
+// binary has been replaced by one that runs. It only watches when this process
+// was started by the installed service, since a gateway started by hand would
+// not come back. Set APX_NO_SELF_RESTART=1 to turn it off.
+func watchForNewBinary(logs *logbuf.Buffer) <-chan struct{} {
+	ch := make(chan struct{})
+	if os.Getenv("APX_NO_SELF_RESTART") != "" {
+		return ch
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ch
+	}
+	w, err := selfupdate.New(exe)
+	if err != nil {
+		return ch
+	}
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		warned := false
+		for now := range t.C {
+			if !w.Changed(now) {
+				continue
+			}
+			if !service.SelfRestartable() {
+				if !warned {
+					logs.Info("server", "a new apx binary was installed; restart apx to use it (not started by the service, so it will not restart itself)")
+					warned = true
+				}
+				continue
+			}
+			// Only restart into a binary that starts, so a bad deploy leaves the
+			// working gateway running.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := exec.CommandContext(ctx, exe, "version").Run()
+			cancel()
+			if err != nil {
+				if !warned {
+					logs.Warn("server", "the installed apx binary does not run, staying on the current one: "+err.Error())
+					warned = true
+				}
+				continue
+			}
+			close(ch)
+			return
+		}
+	}()
+	return ch
 }
 
 func cmdServe(args []string) error {
