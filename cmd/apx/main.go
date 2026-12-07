@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bberka/agentpassage/internal/acpbridge"
+	"github.com/bberka/agentpassage/internal/agylogin"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/connect"
 	"github.com/bberka/agentpassage/internal/descriptors"
@@ -687,7 +688,7 @@ func cmdList(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	_, cfg, _, _, logs, err := loadRuntime(0, "", false)
+	dataDir, cfg, _, _, logs, err := loadRuntime(0, "", false)
 	if err != nil {
 		return err
 	}
@@ -707,12 +708,17 @@ func cmdList(args []string) error {
 	if len(cfg.Accounts) == 0 {
 		fmt.Println("  (none)")
 	}
+	logins := agylogin.Problems(dataDir, cfg.Accounts)
 	for _, a := range cfg.Accounts {
 		state := "enabled"
 		if !a.Enabled {
 			state = "disabled"
 		}
-		fmt.Printf("  %-20s %-8s %-8s expose=%-8s models=%d\n", a.Backend+"/"+a.Name, a.Kind, state, a.ExposeMode, len(a.Models))
+		note := ""
+		if why := logins[a.ID]; why != "" {
+			note = "  LOGIN NEEDED: " + why
+		}
+		fmt.Printf("  %-20s %-8s %-8s expose=%-8s models=%d%s\n", a.Backend+"/"+a.Name, a.Kind, state, a.ExposeMode, len(a.Models), note)
 	}
 
 	chatCount, imageCount, embeddingCount := 0, 0, 0
