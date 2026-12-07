@@ -36,3 +36,27 @@ func TestLoginCheckMarksAccountsThatNeedASignIn(t *testing.T) {
 		}
 	}
 }
+
+// A signed-out account that was also switched off still shows "login", not "off",
+// so the list tells the user what to do.
+func TestSignedOutAccountShowsLoginEvenWhenDisabled(t *testing.T) {
+	m := NewManager([]config.AccountConfig{
+		{ID: "agy-a", Name: "a", Backend: "agy", Kind: config.KindACP, Enabled: false, MaxConcurrency: 1},
+		{ID: "agy-b", Name: "b", Backend: "agy", Kind: config.KindACP, Enabled: false, MaxConcurrency: 1},
+	})
+	m.SetLoginCheck(func([]config.AccountConfig) map[string]string {
+		return map[string]string{"agy-a": "not signed in"}
+	})
+	for _, s := range m.Snapshots() {
+		switch s.ID {
+		case "agy-a":
+			if s.State != StateLoginNeeded {
+				t.Errorf("a = %v, want login needed", s.State)
+			}
+		case "agy-b":
+			if s.State != StateDisabled {
+				t.Errorf("b = %v, want disabled (switched off, nothing wrong with its login)", s.State)
+			}
+		}
+	}
+}

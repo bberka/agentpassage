@@ -183,10 +183,15 @@ func (m *Manager) pruneTimestampsLocked(st *runtimeState, now time.Time) (hourCo
 }
 
 func (m *Manager) stateLocked(a *config.AccountConfig, st *runtimeState, now time.Time) AccountState {
+	// A missing or duplicate login is a fact about the account, so it shows even
+	// when the account was switched off after repeated 401s.
+	if st.loginIssue != "" {
+		return StateLoginNeeded
+	}
 	if !a.Enabled || st.autoDisabled {
 		return StateDisabled
 	}
-	if st.loginNeeded || st.loginIssue != "" {
+	if st.loginNeeded {
 		return StateLoginNeeded
 	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
@@ -828,7 +833,7 @@ func (m *Manager) RecordErrorForGroup(accountID, quotaGroup string, err error, r
 			if st.consecutiveAuthErr >= 2 {
 				st.autoDisabled = true
 				a.Enabled = false
-				autoDisableReason = fmt.Sprintf("Disabled after repeated auth errors (%d): stop using this account and re-authenticate or check provider status.", be.StatusCode)
+				autoDisableReason = fmt.Sprintf("Signed out (%d). Sign in again.", be.StatusCode)
 				st.banner = autoDisableReason
 			}
 			allowFailover = false
