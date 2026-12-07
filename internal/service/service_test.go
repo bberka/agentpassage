@@ -37,3 +37,13 @@ func TestRenderSystemdAndLaunchdUnits(t *testing.T) {
 		t.Fatalf("expected RunAtLoad false when autoStart=false:\n%s", plistOff)
 	}
 }
+
+// The Windows task must not run the console program directly: that opens a
+// console window at every logon. conhost --headless runs it without one.
+func TestWindowsTaskCommandRunsGatewayWithoutAWindow(t *testing.T) {
+	got := WindowsTaskCommand(`C:\Users\me\go\bin\apx.exe`)
+	want := `conhost.exe --headless "C:\Users\me\go\bin\apx.exe" serve`
+	if got != want {
+		t.Fatalf("task command = %q, want %q", got, want)
+	}
+}
