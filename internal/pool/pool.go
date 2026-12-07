@@ -78,6 +78,7 @@ type runtimeState struct {
 	consecutive5xx     int
 	consecutiveAuthErr int
 	loginNeeded        bool
+	loginIssue         string // set by the login check: the account holds no usable login of its own
 	autoDisabled       bool
 	banner             string
 	lastUsedAt         time.Time
@@ -94,6 +95,8 @@ type Manager struct {
 	sessionPins   map[string]sessionPin
 	rrCursor      map[string]int // ruleKey -> round-robin index
 	onAutoDisable func(accountID, reason string)
+	loginCheck    func([]config.AccountConfig) map[string]string
+	order         map[string]int // account ID -> position in the config
 }
 
 func NewManager(accounts []config.AccountConfig) *Manager {
@@ -104,6 +107,7 @@ func NewManager(accounts []config.AccountConfig) *Manager {
 		stickyMap:   make(map[string]string),
 		sessionPins: make(map[string]sessionPin),
 		rrCursor:    make(map[string]int),
+		order:       make(map[string]int),
 	}
 	m.SyncAccounts(accounts)
 	return m
@@ -131,6 +135,7 @@ func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 		cp := a
 		seen[a.ID] = true
 		m.accounts[a.ID] = &cp
+		m.order[a.ID] = i
 		st, ok := m.states[a.ID]
 		if !ok {
 			st = &runtimeState{}
@@ -157,6 +162,7 @@ func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 			delete(m.states, id)
 		}
 	}
+	m.applyLoginCheckLocked()
 }
 
 func (m *Manager) pruneTimestampsLocked(st *runtimeState, now time.Time) (hourCount, dayCount int) {
@@ -180,7 +186,7 @@ func (m *Manager) stateLocked(a *config.AccountConfig, st *runtimeState, now tim
 	if !a.Enabled || st.autoDisabled {
 		return StateDisabled
 	}
-	if st.loginNeeded {
+	if st.loginNeeded || st.loginIssue != "" {
 		return StateLoginNeeded
 	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
@@ -196,7 +202,7 @@ func (m *Manager) isEligibleLocked(a *config.AccountConfig, st *runtimeState, qu
 	if !a.Enabled || st.autoDisabled {
 		return false, "disabled"
 	}
-	if st.loginNeeded {
+	if st.loginNeeded || st.loginIssue != "" {
 		return false, "login needed"
 	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
@@ -897,7 +903,7 @@ func (m *Manager) Snapshots() []AccountSnapshot {
 			DayRequests:    dayCount,
 			HourlyLimit:    a.HourlyLimit,
 			DailyLimit:     a.DailyLimit,
-			LastError:      st.lastError,
+			LastError:      firstNonEmptyStr(st.loginIssue, st.lastError),
 			AutoDisabled:   st.autoDisabled,
 			Banner:         st.banner,
 		}
@@ -938,4 +944,46 @@ func (m *Manager) Banners() []HealthBanner {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].AccountID < out[j].AccountID })
 	return out
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// SetLoginCheck registers a check that names the accounts which cannot work as
+// their own account (no login, or the same Google account as another), and
+// applies it now. Such accounts show as needing a login and are not routed to.
+func (m *Manager) SetLoginCheck(fn func([]config.AccountConfig) map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loginCheck = fn
+	m.applyLoginCheckLocked()
+}
+
+// RefreshLogins re-runs the login check, for example after a sign-in.
+func (m *Manager) RefreshLogins() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applyLoginCheckLocked()
+}
+
+func (m *Manager) applyLoginCheckLocked() {
+	if m.loginCheck == nil {
+		return
+	}
+	accts := make([]config.AccountConfig, 0, len(m.accounts))
+	for _, a := range m.accounts {
+		accts = append(accts, *a)
+	}
+	// Config order is what decides which of two duplicates keeps the account.
+	sort.SliceStable(accts, func(i, j int) bool { return m.order[accts[i].ID] < m.order[accts[j].ID] })
+	issues := m.loginCheck(accts)
+	for id, st := range m.states {
+		st.loginIssue = issues[id]
+	}
 }

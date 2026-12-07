@@ -1,0 +1,38 @@
+package pool
+
+import (
+	"testing"
+
+	"github.com/bberka/agentpassage/internal/config"
+)
+
+// An account the login check names shows as needing a login and clears again
+// once the check stops naming it.
+func TestLoginCheckMarksAccountsThatNeedASignIn(t *testing.T) {
+	accts := []config.AccountConfig{
+		{ID: "agy-a", Name: "a", Backend: "agy", Kind: config.KindACP, Enabled: true, MaxConcurrency: 1},
+		{ID: "agy-b", Name: "b", Backend: "agy", Kind: config.KindACP, Enabled: true, MaxConcurrency: 1},
+	}
+	m := NewManager(accts)
+	problems := map[string]string{"agy-b": "same Google account as agy/a; sign in with a different one"}
+	m.SetLoginCheck(func([]config.AccountConfig) map[string]string { return problems })
+
+	states := map[string]AccountSnapshot{}
+	for _, s := range m.Snapshots() {
+		states[s.ID] = s
+	}
+	if states["agy-a"].State != StateReady {
+		t.Errorf("a = %v, want ready", states["agy-a"].State)
+	}
+	if states["agy-b"].State != StateLoginNeeded || states["agy-b"].LastError != problems["agy-b"] {
+		t.Errorf("b = %v / %q, want login needed with the reason", states["agy-b"].State, states["agy-b"].LastError)
+	}
+
+	problems = map[string]string{}
+	m.RefreshLogins()
+	for _, s := range m.Snapshots() {
+		if s.ID == "agy-b" && s.State != StateReady {
+			t.Errorf("b = %v after signing in, want ready", s.State)
+		}
+	}
+}

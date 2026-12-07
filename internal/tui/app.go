@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/bberka/agentpassage/internal/agylogin"
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/connect"
@@ -529,9 +530,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.srv.Pool().ClearHealth(msg.accountID)
 			cfg := a.srv.Config()
 			if acct := cfg.FindAccount(msg.accountID); acct != nil {
+				// One Google account can be signed in on one profile only: two profiles
+				// sharing it would split one quota across two accounts and hide the rest.
+				if other := agylogin.DuplicateOf(a.srv.DataDir(), cfg.Accounts, *acct); other != "" {
+					if dir, err := config.ProfileDir(a.srv.DataDir(), acct.Backend, acct.Name); err == nil {
+						_ = agylogin.Remove(dir)
+					}
+					a.srv.Pool().RefreshLogins()
+					a.setStatus(fmt.Sprintf("%s/%s signed in as the same Google account as %s, so it was signed out again. Sign in with a different Google account.", acct.Backend, acct.Name, other), true)
+					return a, nil
+				}
 				acct.Enabled = true
 				acct.DisabledReason = ""
 				_ = a.srv.ReloadConfig(cfg)
+				a.srv.Pool().RefreshLogins()
 				a.setStatus("Login finished for "+acct.Backend+"/"+acct.Name+" — testing & fetching models...", false)
 				return a, a.testAccountCmd(*acct)
 			} else {

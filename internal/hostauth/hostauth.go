@@ -53,7 +53,8 @@ var specs = []backendSpec{
 		label:   "Google Antigravity",
 		detect:  detectAgy,
 		hasAuth: func(pdir string) bool {
-			return fileNonEmpty(filepath.Join(pdir, ".gemini", "antigravity-cli", "oauth_creds.json")) ||
+			return fileNonEmpty(filepath.Join(pdir, ".gemini", "antigravity-cli", "antigravity-oauth-token")) ||
+				fileNonEmpty(filepath.Join(pdir, ".gemini", "antigravity-cli", "oauth_creds.json")) ||
 				fileNonEmpty(filepath.Join(pdir, ".config", "antigravity", "plugin-secrets.json")) ||
 				fileNonEmpty(filepath.Join(pdir, ".gemini", "antigravity-cli", "cache", "acp-auth-state.json"))
 		},

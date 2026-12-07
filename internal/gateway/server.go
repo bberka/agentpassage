@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bberka/agentpassage/internal/agylogin"
 	"github.com/bberka/agentpassage/internal/alerts"
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/backend/acpbackend"
@@ -101,6 +102,7 @@ type Server struct {
 func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptors.Registry, logs *logbuf.Buffer) *Server {
 	rtr := router.New(cfg)
 	pm := pool.NewManager(cfg.Accounts)
+	pm.SetLoginCheck(func(a []config.AccountConfig) map[string]string { return agylogin.Problems(dataDir, a) })
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
 	acpMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
