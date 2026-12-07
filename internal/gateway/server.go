@@ -217,6 +217,11 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			logs.RegisterSecret(k.Key)
 		}
 	}
+	pm.SetLoginRestoredHook(func(acct config.AccountConfig) {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		s.health.CheckOne(ctx, acct)
+	})
 	pm.SetAutoDisableHook(func(accountID, reason string) {
 		// Reload under the file lock. Saving s.cfg here would write a snapshot
 		// from before another process's update and drop that update.
