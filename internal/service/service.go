@@ -456,7 +456,35 @@ func stopWindowsGateway() {
 	if err != nil {
 		return
 	}
-	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -eq '%s' -and $_.ExecutablePath -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
-		strings.ReplaceAll(filepath.Base(bin), "'", "''"), strings.ReplaceAll(bin, "'", "''"))
+	// A deploy renames the running exe to apx.old.exe, so match any apx*.exe in
+	// the same folder rather than the exact installed name.
+	base := strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin))
+	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -like '%s*.exe' -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+		strings.ReplaceAll(base, "'", "''"), strings.ReplaceAll(filepath.Dir(bin), "'", "''"))
 	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Run()
+}
+
+// RestartExitCode is the exit status of a gateway that stops so the service
+// manager can start the new binary. It is non-zero because systemd's
+// Restart=on-failure only restarts a failed exit.
+const RestartExitCode = 75
+
+// SelfRestartable reports whether this process was started by the installed
+// service, so that stopping it makes the service bring up the new binary. A
+// gateway started by hand must keep running instead.
+func SelfRestartable() bool {
+	st := Status()
+	return st.Installed && st.Running
+}
+
+// ScheduleRestart arranges for the service to start again once this process has
+// exited. On Windows the scheduled task has no restart policy, so a hidden
+// helper waits for the task instance to end and runs the task again. On Linux
+// and macOS the service manager restarts the process after RestartExitCode.
+func ScheduleRestart() error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	script := fmt.Sprintf("ping -n 6 127.0.0.1 >nul & schtasks /Run /TN %s", winTaskName)
+	return exec.Command("conhost.exe", "--headless", "cmd", "/c", script).Start()
 }
