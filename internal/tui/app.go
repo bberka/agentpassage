@@ -1300,6 +1300,9 @@ func (a *App) loginAccountCmd(acct config.AccountConfig) tea.Cmd {
 	if err != nil {
 		return func() tea.Msg { return loginDoneMsg{accountID: acct.ID, err: err} }
 	}
+	if acct.Backend == "agy" {
+		openLoginLink(cmd)
+	}
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return loginDoneMsg{accountID: acct.ID, err: err}
 	})
