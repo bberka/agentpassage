@@ -55,7 +55,6 @@ func callLock(proc *syscall.LazyProc, f *os.File, lock bool) error {
 			0,
 			1,
 			0,
-			0,
 			uintptr(unsafe.Pointer(&ol)),
 		)
 	}

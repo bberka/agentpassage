@@ -26,3 +26,16 @@ func TestSecondAcquireIsBusyUntilReleased(t *testing.T) {
 	}
 	release()
 }
+
+// Unlock must pass exactly the arguments the OS call takes; a stray extra one
+// shifts the overlapped pointer out of place and crashes Windows with 0xc0000005.
+func TestReleaseThenReacquireInSequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seq.lock")
+	for i := 0; i < 3; i++ {
+		release, err := Acquire(path, time.Second)
+		if err != nil {
+			t.Fatalf("acquire %d: %v", i, err)
+		}
+		release()
+	}
+}
