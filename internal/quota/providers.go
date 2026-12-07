@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -881,13 +880,6 @@ func parseHeaderTime(raw string, now time.Time) *time.Time {
 // --- Official Antigravity CLI `agy --print /usage --output-format json` ---
 
 func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir string) (AccountQuota, error) {
-	if agyGOOS == "windows" && !acct.UseHostProfile {
-		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
-		if err != nil {
-			return AccountQuota{}, err
-		}
-		return fetchAgyQuotaDirect(ctx, acct, pdir, time.Now())
-	}
 	bin, err := exec.LookPath("agy")
 	if err != nil {
 		return AccountQuota{}, fmt.Errorf("agy binary not on PATH")
@@ -899,9 +891,6 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 	}
 	return q, err
 }
-
-// agyGOOS is runtime.GOOS, replaceable in tests.
-var agyGOOS = runtime.GOOS
 
 // agyUsageTimeout bounds one `agy /usage` run.
 var agyUsageTimeout = 12 * time.Second
@@ -920,6 +909,10 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 			return AccountQuota{}, false, err
 		}
 		env = setEnvVar(env, "HOME", pdir)
+		// Windows reads the home from USERPROFILE, and agy keeps the sign-in in the
+		// shared keyring unless it believes it runs over SSH.
+		env = setEnvVar(env, "USERPROFILE", pdir)
+		env = setEnvVar(env, "SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
 		env = setEnvVar(env, "AGY_ACP_FORCE_FILE_STORAGE", "1")
 		env = setEnvVar(env, "DBUS_SESSION_BUS_ADDRESS", "disabled:")
