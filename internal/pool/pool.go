@@ -87,16 +87,18 @@ type runtimeState struct {
 
 // Manager tracks health, concurrency, rate-limit cooldowns, budgets, and selection state across all accounts.
 type Manager struct {
-	mu            sync.Mutex
-	now           func() time.Time
-	accounts      map[string]*config.AccountConfig
-	states        map[string]*runtimeState
-	stickyMap     map[string]string // sessionKey -> accountID
-	sessionPins   map[string]sessionPin
-	rrCursor      map[string]int // ruleKey -> round-robin index
-	onAutoDisable func(accountID, reason string)
-	loginCheck    func([]config.AccountConfig) map[string]string
-	order         map[string]int // account ID -> position in the config
+	mu              sync.Mutex
+	now             func() time.Time
+	accounts        map[string]*config.AccountConfig
+	states          map[string]*runtimeState
+	stickyMap       map[string]string // sessionKey -> accountID
+	sessionPins     map[string]sessionPin
+	rrCursor        map[string]int // ruleKey -> round-robin index
+	onAutoDisable   func(accountID, reason string)
+	loginCheck      func([]config.AccountConfig) map[string]string
+	lastLoginCheck  time.Time
+	onLoginRestored func(accountID string)
+	order           map[string]int // account ID -> position in the config
 }
 
 func NewManager(accounts []config.AccountConfig) *Manager {
@@ -889,6 +891,9 @@ func (m *Manager) Snapshots() []AccountSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
+	if m.loginCheck != nil && now.Sub(m.lastLoginCheck) >= loginRecheckEvery {
+		m.applyLoginCheckLocked()
+	}
 	out := make([]AccountSnapshot, 0, len(m.accounts))
 	for id, a := range m.accounts {
 		st := m.states[id]
@@ -988,7 +993,32 @@ func (m *Manager) applyLoginCheckLocked() {
 	// Config order is what decides which of two duplicates keeps the account.
 	sort.SliceStable(accts, func(i, j int) bool { return m.order[accts[i].ID] < m.order[accts[j].ID] })
 	issues := m.loginCheck(accts)
+	m.lastLoginCheck = m.now()
 	for id, st := range m.states {
+		prev := st.loginIssue
 		st.loginIssue = issues[id]
+		if prev != "" && st.loginIssue == "" {
+			// The login is back: drop the 401s counted before it, so the account
+			// is not judged on the old error, and have it probed again.
+			st.loginNeeded = false
+			st.consecutiveAuthErr = 0
+			st.banner = ""
+			st.lastError = ""
+			if m.onLoginRestored != nil {
+				go m.onLoginRestored(id)
+			}
+		}
 	}
+}
+
+// loginRecheckEvery is how often the login check re-reads the profiles on its
+// own, so a sign-in made in another process (or a token refresh) shows up.
+const loginRecheckEvery = 5 * time.Second
+
+// SetLoginRestoredHook registers a function called, in its own goroutine, when
+// an account that needed a login has one again.
+func (m *Manager) SetLoginRestoredHook(fn func(accountID string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onLoginRestored = fn
 }

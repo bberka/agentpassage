@@ -2,6 +2,7 @@ package pool
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
 )
@@ -58,5 +59,41 @@ func TestSignedOutAccountShowsLoginEvenWhenDisabled(t *testing.T) {
 				t.Errorf("b = %v, want disabled (switched off, nothing wrong with its login)", s.State)
 			}
 		}
+	}
+}
+
+// A sign-in made in another process shows up on its own, and the account is
+// probed again, without anyone calling RefreshLogins.
+func TestLoginCheckRechecksByItselfAndReportsRestoredLogins(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	m := NewManager([]config.AccountConfig{
+		{ID: "agy-a", Name: "a", Backend: "agy", Kind: config.KindACP, Enabled: true, MaxConcurrency: 1},
+	})
+	m.SetNowFunc(func() time.Time { return now })
+	problems := map[string]string{"agy-a": "not signed in"}
+	m.SetLoginCheck(func([]config.AccountConfig) map[string]string { return problems })
+	restored := make(chan string, 1)
+	m.SetLoginRestoredHook(func(id string) { restored <- id })
+
+	if got := m.Snapshots()[0].State; got != StateLoginNeeded {
+		t.Fatalf("before sign-in = %v, want login needed", got)
+	}
+
+	problems = map[string]string{} // the user signs in elsewhere
+	now = now.Add(2 * time.Second)
+	if got := m.Snapshots()[0].State; got != StateLoginNeeded {
+		t.Fatalf("recheck ran too early: %v", got)
+	}
+	now = now.Add(10 * time.Second)
+	if got := m.Snapshots()[0].State; got != StateReady {
+		t.Fatalf("after sign-in = %v, want ready", got)
+	}
+	select {
+	case id := <-restored:
+		if id != "agy-a" {
+			t.Fatalf("restored hook got %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("restored hook was not called")
 	}
 }
