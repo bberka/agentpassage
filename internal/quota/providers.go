@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -892,6 +893,20 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 	return q, err
 }
 
+// agyGOOS is runtime.GOOS, replaceable in tests.
+var agyGOOS = runtime.GOOS
+
+// agyProfileSignedIn reports whether the profile holds its own agy login.
+func agyProfileSignedIn(pdir string) bool {
+	dir := filepath.Join(pdir, ".gemini", "antigravity-cli")
+	for _, name := range []string{"antigravity-oauth-token", "oauth_creds.json"} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && fi.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // agyUsageTimeout bounds one `agy /usage` run.
 var agyUsageTimeout = 12 * time.Second
 
@@ -902,6 +917,7 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	defer cancel()
 
 	env := checkEnv(acct)
+	agyArgs := []string{"--print", "/usage", "--output-format", "json"}
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -911,11 +927,20 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 		env = setEnvVar(env, "XDG_CONFIG_HOME", filepath.Join(pdir, ".config"))
 		env = setEnvVar(env, "AGY_ACP_FORCE_FILE_STORAGE", "1")
 		env = setEnvVar(env, "DBUS_SESSION_BUS_ADDRESS", "disabled:")
+		if agyGOOS == "windows" {
+			// agy.exe ignores HOME and falls back to the shared Windows
+			// Credential Manager entry, so every account would report the host
+			// session's quota. Without this profile's own login, say so.
+			if !agyProfileSignedIn(pdir) {
+				return AccountQuota{}, false, fmt.Errorf("agy account %q is not signed in", acct.Name)
+			}
+			agyArgs = append(agyArgs, "--gemini-dir", filepath.Join(pdir, ".gemini"), "--app-data-dir", "antigravity-cli")
+		}
 	}
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
 	}
-	argv, env, err := sandboxed(acct, dataDir, []string{bin, "--print", "/usage", "--output-format", "json"}, env)
+	argv, env, err := sandboxed(acct, dataDir, append([]string{bin}, agyArgs...), env)
 	if err != nil {
 		return AccountQuota{}, false, err
 	}
