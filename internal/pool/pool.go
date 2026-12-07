@@ -97,7 +97,7 @@ type Manager struct {
 	onAutoDisable   func(accountID, reason string)
 	loginCheck      func([]config.AccountConfig) map[string]string
 	lastLoginCheck  time.Time
-	onLoginRestored func(accountID string)
+	onLoginRestored func(acct config.AccountConfig)
 	order           map[string]int // account ID -> position in the config
 }
 
@@ -1004,8 +1004,9 @@ func (m *Manager) applyLoginCheckLocked() {
 			st.consecutiveAuthErr = 0
 			st.banner = ""
 			st.lastError = ""
-			if m.onLoginRestored != nil {
-				go m.onLoginRestored(id)
+			if a := m.accounts[id]; a != nil && m.onLoginRestored != nil {
+				// Hand over a copy taken under the lock, not a pointer into shared config.
+				go m.onLoginRestored(*a)
 			}
 		}
 	}
@@ -1016,8 +1017,8 @@ func (m *Manager) applyLoginCheckLocked() {
 const loginRecheckEvery = 5 * time.Second
 
 // SetLoginRestoredHook registers a function called, in its own goroutine, when
-// an account that needed a login has one again.
-func (m *Manager) SetLoginRestoredHook(fn func(accountID string)) {
+// an account that needed a login has one again, with a copy of its config.
+func (m *Manager) SetLoginRestoredHook(fn func(acct config.AccountConfig)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onLoginRestored = fn

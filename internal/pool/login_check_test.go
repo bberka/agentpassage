@@ -73,7 +73,7 @@ func TestLoginCheckRechecksByItselfAndReportsRestoredLogins(t *testing.T) {
 	problems := map[string]string{"agy-a": "not signed in"}
 	m.SetLoginCheck(func([]config.AccountConfig) map[string]string { return problems })
 	restored := make(chan string, 1)
-	m.SetLoginRestoredHook(func(id string) { restored <- id })
+	m.SetLoginRestoredHook(func(a config.AccountConfig) { restored <- a.ID })
 
 	if got := m.Snapshots()[0].State; got != StateLoginNeeded {
 		t.Fatalf("before sign-in = %v, want login needed", got)
