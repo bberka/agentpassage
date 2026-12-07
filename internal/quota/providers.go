@@ -930,11 +930,11 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 		if agyGOOS == "windows" {
 			// agy.exe ignores HOME and falls back to the shared Windows
 			// Credential Manager entry, so every account would report the host
-			// session's quota. Without this profile's own login, say so.
+			// session's quota. `agy --print` has no --gemini-dir, so the most we can do
+			// is refuse to poll a profile that has no login of its own.
 			if !agyProfileSignedIn(pdir) {
 				return AccountQuota{}, false, fmt.Errorf("agy account %q is not signed in", acct.Name)
 			}
-			agyArgs = append(agyArgs, "--gemini-dir", filepath.Join(pdir, ".gemini"), "--app-data-dir", "antigravity-cli")
 		}
 	}
 	for k, v := range acct.CustomEnv {
