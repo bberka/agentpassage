@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	systemdUnitName = "apx.service"
-	launchdLabel    = "com.bberka.agentpassage"
-	winTaskName     = "agentpassage-gateway"
+	systemdUnitName    = "apx.service"
+	launchdLabel       = "com.bberka.agentpassage"
+	winTaskName        = "agentpassage-gateway"
+	winRestartTaskName = "agentpassage-gateway-restart"
 )
 
 type StatusInfo struct {
@@ -275,6 +276,7 @@ func Uninstall() error {
 
 	case "windows":
 		_ = exec.Command("schtasks", "/End", "/TN", winTaskName).Run()
+		_ = exec.Command("schtasks", "/Delete", "/F", "/TN", winRestartTaskName).Run()
 		if out, err := exec.Command("schtasks", "/Delete", "/F", "/TN", winTaskName).CombinedOutput(); err != nil {
 			return fmt.Errorf("schtasks delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
@@ -478,20 +480,41 @@ func SelfRestartable() bool {
 }
 
 // ScheduleRestart arranges for the service to start again once this process has
-// exited. On Windows the scheduled task has no restart policy, so a hidden
-// helper waits for the task instance to end and runs the task again. On Linux
-// and macOS the service manager restarts the process after RestartExitCode.
-func ScheduleRestart() error {
+// exited. On Linux and macOS the service manager restarts the process after
+// RestartExitCode, so there is nothing to do. On Windows the scheduled task has
+// no restart policy, and Task Scheduler kills everything the task started when
+// its instance ends, so a helper started here would die with it. Instead this
+// asks Task Scheduler to run a separate one-off task that ends and re-runs the
+// gateway task.
+func ScheduleRestart(dataDir string) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	return exec.Command("conhost.exe", "--headless", "cmd", "/c", windowsRestartScript()).Start()
+	script := filepath.Join(dataDir, "restart-gateway.cmd")
+	if err := os.WriteFile(script, []byte(windowsRestartScript()), 0o644); err != nil {
+		return err
+	}
+	tr := fmt.Sprintf(`conhost.exe --headless cmd /c "%s"`, script)
+	if out, err := exec.Command("schtasks", "/Create", "/F", "/SC", "ONCE", "/ST", "23:59", "/TN", winRestartTaskName, "/TR", tr).CombinedOutput(); err != nil {
+		return fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	if out, err := exec.Command("schtasks", "/Run", "/TN", winRestartTaskName).CombinedOutput(); err != nil {
+		return fmt.Errorf("schtasks run failed: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
-// windowsRestartScript ends the task instance before running it again. The
-// task's conhost.exe stays alive after the gateway exits, so Windows still
-// counts the task as running and ignores a plain /Run. Ending the task stops
-// only that conhost.exe; this helper is outside its tree and carries on.
+// windowsRestartScript ends the gateway task and runs it again. The task's
+// conhost.exe stays alive after the gateway exits, so Windows still counts the
+// task as running and would ignore a plain /Run.
 func windowsRestartScript() string {
-	return fmt.Sprintf("ping -n 4 127.0.0.1 >nul & schtasks /End /TN %[1]s & ping -n 3 127.0.0.1 >nul & schtasks /Run /TN %[1]s", winTaskName)
+	lines := []string{
+		"@echo off",
+		"ping -n 4 127.0.0.1 >nul",
+		"schtasks /End /TN " + winTaskName,
+		"ping -n 3 127.0.0.1 >nul",
+		"schtasks /Run /TN " + winTaskName,
+		"",
+	}
+	return strings.Join(lines, "\r\n")
 }

@@ -299,7 +299,7 @@ func startHeadless(port int, bind string, allowRemote bool) error {
 		if err := srv.Stop(ctx); err != nil {
 			logs.Warn("server", "stopping for the restart: "+err.Error())
 		}
-		if err := service.ScheduleRestart(); err != nil {
+		if err := service.ScheduleRestart(dataDir); err != nil {
 			logs.Warn("server", "could not schedule the restart: "+err.Error())
 		}
 		logs.Close()

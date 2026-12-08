@@ -55,4 +55,7 @@ func TestWindowsRestartScriptEndsTheTaskBeforeRunningIt(t *testing.T) {
 	if end < 0 || run < 0 || end > run {
 		t.Fatalf("script must end the task, then run it: %q", got)
 	}
+	if strings.Contains(got, winRestartTaskName) {
+		t.Fatalf("the script must not touch its own task: %q", got)
+	}
 }
