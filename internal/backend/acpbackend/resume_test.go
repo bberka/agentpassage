@@ -313,6 +313,15 @@ func TestHelperResumeACPProcess(t *testing.T) {
 			via := resumedVia[p.SessionID]
 			mu.Unlock()
 
+			if os.Getenv("APX_TEST_COMPACT") != "" {
+				logLine("prompt " + text)
+				sendUpdate(p.SessionID, map[string]any{
+					"sessionUpdate":     "available_commands_update",
+					"availableCommands": []map[string]any{{"name": "compact", "description": "Compact"}},
+				})
+				sendUpdate(p.SessionID, map[string]any{"sessionUpdate": "usage_update", "used": 90, "size": 100})
+			}
+
 			reply := fmt.Sprintf("sid=%s via=%s model=%s mode=%s prompt=%s", p.SessionID, via, mdl, mode, text)
 			sendUpdate(p.SessionID, map[string]any{
 				"sessionUpdate": "agent_message_chunk",

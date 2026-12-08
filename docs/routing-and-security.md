@@ -59,6 +59,22 @@ Configure project-scoped routing rules with `apx routing add <pattern> --project
 
 An ACP or CLI account continues its own session for a conversation only when the request's earlier user messages are the ones that session saw. Otherwise apx starts a new session and sends the whole history. A request with only the newest message also continues a conversation named by `X-Apx-Session` or `previous_response_id`, but not one named only by the OpenAI `user` field or Anthropic `metadata.user_id`. Each client key has its own sessions. A session of an API conversation closes after an hour without use.
 
+### Auto compact
+
+Off by default. Set `auto_compact_percent` (50 to 95) or `auto_compact_tokens` to shrink a conversation before its context fills:
+
+```toml
+[sessions]
+  auto_compact_percent = 80
+  auto_compact_tokens = 150000   # or a fixed number of context tokens
+```
+
+Set either or both; whichever is reached first compacts. `auto_compact_tokens` needs no `context_window`.
+
+- **ACP agent sessions:** when the agent has reported its context at or past that fill and offers a `/compact` command, apx runs `/compact` before the next turn and drops its output. Agents that report no usage or have no `/compact` are left alone.
+- **CLI accounts:** only the Claude Code CLI so far, because it reports its context use. apx reads it from the stream, and before the next resumed turn it runs `claude --resume <id> "/compact"` and drops the output. The percent uses the context window Claude reports. Other CLI agents are left alone.
+- **API-key accounts:** the percent needs `context_window` (tokens) in the account's entry; `auto_compact_tokens` does not. When a request is estimated (about 4 characters a token) at or past the limit, apx asks the same model for a summary of the older messages and sends the system messages, that summary and the current turn. The summary is kept in memory per conversation and reused until it is needed again. If the summary call fails, the request goes unchanged. This changes what the model sees, so leave it off if you need exact history.
+
 ## Health & protection rules
 
 Applied automatically across all strategies:

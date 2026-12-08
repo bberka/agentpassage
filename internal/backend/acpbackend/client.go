@@ -41,6 +41,8 @@ type Manager struct {
 	registry     *descriptors.Registry
 	logs         *logbuf.Buffer
 	toolActivity string
+	autoCompact  int // percent of the context window that triggers /compact, 0 = off
+	compactAt    int // context tokens that trigger /compact, 0 = off
 	permHandler  PermissionHandler
 	silence      time.Duration
 	workers      map[string]*worker
@@ -73,6 +75,16 @@ func (m *Manager) silenceTimeout() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.silence
+}
+
+// SetAutoCompact sets the context fill, as a percent of the window or a token
+// count, at which a session is compacted before its next turn. Zero turns
+// either off.
+func (m *Manager) SetAutoCompact(percent, tokens int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.autoCompact = percent
+	m.compactAt = tokens
 }
 
 func (m *Manager) SetToolActivity(mode string) {
@@ -263,7 +275,12 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 
 	m.mu.Lock()
 	toolMode := m.toolActivity
+	compactPct, compactTokens := m.autoCompact, m.compactAt
 	m.mu.Unlock()
+
+	if reused && w.needsCompact(sess.id, compactPct, compactTokens) {
+		m.compactSession(ctx, w, sess.id)
+	}
 
 	var cbErr error
 	var cbMu sync.Mutex
@@ -637,6 +654,7 @@ type worker struct {
 	cmdMu     sync.Mutex
 	commands  map[string]json.RawMessage       // upstream sessionId -> latest command list
 	listeners map[string]func(json.RawMessage) // upstream sessionId -> command receiver
+	ctxUse    map[string]ctxUsage              // upstream sessionId -> latest context fill, guarded by cmdMu
 
 	cfgMu      sync.Mutex
 	configOpts map[string][]configOption // upstream sessionId -> latest config_option_update
@@ -684,6 +702,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		permHandlerByID: make(map[string]PermissionHandler),
 		commands:        make(map[string]json.RawMessage),
 		listeners:       make(map[string]func(json.RawMessage)),
+		ctxUse:          make(map[string]ctxUsage),
 		configOpts:      make(map[string][]configOption),
 		doneCh:          make(chan struct{}),
 	}
@@ -1056,6 +1075,7 @@ func (w *worker) readStdout(r io.Reader) {
 				w.touchSilence(p.SessionID)
 				w.noteToolActivity(p.SessionID, p.Update)
 				w.noteCommands(p.SessionID, p.Update)
+				w.noteContextUsage(p.SessionID, p.Update)
 				w.noteConfigOptions(p.SessionID, p.Update)
 				w.streamMu.RLock()
 				fn := w.streams[p.SessionID]

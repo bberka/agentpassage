@@ -84,6 +84,15 @@ type SessionsConfig struct {
 	// Off by default: conversations swap to another eligible account when their
 	// current account runs out of quota or hits a 429 cooldown.
 	WaitForResetWhenExhausted bool `toml:"wait_for_reset_when_exhausted" json:"wait_for_reset_when_exhausted"`
+	// AutoCompactPercent (50 to 95) shrinks a conversation when its context is
+	// this full. An agent session gets its /compact command. An API-key
+	// account's older messages are replaced by a summary, when the account
+	// sets context_window. 0 is off.
+	AutoCompactPercent int `toml:"auto_compact_percent,omitempty" json:"auto_compact_percent,omitempty"`
+	// AutoCompactTokens does the same at a fixed number of context tokens, and
+	// needs no context_window. When both are set, whichever is reached first
+	// compacts. 0 is off.
+	AutoCompactTokens int `toml:"auto_compact_tokens,omitempty" json:"auto_compact_tokens,omitempty"`
 }
 
 type CacheConfig struct {
@@ -321,7 +330,8 @@ type AccountConfig struct {
 	HourlyLimit      int                  `toml:"hourly_limit,omitempty"`
 	DailyLimit       int                  `toml:"daily_limit,omitempty"`
 	WeeklyLimit      int                  `toml:"weekly_limit,omitempty"`
-	ExtraUsage       bool                 `toml:"extra_usage,omitempty"` // OpenCode Go pays past its meters with Console credit
+	ContextWindow    int                  `toml:"context_window,omitempty"` // tokens; lets sessions.auto_compact_percent summarize an API-key account's history
+	ExtraUsage       bool                 `toml:"extra_usage,omitempty"`    // OpenCode Go pays past its meters with Console credit
 	DailyBudgetUSD   float64              `toml:"daily_budget_usd,omitempty"`
 	MonthlyBudgetUSD float64              `toml:"monthly_budget_usd,omitempty"`
 	Limits           *LimitsConfig        `toml:"limits,omitempty"`
@@ -1056,6 +1066,10 @@ func (c *Config) Normalize() {
 	}
 	if c.ACP.ToolActivity != ToolActivityText && c.ACP.ToolActivity != ToolActivityDrop {
 		c.ACP.ToolActivity = ToolActivityDrop
+	}
+	c.Sessions.AutoCompactTokens = max(c.Sessions.AutoCompactTokens, 0)
+	if c.Sessions.AutoCompactPercent != 0 {
+		c.Sessions.AutoCompactPercent = min(max(c.Sessions.AutoCompactPercent, 50), 95)
 	}
 	for i := range c.Accounts {
 		a := &c.Accounts[i]
