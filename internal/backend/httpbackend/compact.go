@@ -27,15 +27,18 @@ type compactSummary struct {
 type compactState struct {
 	mu        sync.Mutex
 	percent   int
+	tokens    int
 	summaries map[string]compactSummary // conversation key -> latest summary
 }
 
-// SetAutoCompact sets the context fill, in percent, at which an account with a
-// context_window gets its older messages replaced by a summary. 0 is off.
-func (c *Client) SetAutoCompact(percent int) {
+// SetAutoCompact sets when a request gets its older messages replaced by a
+// summary: at percent of an account's context_window, or at a token count.
+// 0 turns either off.
+func (c *Client) SetAutoCompact(percent, tokens int) {
 	c.compact.mu.Lock()
 	defer c.compact.mu.Unlock()
 	c.compact.percent = percent
+	c.compact.tokens = tokens
 }
 
 // estimateTokens is a rough count: about four characters a token.
@@ -66,12 +69,18 @@ func hashMessages(msgs []backend.Message) string {
 // turn onward stay as they are. Any failure returns req unchanged.
 func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, apiKey string, req backend.ChatRequest) backend.ChatRequest {
 	c.compact.mu.Lock()
-	percent := c.compact.percent
+	percent, tokens := c.compact.percent, c.compact.tokens
 	c.compact.mu.Unlock()
-	if percent <= 0 || acct.ContextWindow <= 0 || req.SessionKey == "" {
+	limit := 0
+	if percent > 0 && acct.ContextWindow > 0 {
+		limit = acct.ContextWindow * percent / 100
+	}
+	if tokens > 0 && (limit == 0 || tokens < limit) {
+		limit = tokens
+	}
+	if limit <= 0 || req.SessionKey == "" {
 		return req
 	}
-	limit := acct.ContextWindow * percent / 100
 	if estimateTokens(req.Messages) < limit {
 		return req
 	}
@@ -123,8 +132,8 @@ func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, 
 		}
 	}
 	transcript := sb.String()
-	// Keep the newest part when the transcript alone would not fit the window.
-	if max := acct.ContextWindow * 3; len(transcript) > max {
+	// Keep the newest part when the transcript alone would not fit.
+	if max := limit * 4; len(transcript) > max {
 		transcript = transcript[len(transcript)-max:]
 	}
 	resp, err := c.Complete(ctx, acct, apiKey, backend.ChatRequest{

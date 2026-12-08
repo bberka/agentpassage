@@ -89,6 +89,10 @@ type SessionsConfig struct {
 	// account's older messages are replaced by a summary, when the account
 	// sets context_window. 0 is off.
 	AutoCompactPercent int `toml:"auto_compact_percent,omitempty" json:"auto_compact_percent,omitempty"`
+	// AutoCompactTokens does the same at a fixed number of context tokens, and
+	// needs no context_window. When both are set, whichever is reached first
+	// compacts. 0 is off.
+	AutoCompactTokens int `toml:"auto_compact_tokens,omitempty" json:"auto_compact_tokens,omitempty"`
 }
 
 type CacheConfig struct {
@@ -1063,6 +1067,7 @@ func (c *Config) Normalize() {
 	if c.ACP.ToolActivity != ToolActivityText && c.ACP.ToolActivity != ToolActivityDrop {
 		c.ACP.ToolActivity = ToolActivityDrop
 	}
+	c.Sessions.AutoCompactTokens = max(c.Sessions.AutoCompactTokens, 0)
 	if c.Sessions.AutoCompactPercent != 0 {
 		c.Sessions.AutoCompactPercent = min(max(c.Sessions.AutoCompactPercent, 50), 95)
 	}

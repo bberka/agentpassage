@@ -34,7 +34,7 @@ func TestCompactReplacesOldMessagesNearTheWindow(t *testing.T) {
 	var seen []string
 	srv := compactServer(t, &calls, &seen)
 	c := New()
-	c.SetAutoCompact(80)
+	c.SetAutoCompact(80, 0)
 	acct := config.AccountConfig{ID: "a", Kind: config.KindAPIKey, BaseURL: srv.URL, AuthStyle: "none", ContextWindow: 1000}
 	big := strings.Repeat("x", 3000) // about 750 tokens
 	req := backend.ChatRequest{
@@ -79,7 +79,7 @@ func TestCompactLeavesSmallOrUnconfiguredRequests(t *testing.T) {
 		percent, window int
 	}{"off": {0, 1000}, "no window": {80, 0}, "fits": {80, 100000}} {
 		c := New()
-		c.SetAutoCompact(tc.percent)
+		c.SetAutoCompact(tc.percent, 0)
 		acct := config.AccountConfig{ID: "a", BaseURL: srv.URL, AuthStyle: "none", ContextWindow: tc.window}
 		out := c.compactRequest(context.Background(), acct, "", backend.ChatRequest{SessionKey: "c", Messages: msgs})
 		if len(out.Messages) != 3 {
@@ -88,5 +88,21 @@ func TestCompactLeavesSmallOrUnconfiguredRequests(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("summary calls = %d, want 0", calls.Load())
+	}
+}
+
+func TestCompactAtATokenCountNeedsNoWindow(t *testing.T) {
+	var calls atomic.Int32
+	var seen []string
+	srv := compactServer(t, &calls, &seen)
+	c := New()
+	c.SetAutoCompact(0, 500)
+	acct := config.AccountConfig{ID: "a", BaseURL: srv.URL, AuthStyle: "none"}
+	big := strings.Repeat("x", 3000)
+	out := c.compactRequest(context.Background(), acct, "", backend.ChatRequest{SessionKey: "c", Messages: []backend.Message{
+		{Role: "user", Content: big}, {Role: "assistant", Content: big}, {Role: "user", Content: "q"},
+	}})
+	if calls.Load() != 1 || len(out.Messages) != 2 {
+		t.Fatalf("calls = %d, messages = %+v", calls.Load(), out.Messages)
 	}
 }

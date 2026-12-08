@@ -42,6 +42,7 @@ type Manager struct {
 	logs         *logbuf.Buffer
 	toolActivity string
 	autoCompact  int // percent of the context window that triggers /compact, 0 = off
+	compactAt    int // context tokens that trigger /compact, 0 = off
 	permHandler  PermissionHandler
 	silence      time.Duration
 	workers      map[string]*worker
@@ -76,12 +77,14 @@ func (m *Manager) silenceTimeout() time.Duration {
 	return m.silence
 }
 
-// SetAutoCompact sets the context fill, in percent, at which a session is
-// compacted before its next turn. Zero turns it off.
-func (m *Manager) SetAutoCompact(percent int) {
+// SetAutoCompact sets the context fill, as a percent of the window or a token
+// count, at which a session is compacted before its next turn. Zero turns
+// either off.
+func (m *Manager) SetAutoCompact(percent, tokens int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.autoCompact = percent
+	m.compactAt = tokens
 }
 
 func (m *Manager) SetToolActivity(mode string) {
@@ -272,10 +275,10 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 
 	m.mu.Lock()
 	toolMode := m.toolActivity
-	compactAt := m.autoCompact
+	compactPct, compactTokens := m.autoCompact, m.compactAt
 	m.mu.Unlock()
 
-	if reused && w.needsCompact(sess.id, compactAt) {
+	if reused && w.needsCompact(sess.id, compactPct, compactTokens) {
 		m.compactSession(ctx, w, sess.id)
 	}
 

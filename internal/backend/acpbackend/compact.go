@@ -47,17 +47,23 @@ func (w *worker) hasCommand(sessionID, name string) bool {
 	return false
 }
 
-// needsCompact reports whether the session's context is at or past percent.
+// needsCompact reports whether the session's context is at or past percent of
+// its window or at or past tokens.
 // It is false until the agent has reported usage, and when it offers no
 // compact command.
-func (w *worker) needsCompact(sessionID string, percent int) bool {
-	if percent <= 0 {
+func (w *worker) needsCompact(sessionID string, percent, tokens int) bool {
+	if percent <= 0 && tokens <= 0 {
 		return false
 	}
 	w.cmdMu.Lock()
 	u, ok := w.ctxUse[sessionID]
 	w.cmdMu.Unlock()
-	if !ok || u.used*100 < u.size*int64(percent) {
+	if !ok {
+		return false
+	}
+	byPercent := percent > 0 && u.used*100 >= u.size*int64(percent)
+	byTokens := tokens > 0 && u.used >= int64(tokens)
+	if !byPercent && !byTokens {
 		return false
 	}
 	return w.hasCommand(sessionID, "compact")
