@@ -83,10 +83,10 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 	// Take the left model's commands off the host's list.
 	bs.cmdMu.Lock()
 	bs.cmdModel++
-	if len(bs.commands) > 0 {
-		bs.commands = nil
-		sendCommands(notify, bs.id, nil, s.gw.UserSkills(req.Cwd))
-	}
+	// The left model's list stays on the host until the new one replaces it:
+	// a list without the agent's own commands would read as "no /compact".
+	bs.commands = nil
+	gen := bs.cmdModel
 	bs.cmdMu.Unlock()
 	req.OnCommands = s.commandReceiver(bs, notify)
 
@@ -97,6 +97,9 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 		if previous != nil {
 			<-previous
 		}
+		// Skills go out with the agent's commands. If the agent never lists
+		// any, send them alone once its session is open or has failed to open.
+		defer s.sendSkillsIfNoCommands(bs, gen, notify, req.Cwd)
 		if req.Model == "" || ctx.Err() != nil {
 			return
 		}
@@ -108,4 +111,18 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 			}
 		}
 	}()
+}
+
+// sendSkillsIfNoCommands lists the skills alone when the model of generation
+// gen gave the host no command list. Hosts that look for /compact in the first
+// list they get would otherwise stop at a list of skills.
+func (s *Server) sendSkillsIfNoCommands(bs *bridgeSession, gen int, notify func(string, any), cwd string) {
+	bs.cmdMu.Lock()
+	defer bs.cmdMu.Unlock()
+	if gen != bs.cmdModel || len(bs.commands) > 0 {
+		return
+	}
+	if found := s.gw.UserSkills(cwd); len(found) > 0 {
+		sendCommands(notify, bs.id, nil, found)
+	}
 }
