@@ -108,6 +108,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	acpMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
 	cliMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
+	cliMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,
@@ -391,6 +392,7 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.httpBE.SetIdleAccounts(fresh.Accounts)
 	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
 	s.acpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
+	s.cliBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
 	s.httpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
 	if s.health != nil {
 		s.health.UpdateConfig(fresh.Health)

@@ -72,6 +72,7 @@ Off by default. Set `auto_compact_percent` (50 to 95) or `auto_compact_tokens` t
 Set either or both; whichever is reached first compacts. `auto_compact_tokens` needs no `context_window`.
 
 - **ACP agent sessions:** when the agent has reported its context at or past that fill and offers a `/compact` command, apx runs `/compact` before the next turn and drops its output. Agents that report no usage or have no `/compact` are left alone.
+- **CLI accounts:** only the Claude Code CLI so far, because it reports its context use. apx reads it from the stream, and before the next resumed turn it runs `claude --resume <id> "/compact"` and drops the output. The percent uses the context window Claude reports. Other CLI agents are left alone.
 - **API-key accounts:** the percent needs `context_window` (tokens) in the account's entry; `auto_compact_tokens` does not. When a request is estimated (about 4 characters a token) at or past the limit, apx asks the same model for a summary of the older messages and sends the system messages, that summary and the current turn. The summary is kept in memory per conversation and reused until it is needed again. If the summary call fails, the request goes unchanged. This changes what the model sees, so leave it off if you need exact history.
 
 ## Health & protection rules

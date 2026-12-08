@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 type cliSession struct {
 	id      string
 	history string // see backend.ContinueSession
+	ctx     cliContext
 }
 
 // Manager executes direct CLI proxy requests (claude -p, codex exec, agy --print, opencode run, etc.)
@@ -40,6 +42,17 @@ type Manager struct {
 	logs     *logbuf.Buffer
 	sessions map[string]cliSession // by "<accountID>:<sessionKey>"
 	silence  time.Duration
+
+	compactPct, compactTokens int // see SetAutoCompact
+}
+
+// SetAutoCompact sets when a resumed session is compacted before its next
+// turn: at percent of its context window or at a token count. 0 turns either
+// off. It only applies to agents that report their context use.
+func (m *Manager) SetAutoCompact(percent, tokens int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.compactPct, m.compactTokens = percent, tokens
 }
 
 func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer) *Manager {
@@ -280,6 +293,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	}
 
 	var existingSID, history string
+	var lastCtx cliContext
 	sessMapKey := ""
 	if req.SessionKey != "" {
 		sessMapKey = acct.ID + ":" + req.SessionKey
@@ -289,7 +303,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 		if kept := m.sessions[sessMapKey]; kept.id != "" {
 			if _, ok := backend.ContinueSession(kept.history, req); ok {
-				existingSID, history = kept.id, kept.history
+				existingSID, history, lastCtx = kept.id, kept.history, kept.ctx
 			} else {
 				delete(m.sessions, sessMapKey)
 			}
@@ -307,7 +321,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			delete(m.sessions, sessMapKey)
 		} else if discoveredSID != "" {
 			next, _ := backend.ContinueSession(history, req)
-			m.sessions[sessMapKey] = cliSession{id: discoveredSID, history: next}
+			m.sessions[sessMapKey] = cliSession{id: discoveredSID, history: next, ctx: lastCtx}
 		}
 		m.mu.Unlock()
 		if err == nil {
@@ -320,6 +334,13 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	effectiveAcct := acct
 	if req.PermissionMode != "" {
 		effectiveAcct.PermissionMode = req.PermissionMode
+	}
+	m.mu.Lock()
+	pct, tokens := m.compactPct, m.compactTokens
+	m.mu.Unlock()
+	if existingSID != "" && desc.CompactCmd != "" && len(acct.CustomCommand) == 0 && needsCompact(lastCtx, pct, tokens) {
+		m.compactSession(ctx, desc, effectiveAcct, req, existingSID, cwd, profileDir, extraEnv)
+		lastCtx.used = 0
 	}
 	argv, err := buildCLIArgs(desc, effectiveAcct, req.UpstreamModel, req.ReasoningEffort, promptText, existingSID, cwd, profileDir)
 	if err != nil {
@@ -344,35 +365,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		defer watch.Stop()
 	}
 
-	// Each run is its own process, so its rules follow the folder it works in
-	// and what is shared right now.
-	shared, left := backend.SandboxShared(acct, m.dataDir, cwd)
-	if len(left) > 0 && m.logs != nil {
-		m.logs.Warn("cli", fmt.Sprintf("sandbox of %s/%s: not shared, because it would open the sandbox: %s", acct.Backend, acct.Name, strings.Join(left, ", ")))
-	}
-	argv, sandboxEnv, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: m.dataDir, ProfileDir: profileDir, Dir: cwd, Shared: shared}, argv)
+	cmd, stdout, stderrBuf, argv, err := m.startProcess(ctx, acct, profileDir, cwd, extraEnv, argv)
 	if err != nil {
 		return err
-	}
-	extraEnv = append(extraEnv, sandboxEnv...)
-
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = cwd
-	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		return &backend.BackendError{
-			Kind:    backend.ErrKindTransient,
-			Message: fmt.Sprintf("failed to launch %s: %v", argv[0], err),
-			Cause:   err,
-		}
 	}
 
 	emittedText := false
@@ -386,6 +381,16 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			continue
 		}
 		watch.Touch()
+		if desc.CompactCmd != "" {
+			if used, window := parseContextLine(line); used > 0 || window > 0 {
+				if used > 0 {
+					lastCtx.used = used
+				}
+				if window > 0 {
+					lastCtx.window = window
+				}
+			}
+		}
 		delta, sid, isFinalFallback := parseCLIOutputLine(desc.OutputFormat, line)
 		if sid != "" {
 			discoveredSID = sid
@@ -490,6 +495,72 @@ func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, mod
 		args = append(args, prompt)
 	}
 	return args, nil
+}
+
+// compactSession resumes the session with the agent's compact command and
+// drops what it prints. A failure is logged, and the turn goes on without it.
+func (m *Manager) compactSession(ctx context.Context, desc descriptors.CLIDescriptor, acct config.AccountConfig, req backend.ChatRequest, sid, cwd, profileDir string, extraEnv []string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	argv, err := buildCLIArgs(desc, acct, req.UpstreamModel, req.ReasoningEffort, desc.CompactCmd, sid, cwd, profileDir)
+	if err == nil {
+		var cmd *exec.Cmd
+		var stdout io.ReadCloser
+		var stderr *bytes.Buffer
+		cmd, stdout, stderr, _, err = m.startProcess(ctx, acct, profileDir, cwd, append([]string(nil), extraEnv...), argv)
+		if err == nil {
+			sc := bufio.NewScanner(stdout)
+			sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+			drain(ctx, sc)
+			if werr := cmd.Wait(); werr != nil {
+				err = fmt.Errorf("%s: %s", werr, strings.TrimSpace(stderr.String()))
+			}
+		}
+	}
+	if m.logs == nil {
+		return
+	}
+	if err != nil {
+		m.logs.Warn("cli", "auto compact failed: "+err.Error())
+		return
+	}
+	m.logs.Info("cli", "auto compacted a session near its context limit")
+}
+
+// startProcess starts one agent run inside the account's sandbox rules and
+// returns it with its output pipe, its stderr buffer and the argv it ran.
+func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, profileDir, cwd string, extraEnv, argv []string) (*exec.Cmd, io.ReadCloser, *bytes.Buffer, []string, error) {
+	// Each run is its own process, so its rules follow the folder it works in
+	// and what is shared right now.
+	shared, left := backend.SandboxShared(acct, m.dataDir, cwd)
+	if len(left) > 0 && m.logs != nil {
+		m.logs.Warn("cli", fmt.Sprintf("sandbox of %s/%s: not shared, because it would open the sandbox: %s", acct.Backend, acct.Name, strings.Join(left, ", ")))
+	}
+	argv, sandboxEnv, err := backend.SandboxCommand(acct, backend.SandboxStart{DataDir: m.dataDir, ProfileDir: profileDir, Dir: cwd, Shared: shared}, argv)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	extraEnv = append(extraEnv, sandboxEnv...)
+
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return nil, nil, nil, nil, &backend.BackendError{
+			Kind:    backend.ErrKindTransient,
+			Message: fmt.Sprintf("failed to launch %s: %v", argv[0], err),
+			Cause:   err,
+		}
+	}
+	return cmd, stdout, &stderrBuf, argv, nil
 }
 
 // parseCLIOutputLine extracts streaming text delta and session/conversation ID from CLI NDJSON or text output.

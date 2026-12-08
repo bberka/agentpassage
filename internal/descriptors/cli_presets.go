@@ -25,6 +25,9 @@ type CLIDescriptor struct {
 	LoginCmd        []string          `yaml:"login_cmd,omitempty" json:"login_cmd,omitempty"`
 	ProfileEnv      map[string]string `yaml:"profile_env,omitempty" json:"profile_env,omitempty"`
 	DefaultModels   []string          `yaml:"default_models,omitempty" json:"default_models,omitempty"`
+	// CompactCmd is the prompt that compacts a resumed session, for an agent
+	// that reports its context use. Empty means apx cannot compact it.
+	CompactCmd string `yaml:"compact_cmd,omitempty" json:"compact_cmd,omitempty"`
 }
 
 func BuiltInCLI() []CLIDescriptor {
@@ -67,6 +70,7 @@ func BuiltInCLI() []CLIDescriptor {
 				"CLAUDE_CONFIG_DIR": "{profile}",
 			},
 			DefaultModels: []string{"default", "sonnet", "opus", "haiku"},
+			CompactCmd:    "/compact",
 		},
 		{
 			ID:              "codex",
