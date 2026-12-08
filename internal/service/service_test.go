@@ -47,3 +47,12 @@ func TestWindowsTaskCommandRunsGatewayWithoutAWindow(t *testing.T) {
 		t.Fatalf("task command = %q, want %q", got, want)
 	}
 }
+
+func TestWindowsRestartScriptEndsTheTaskBeforeRunningIt(t *testing.T) {
+	got := windowsRestartScript()
+	end := strings.Index(got, "schtasks /End /TN "+winTaskName)
+	run := strings.Index(got, "schtasks /Run /TN "+winTaskName)
+	if end < 0 || run < 0 || end > run {
+		t.Fatalf("script must end the task, then run it: %q", got)
+	}
+}

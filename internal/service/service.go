@@ -485,6 +485,13 @@ func ScheduleRestart() error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	script := fmt.Sprintf("ping -n 6 127.0.0.1 >nul & schtasks /Run /TN %s", winTaskName)
-	return exec.Command("conhost.exe", "--headless", "cmd", "/c", script).Start()
+	return exec.Command("conhost.exe", "--headless", "cmd", "/c", windowsRestartScript()).Start()
+}
+
+// windowsRestartScript ends the task instance before running it again. The
+// task's conhost.exe stays alive after the gateway exits, so Windows still
+// counts the task as running and ignores a plain /Run. Ending the task stops
+// only that conhost.exe; this helper is outside its tree and carries on.
+func windowsRestartScript() string {
+	return fmt.Sprintf("ping -n 4 127.0.0.1 >nul & schtasks /End /TN %[1]s & ping -n 3 127.0.0.1 >nul & schtasks /Run /TN %[1]s", winTaskName)
 }
