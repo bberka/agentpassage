@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bberka/agentpassage/internal/config"
@@ -99,17 +101,25 @@ func TestAgentCommandsPassThrough(t *testing.T) {
 				}
 			}
 		}
-		send(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"` + t.TempDir() + `"}}`)
+		// A skill in the project: its list must not reach the host before the
+		// agent's own, or a host that looks for /compact in the first list
+		// would stop at the skills.
+		project := t.TempDir()
+		skill := filepath.Join(project, ".agents", "skills", "demo", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(skill), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(skill, []byte("---\nname: demo\ndescription: Demo skill\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		send(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"` + filepath.ToSlash(project) + `"}}`)
 		sid := read("reply")["sessionId"].(string)
 		send(`{"jsonrpc":"2.0","id":2,"method":"session/set_config_option","params":{"sessionId":"` + sid + `","configId":"model","value":"agent-m1"}}`)
 
 		commands := read("available_commands_update")["availableCommands"].([]any)
-		for len(commands) == 0 {
-			commands = read("available_commands_update")["availableCommands"].([]any)
-		}
 		got, _ := json.Marshal(commands)
-		if string(got) != `[{"description":"Compact","input":{"hint":"focus"},"name":"compact"}]` {
-			t.Fatalf("commands = %s", got)
+		if !strings.HasPrefix(string(got), `[{"description":"Compact","input":{"hint":"focus"},"name":"compact"}`) {
+			t.Fatalf("first command list = %s", got)
 		}
 
 		send(`{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"` + sid + `","prompt":[{"type":"text","text":"/compact keep tests"}]}}`)
@@ -120,8 +130,9 @@ func TestAgentCommandsPassThrough(t *testing.T) {
 		read("reply")
 
 		send(`{"jsonrpc":"2.0","id":4,"method":"session/set_model","params":{"sessionId":"` + sid + `","modelId":"api-m2"}}`)
-		if left := read("available_commands_update")["availableCommands"].([]any); len(left) != 0 {
-			t.Fatalf("API model still offers %v", left)
+		left := read("available_commands_update")["availableCommands"].([]any)
+		if len(left) != 1 || left[0].(map[string]any)["name"] != "$demo" {
+			t.Fatalf("API model should offer only the skill, got %v", left)
 		}
 	})
 }

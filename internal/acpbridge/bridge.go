@@ -286,7 +286,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			s.saveSession(bs)
 
 			replyOK(msg.ID, s.sessionReply(sid, defaultModel, configOpts, availModels, defaultMode))
-			sendSkills(notify, sid, s.gw.UserSkills(p.Cwd))
 			prepare(bs)
 			if s.hostTools() {
 				s.gw.AnnounceNewTools(p.Cwd)
@@ -345,7 +344,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			}
 
 			replyOK(msg.ID, s.sessionReply(bs.id, resolvedModel, configOpts, availModels, normalizeBridgeMode(curMode)))
-			sendSkills(notify, bs.id, s.gw.UserSkills(bs.cwd))
 			prepare(bs)
 
 		case "session/list":
@@ -403,7 +401,6 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			s.saveSession(forked)
 
 			replyOK(msg.ID, s.sessionReply(newSID, resolvedModel, configOpts, availModels, forked.mode))
-			sendSkills(notify, newSID, s.gw.UserSkills(forkCwd))
 			prepare(forked)
 
 		case "session/set_config_option":
