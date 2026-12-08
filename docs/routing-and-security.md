@@ -59,6 +59,18 @@ Configure project-scoped routing rules with `apx routing add <pattern> --project
 
 An ACP or CLI account continues its own session for a conversation only when the request's earlier user messages are the ones that session saw. Otherwise apx starts a new session and sends the whole history. A request with only the newest message also continues a conversation named by `X-Apx-Session` or `previous_response_id`, but not one named only by the OpenAI `user` field or Anthropic `metadata.user_id`. Each client key has its own sessions. A session of an API conversation closes after an hour without use.
 
+### Auto compact
+
+Off by default. Set `auto_compact_percent` (50 to 95) to shrink a conversation before its context fills:
+
+```toml
+[sessions]
+  auto_compact_percent = 80
+```
+
+- **ACP agent sessions:** when the agent has reported its context at or past that fill and offers a `/compact` command, apx runs `/compact` before the next turn and drops its output. Agents that report no usage or have no `/compact` are left alone.
+- **API-key accounts:** the account also needs `context_window` (tokens) in its entry. When a request is estimated (about 4 characters a token) at or past the percent, apx asks the same model for a summary of the older messages and sends the system messages, that summary and the current turn. The summary is kept in memory per conversation and reused until it is needed again. If the summary call fails, the request goes unchanged. This changes what the model sees, so leave it off if you need exact history.
+
 ## Health & protection rules
 
 Applied automatically across all strategies:

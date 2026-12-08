@@ -101,4 +101,5 @@ func (w *worker) forgetCommands(sessionID string) {
 	defer w.cmdMu.Unlock()
 	delete(w.commands, sessionID)
 	delete(w.listeners, sessionID)
+	delete(w.ctxUse, sessionID)
 }

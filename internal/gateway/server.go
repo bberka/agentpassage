@@ -105,6 +105,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	pm.SetLoginCheck(func(a []config.AccountConfig) map[string]string { return agylogin.Problems(dataDir, a) })
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
 	acpMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
+	acpMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent)
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
 	cliMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 	usageTrk := usage.New(dataDir)
@@ -202,6 +203,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		s.alerts.SetErrorHook(func(err error) { logs.Warn("system", err.Error()) })
 	}
 	s.httpBE.SetHeaderHook(s.quota.RecordHTTPHeaders)
+	s.httpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent)
 	if logs != nil {
 		s.httpBE.SetServerLog(func(acct config.AccountConfig, message string, err error) {
 			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "server", Account: acct.Backend + "/" + acct.Name, Message: message}
@@ -388,6 +390,8 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.pool.SyncAccounts(fresh.Accounts)
 	s.httpBE.SetIdleAccounts(fresh.Accounts)
 	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
+	s.acpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent)
+	s.httpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent)
 	if s.health != nil {
 		s.health.UpdateConfig(fresh.Health)
 	}

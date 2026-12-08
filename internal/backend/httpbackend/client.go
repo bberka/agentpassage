@@ -41,6 +41,7 @@ type Client struct {
 	hookMu     sync.RWMutex
 	onHeaders  func(config.AccountConfig, http.Header)
 	start      starter
+	compact    compactState
 }
 
 func New() *Client {
@@ -484,6 +485,7 @@ func (c *Client) Complete(ctx context.Context, acct config.AccountConfig, apiKey
 	if err := checkChat(acct, req); err != nil {
 		return nil, err
 	}
+	req = c.compactRequest(ctx, acct, apiKey, req)
 	if acct.AuthStyle == config.AuthAnthropic {
 		return c.completeAnthropic(ctx, acct, apiKey, req)
 	}
@@ -499,6 +501,7 @@ func (c *Client) Stream(ctx context.Context, acct config.AccountConfig, apiKey s
 	if err := checkChat(acct, req); err != nil {
 		return err
 	}
+	req = c.compactRequest(ctx, acct, apiKey, req)
 	if acct.AuthStyle == config.AuthAnthropic {
 		return c.streamAnthropic(ctx, acct, apiKey, req, cb)
 	}
