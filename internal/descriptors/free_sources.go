@@ -42,8 +42,8 @@ type FreeSource struct {
 }
 
 // freeSources lists only sources whose endpoint or command, and free-tier terms,
-// were read on the provider's own pages or confirmed live. Anything else is in
-// docs/TODO.md.
+// were read on the provider's own pages or confirmed live. Anything else is
+// tracked in GitHub issue #108.
 var freeSources = []FreeSource{
 	{
 		ID:    "opencode-zen",
