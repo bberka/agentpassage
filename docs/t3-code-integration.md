@@ -30,4 +30,4 @@ T3 Code's Limits view reads apx as a CLIProxyAPI server through `/v0/management/
 | AGY | `antigravity` | `retrieveUserQuotaSummary` groups with 5h and weekly buckets |
 | Grok | `xai` | the `v1/billing?format=credits` reply |
 
-T3 Code has no usage reader for other providers, so DeepSeek balances show only in apx.
+T3 Code has no usage reader for other providers, so DeepSeek balances show only in apx. Models disabled on an account (`disabled_models`) or hidden globally in the Models screen (`hidden = true`) are omitted from `/v0/management/auth-files/models`, AGY `fetchAvailableModels` / `retrieveUserQuotaSummary` groups, and Claude `oauth/usage` model-scoped windows (`seven_day_*` and `weekly_scoped` entries); an account whose known models are all disabled is reported with `disabled: true`, `unavailable: true`, and `status: "disabled"` in `/v0/management/auth-files`.

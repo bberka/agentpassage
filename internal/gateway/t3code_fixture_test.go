@@ -36,7 +36,7 @@ func TestT3CodeLimitsProviderNames(t *testing.T) {
 // and returns the reply body decoded as a T3 Code client sees it.
 func t3CodeLimitsReply(t *testing.T, backend, url string, aq quota.AccountQuota) map[string]any {
 	t.Helper()
-	status, payload := synthesizeCLIProxyUpstreamResponse(config.AccountConfig{Backend: backend}, aq, url, time.Now())
+	status, payload := synthesizeCLIProxyUpstreamResponse(nil, config.AccountConfig{Backend: backend}, aq, url, time.Now())
 	if status != 200 {
 		t.Fatalf("%s: status %d", url, status)
 	}
