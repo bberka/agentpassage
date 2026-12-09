@@ -907,6 +907,7 @@ Use --json for structured output and --yes to skip interactive prompts.
   apx connect t3code --yes
   apx disconnect t3code --yes
   apx service status|start|stop|restart|install|uninstall
+  apx update [--check] [--yes] [--restart|--no-restart] [--close-old|--keep-old]
 `)
 	return nil
 }
