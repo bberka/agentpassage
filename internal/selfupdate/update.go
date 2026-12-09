@@ -254,7 +254,7 @@ func ExtractTarGz(r io.Reader, destDir string) error {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -283,7 +283,7 @@ func ExtractTarGz(r io.Reader, destDir string) error {
 // hash embedded via -ldflags.
 func BuildBinary(ctx context.Context, srcDir, outPath, commit string) error {
 	if _, err := exec.LookPath("go"); err != nil {
-		return errors.New("Go (1.24+) is required to build apx from source; install from https://go.dev/dl/")
+		return errors.New("go (1.24+) is required to build apx from source; install from https://go.dev/dl/")
 	}
 	ldflags := "-s -w"
 	if commit != "" {
