@@ -89,15 +89,16 @@ func (s *Server) handleCLIProxyAuthFileModels(w http.ResponseWriter, r *http.Req
 	}
 	models := make([]map[string]any, 0)
 	for _, acct := range cfg.Accounts {
+		if !acct.Enabled {
+			continue
+		}
 		prov := cliProxyProviderName(acct.Backend)
 		fileName := fmt.Sprintf("%s-%s.json", prov, acct.Name)
 		if target != "" && target != fileName && target != acct.ID && target != acct.Backend+"/"+acct.Name {
 			continue
 		}
-		for _, m := range acct.Models {
-			if acct.IsLabelAlias(m) {
-				continue
-			}
+		enabled, _ := enabledAccountModels(cfg, acct)
+		for _, m := range enabled {
 			disp := router.Label(router.ModelEntry{ID: m, Backend: acct.Backend, Upstream: m, DisplayName: acct.ModelLabels[m]})
 			for _, ov := range cfg.Models {
 				// Overrides saved under the old doubled ID still apply.
@@ -116,6 +117,112 @@ func (s *Server) handleCLIProxyAuthFileModels(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{
 		"models": models,
 	})
+}
+
+// isModelHiddenOnAccount reports whether upstream model m on acct is hidden by
+// a ModelOverride in cfg.Models (matched by pooled, legacy, direct, prefixed,
+// or bare ID, as well as the effort-stripped base model ID).
+func isModelHiddenOnAccount(cfg *config.Config, acct config.AccountConfig, m string) bool {
+	if cfg == nil || len(cfg.Models) == 0 {
+		return false
+	}
+	check := func(id string) bool {
+		poolID := router.PooledModelID(acct.Backend, id)
+		legacyID := acct.Backend + "/" + id
+		directID := acct.Backend + "/" + acct.Name + "/" + id
+		prefID := acct.EffectivePrefix() + id
+		for _, ov := range cfg.Models {
+			if !ov.Hidden {
+				continue
+			}
+			switch ov.ID {
+			case poolID, legacyID, directID, prefID, id:
+				return true
+			}
+		}
+		return false
+	}
+	if check(m) {
+		return true
+	}
+	if base, eff, _ := router.SplitModelEffort(m); eff != "" && check(base) {
+		return true
+	}
+	return false
+}
+
+// enabledAccountModels returns the non-alias, non-disabled, non-hidden models
+// configured on acct. known is false when the account has no models recorded
+// yet, so callers do not treat an undiscovered account as having all models
+// disabled.
+func enabledAccountModels(cfg *config.Config, acct config.AccountConfig) (models []string, known bool) {
+	if len(acct.Models) == 0 && len(acct.AvailableModels) == 0 && len(acct.DisabledModels) == 0 {
+		return nil, false
+	}
+	disabled := make(map[string]bool, len(acct.DisabledModels))
+	for _, m := range acct.DisabledModels {
+		disabled[m] = true
+	}
+	out := make([]string, 0, len(acct.Models))
+	for _, m := range acct.Models {
+		m = strings.TrimSpace(m)
+		if m == "" || acct.IsLabelAlias(m) || disabled[m] || isModelHiddenOnAccount(cfg, acct, m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, true
+}
+
+func modelQuotaGroup(acct config.AccountConfig, m string) string {
+	if gid := quota.GroupForModel(acct.Backend, m); gid != "" {
+		return gid
+	}
+	if lbl := acct.ModelLabels[m]; lbl != "" {
+		return quota.GroupForModel(acct.Backend, lbl)
+	}
+	return ""
+}
+
+// enabledAccountQuotaGroups reports which model-scoped quota groups are active
+// for acct, and whether every known model on acct has been disabled.
+func enabledAccountQuotaGroups(cfg *config.Config, acct config.AccountConfig) (groupEnabled func(gid string) bool, allDisabled bool) {
+	enabled, known := enabledAccountModels(cfg, acct)
+	if !known {
+		return func(string) bool { return true }, false
+	}
+	if len(enabled) == 0 {
+		return func(string) bool { return false }, true
+	}
+	enabledGroups := make(map[string]bool)
+	for _, m := range enabled {
+		if gid := modelQuotaGroup(acct, m); gid != "" {
+			enabledGroups[gid] = true
+		}
+	}
+	anyKnownGroup := len(enabledGroups) > 0
+	if !anyKnownGroup {
+		for _, m := range acct.AvailableModels {
+			if modelQuotaGroup(acct, m) != "" {
+				anyKnownGroup = true
+				break
+			}
+		}
+	}
+	if !anyKnownGroup {
+		for _, m := range acct.DisabledModels {
+			if modelQuotaGroup(acct, m) != "" {
+				anyKnownGroup = true
+				break
+			}
+		}
+	}
+	if !anyKnownGroup {
+		return func(string) bool { return true }, false
+	}
+	return func(gid string) bool {
+		return enabledGroups[strings.ToLower(strings.TrimSpace(gid))]
+	}, false
 }
 
 // handleCLIProxyAuthFileDownload returns safe synthetic auth-file metadata (never raw tokens)
@@ -178,11 +285,17 @@ func (s *Server) handleCLIProxyAuthFiles(w http.ResponseWriter, r *http.Request)
 		if acct.Kind == config.KindAPIKey {
 			authKind = "api_key"
 		}
+		enabledModels, knownModels := enabledAccountModels(cfg, acct)
+		allModelsDisabled := knownModels && len(enabledModels) == 0
+		disabled := !acct.Enabled || allModelsDisabled
 		status := "active"
 		statusMsg := ""
 		if !acct.Enabled {
 			status = "disabled"
 			statusMsg = acct.DisabledReason
+		} else if allModelsDisabled {
+			status = "disabled"
+			statusMsg = "all models disabled"
 		}
 
 		q := qByID[acct.ID]
@@ -218,8 +331,8 @@ func (s *Server) handleCLIProxyAuthFiles(w http.ResponseWriter, r *http.Request)
 			"email":          acct.Backend + "/" + acct.Name,
 			"account_id":     acct.ID,
 			"account_type":   plan,
-			"disabled":       !acct.Enabled,
-			"unavailable":    !acct.Enabled,
+			"disabled":       disabled,
+			"unavailable":    disabled,
 			"status":         status,
 			"status_message": statusMsg,
 			"source":         "apx",
@@ -328,7 +441,7 @@ func (s *Server) handleCLIProxyAPICall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	statusCode, payload := synthesizeCLIProxyUpstreamResponse(*acct, *aq, req.URL, time.Now())
+	statusCode, payload := synthesizeCLIProxyUpstreamResponse(cfg, *acct, *aq, req.URL, time.Now())
 	bodyBytes, _ := json.Marshal(payload)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -340,7 +453,7 @@ func (s *Server) handleCLIProxyAPICall(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func synthesizeCLIProxyUpstreamResponse(acct config.AccountConfig, aq quota.AccountQuota, reqURL string, now time.Time) (int, any) {
+func synthesizeCLIProxyUpstreamResponse(cfg *config.Config, acct config.AccountConfig, aq quota.AccountQuota, reqURL string, now time.Time) (int, any) {
 	lowerURL := strings.ToLower(reqURL)
 	backend := strings.ToLower(acct.Backend)
 
@@ -349,7 +462,7 @@ func synthesizeCLIProxyUpstreamResponse(acct config.AccountConfig, aq quota.Acco
 		return http.StatusOK, buildCodexWhamPayload(aq, now)
 
 	case strings.Contains(lowerURL, "oauth/usage") || backend == "claude":
-		return http.StatusOK, buildClaudeOAuthUsagePayload(aq, now)
+		return http.StatusOK, buildClaudeOAuthUsagePayload(cfg, acct, aq, now)
 
 	case strings.Contains(lowerURL, "loadcodeassist"):
 		tierID := "g1-pro-tier"
@@ -368,10 +481,10 @@ func synthesizeCLIProxyUpstreamResponse(acct config.AccountConfig, aq quota.Acco
 		}
 
 	case strings.Contains(lowerURL, "retrieveuserquotasummary"):
-		return http.StatusOK, buildAntigravityQuotaSummaryPayload(aq)
+		return http.StatusOK, buildAntigravityQuotaSummaryPayload(cfg, acct, aq)
 
 	case strings.Contains(lowerURL, "fetchavailablemodels") || strings.Contains(lowerURL, "retrieveuserquota") || backend == "agy":
-		return http.StatusOK, buildAntigravityQuotaPayload(acct, aq, now)
+		return http.StatusOK, buildAntigravityQuotaPayload(cfg, acct, aq, now)
 
 	case strings.Contains(lowerURL, "v1/billing") || backend == "grok":
 		return http.StatusOK, buildGrokBillingPayload(aq)
@@ -462,7 +575,7 @@ func buildCodexWhamPayload(aq quota.AccountQuota, now time.Time) map[string]any 
 	}
 }
 
-func buildClaudeOAuthUsagePayload(aq quota.AccountQuota, now time.Time) map[string]any {
+func buildClaudeOAuthUsagePayload(cfg *config.Config, acct config.AccountConfig, aq quota.AccountQuota, now time.Time) map[string]any {
 	toBucket := func(w *quota.Window) map[string]any {
 		if w == nil {
 			return nil
@@ -492,6 +605,12 @@ func buildClaudeOAuthUsagePayload(aq quota.AccountQuota, now time.Time) map[stri
 		},
 	}
 
+	groupEnabled, allDisabled := enabledAccountQuotaGroups(cfg, acct)
+	if allDisabled {
+		res["limits"] = []map[string]any{}
+		return res
+	}
+
 	assign := func(w *quota.Window) {
 		if w == nil {
 			return
@@ -501,15 +620,21 @@ func buildClaudeOAuthUsagePayload(aq quota.AccountQuota, now time.Time) map[stri
 		case strings.Contains(l, "5h") || strings.Contains(l, "session") || strings.Contains(l, "hour"):
 			res["five_hour"] = toBucket(w)
 		case strings.Contains(l, "sonnet"):
-			res["seven_day_sonnet"] = toBucket(w)
+			if groupEnabled("sonnet") {
+				res["seven_day_sonnet"] = toBucket(w)
+			}
 		case strings.Contains(l, "fable"):
-			res["seven_day_fable"] = toBucket(w)
+			if groupEnabled("fable") {
+				res["seven_day_fable"] = toBucket(w)
+			}
 		case strings.Contains(l, "opus"):
-			res["seven_day_opus"] = toBucket(w)
+			if groupEnabled("opus") {
+				res["seven_day_opus"] = toBucket(w)
+			}
 		default:
 			if res["seven_day"] == nil {
 				res["seven_day"] = toBucket(w)
-			} else if res["seven_day_opus"] == nil {
+			} else if res["seven_day_opus"] == nil && groupEnabled("opus") {
 				res["seven_day_opus"] = toBucket(w)
 			}
 		}
@@ -529,7 +654,7 @@ func buildClaudeOAuthUsagePayload(aq quota.AccountQuota, now time.Time) map[stri
 			return
 		}
 		name := claudeScopedModelName(w.Label)
-		if name == "" {
+		if name == "" || !groupEnabled(name) {
 			return
 		}
 		l := map[string]any{
@@ -568,14 +693,18 @@ func claudeScopedModelName(label string) string {
 // call T3 Code uses for Antigravity usage. Each quota group becomes a group of
 // buckets keyed by bucketId ("gemini-*" or "3p-*" so the client names the
 // family) with a "5h" or "weekly" window.
-func buildAntigravityQuotaSummaryPayload(aq quota.AccountQuota) map[string]any {
+func buildAntigravityQuotaSummaryPayload(cfg *config.Config, acct config.AccountConfig, aq quota.AccountQuota) map[string]any {
 	type src struct {
 		prefix, name string
 		windows      []*quota.Window
 	}
+	groupEnabled, _ := enabledAccountQuotaGroups(cfg, acct)
 	var srcs []src
 	if len(aq.Groups) > 0 {
 		for _, g := range aq.Groups {
+			if !groupEnabled(g.ID) {
+				continue
+			}
 			prefix := g.ID + "-"
 			switch g.ID {
 			case quota.GroupGemini:
@@ -589,7 +718,7 @@ func buildAntigravityQuotaSummaryPayload(aq quota.AccountQuota) map[string]any {
 			}
 			srcs = append(srcs, src{prefix, name, []*quota.Window{g.Primary, g.Secondary}})
 		}
-	} else {
+	} else if groupEnabled(quota.GroupGemini) {
 		srcs = append(srcs, src{"gemini-", "Gemini Models", []*quota.Window{aq.Primary, aq.Secondary}})
 	}
 
@@ -630,7 +759,7 @@ func antigravitySummaryWindowName(w *quota.Window) string {
 	return "5h"
 }
 
-func buildAntigravityQuotaPayload(acct config.AccountConfig, aq quota.AccountQuota, now time.Time) map[string]any {
+func buildAntigravityQuotaPayload(cfg *config.Config, acct config.AccountConfig, aq quota.AccountQuota, now time.Time) map[string]any {
 	minRem := func(windows ...*quota.Window) (float64, string) {
 		remFrac := 1.0
 		var resetStr string
@@ -658,12 +787,12 @@ func buildAntigravityQuotaPayload(acct config.AccountConfig, aq quota.AccountQuo
 		groupByID[g.ID] = g
 	}
 
-	modelsMap := make(map[string]any, max(len(acct.Models), 1))
-	quotaBuckets := make([]map[string]any, 0, max(len(acct.Models), 1))
-	modelList := acct.Models
-	if len(modelList) == 0 {
+	modelList, knownModels := enabledAccountModels(cfg, acct)
+	if !knownModels {
 		modelList = []string{"gemini-4-hydrogen", "gemini-3.8-flash"}
 	}
+	modelsMap := make(map[string]any, len(modelList))
+	quotaBuckets := make([]map[string]any, 0, len(modelList))
 	for _, m := range modelList {
 		remRounded, resetStr := defaultRem, defaultReset
 		if gid := quota.GroupForModel("agy", m); gid != "" {
@@ -717,9 +846,13 @@ func buildAntigravityQuotaPayload(acct config.AccountConfig, aq quota.AccountQuo
 		return out
 	}
 
-	var summaryGroups []map[string]any
+	groupEnabled, _ := enabledAccountQuotaGroups(cfg, acct)
+	summaryGroups := []map[string]any{}
 	if len(aq.Groups) > 0 {
 		for _, g := range aq.Groups {
+			if !groupEnabled(g.ID) {
+				continue
+			}
 			name := g.Name
 			if name == "" {
 				name = g.ID
@@ -729,7 +862,7 @@ func buildAntigravityQuotaPayload(acct config.AccountConfig, aq quota.AccountQuo
 				"buckets":     makeBuckets(g.Primary, g.Secondary),
 			})
 		}
-	} else {
+	} else if groupEnabled(quota.GroupGemini) {
 		summaryGroups = []map[string]any{
 			{
 				"model_group": "Gemini Models",

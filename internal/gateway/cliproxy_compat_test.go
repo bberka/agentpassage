@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ func TestCLIProxyCompatManagementEndpoints(t *testing.T) {
 	logs := logbuf.New(50, dir, sec.KnownSecrets)
 	defer logs.Close()
 	srv := gateway.New(dir, cfg, sec, reg, logs)
+	defer srv.Stop(context.Background())
 	h := srv.Handler()
 
 	// 1. Auth via X-Management-Key header works on /v0/management/auth-files
@@ -127,5 +129,98 @@ func TestCLIProxyCompatManagementEndpoints(t *testing.T) {
 		if w2.Code != http.StatusOK {
 			t.Fatalf("expected 200 on %s, got %d: %s", path, w2.Code, w2.Body.String())
 		}
+	}
+}
+
+func TestCLIProxyCompatHidesDisabledModelsAndAllDisabledAccounts(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.LocalKey = "apx_mgmt_secret"
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID:              "agy-bb",
+			Name:            "bb",
+			Kind:            config.KindACP,
+			Backend:         "agy",
+			Enabled:         true,
+			AvailableModels: []string{"gemini-4-neon", "claude-sonnet-5-5"},
+			Models:          []string{"gemini-4-neon", "claude-sonnet-5-5"},
+		},
+		{
+			ID:              "codex-off",
+			Name:            "off",
+			Kind:            config.KindACP,
+			Backend:         "codex",
+			Enabled:         true,
+			AvailableModels: []string{"gpt-6-luna"},
+			DisabledModels:  []string{"gpt-6-luna"},
+		},
+	}
+	cfg.Models = []config.ModelOverride{
+		{ID: "agy/claude-sonnet-5-5", Hidden: true},
+	}
+
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(50, dir, sec.KnownSecrets)
+	defer logs.Close()
+	srv := gateway.New(dir, cfg, sec, reg, logs)
+	defer srv.Stop(context.Background())
+	h := srv.Handler()
+
+	// /v0/management/auth-files/models excludes globally hidden models.
+	reqModels := httptest.NewRequest(http.MethodGet, "/v0/management/auth-files/models?name=antigravity-bb.json", nil)
+	reqModels.Header.Set("X-Management-Key", "apx_mgmt_secret")
+	recModels := httptest.NewRecorder()
+	h.ServeHTTP(recModels, reqModels)
+	if recModels.Code != http.StatusOK {
+		t.Fatalf("auth-files/models status %d: %s", recModels.Code, recModels.Body.String())
+	}
+	var mResp struct {
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(recModels.Body.Bytes(), &mResp); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	if len(mResp.Models) != 1 || mResp.Models[0].ID != "gemini-4-neon" {
+		t.Fatalf("expected only gemini-4-neon, got %+v", mResp.Models)
+	}
+
+	// /v0/management/auth-files marks an account with all models disabled as disabled/unavailable.
+	reqAF := httptest.NewRequest(http.MethodGet, "/v0/management/auth-files", nil)
+	reqAF.Header.Set("X-Management-Key", "apx_mgmt_secret")
+	recAF := httptest.NewRecorder()
+	h.ServeHTTP(recAF, reqAF)
+	if recAF.Code != http.StatusOK {
+		t.Fatalf("auth-files status %d: %s", recAF.Code, recAF.Body.String())
+	}
+	var afResp struct {
+		Files []struct {
+			ID          string `json:"id"`
+			Disabled    bool   `json:"disabled"`
+			Unavailable bool   `json:"unavailable"`
+			Status      string `json:"status"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(recAF.Body.Bytes(), &afResp); err != nil {
+		t.Fatalf("decode auth-files: %v", err)
+	}
+	byID := map[string]struct {
+		disabled, unavailable bool
+		status                string
+	}{}
+	for _, f := range afResp.Files {
+		byID[f.ID] = struct {
+			disabled, unavailable bool
+			status                string
+		}{f.Disabled, f.Unavailable, f.Status}
+	}
+	if byID["agy-bb"].disabled || byID["agy-bb"].status != "active" {
+		t.Fatalf("agy-bb should stay active, got %+v", byID["agy-bb"])
+	}
+	if !byID["codex-off"].disabled || !byID["codex-off"].unavailable || byID["codex-off"].status != "disabled" {
+		t.Fatalf("codex-off with all models disabled should be marked disabled, got %+v", byID["codex-off"])
 	}
 }
