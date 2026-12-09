@@ -38,6 +38,18 @@ export PATH="$HOME/.local/bin:$PATH"
 go install github.com/bberka/agentpassage/cmd/apx@latest
 ```
 
+## Updating
+
+Check for and install updates in place:
+
+```sh
+apx update --check      # check whether a newer commit is available on main
+apx update              # rebuild from source, replace the binary, and prompt before restarting the service or closing old processes
+apx update --yes        # install and restart the service without prompting (keeps host-owned apx acp processes unless --close-old is passed)
+```
+
+Flags: `--force` (reinstall the current commit), `--restart` / `--no-restart`, `--close-old` / `--keep-old`, `--repo`, `--branch`, `--dest`.
+
 ## Background service
 
 Install `apx` as a user service (`systemd --user` on Linux, `launchd` on macOS, Task Scheduler on Windows):

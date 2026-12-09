@@ -123,6 +123,8 @@ func run(args []string) error {
 			return cmdImportSessions(args[1:])
 		case "agent-guide":
 			return cmdAgentGuide()
+		case "update":
+			return cmdUpdate(args[1:])
 		case "version":
 			fmt.Printf("AgentPassage (apx) %s\n", gateway.BuildVersion())
 			return nil
@@ -193,6 +195,7 @@ Usage:
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
   apx agent-guide                 Print compact CLI automation reference for AI agents
+  apx update [--check] [--yes]    Check for updates, rebuild from source, and optionally restart/close old processes
   apx version                     Print version
 
 Flags (root / serve):
