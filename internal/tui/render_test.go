@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -94,6 +95,8 @@ func newRenderApp(t *testing.T) *App {
 	logs := logbuf.New(50, dir, sec.KnownSecrets)
 	t.Cleanup(func() { _ = logs.Close() })
 	srv := gateway.New(dir, cfg, sec, reg, logs)
+	srv.Pool().SetLoginRestoredHook(nil)
+	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
 	app := New(srv)
 	t.Cleanup(app.Close)
 	return app
