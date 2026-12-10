@@ -193,6 +193,10 @@ var menuCases = []menuCase{
 			_ = a.srv.ReloadConfig(cfg)
 		},
 		ok: func(a *App) bool { return account(a, acpAccount).SandboxNetwork == "proxy" }},
+	{name: "accounts/environment set", screen: "2", path: []string{"Environment", "Set variable"},
+		opened: modalEditText, title: "Set Environment Variable"},
+	{name: "accounts/context window", screen: "2", down: 1, path: []string{"Context window"},
+		opened: modalEditText, title: "Context Window (tokens)"},
 	{name: "accounts/start command", screen: "2", down: 1, path: []string{"Start command"},
 		setup: func(a *App) {
 			cfg := a.srv.Config()
@@ -1162,18 +1166,25 @@ func TestMenuMarksSubmenusAndScroll(t *testing.T) {
 	acct.Sandbox, acct.SandboxNetwork = "bwrap", "proxy"
 	_ = app.srv.ReloadConfig(cfg)
 	app.Update(enterKey)
-	marked := 0
+	wantMarked := map[string]bool{
+		"Configure sandbox bwrap · proxy " + subMark: false,
+		"Environment none " + subMark:                false,
+	}
 	for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
 		body := menuBody(line)
 		if strings.HasSuffix(body, subMark) {
-			marked++
-			if got := strings.Join(strings.Fields(body), " "); got != "Configure sandbox bwrap · proxy "+subMark {
-				t.Errorf("marked line is %q, want Configure sandbox with its summary", body)
+			got := strings.Join(strings.Fields(body), " ")
+			if _, ok := wantMarked[got]; !ok {
+				t.Errorf("unexpected marked line %q", body)
+			} else {
+				wantMarked[got] = true
 			}
 		}
 	}
-	if marked != 1 {
-		t.Errorf("%d lines end with %s, want only Configure sandbox", marked, subMark)
+	for want, seen := range wantMarked {
+		if !seen {
+			t.Errorf("missing marked submenu line %q", want)
+		}
 	}
 
 	for _, tc := range []struct {
