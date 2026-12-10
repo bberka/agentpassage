@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/connect"
 )
 
 type accountEditorState struct {
@@ -20,6 +21,7 @@ type accountEditorState struct {
 	focus          int // 0=name, 1=url/cwd, 2=prefix, 3=concurrency, 4=expose(cycle), 5=perm(cycle), 6=profile(cycle)
 	inputs         []textinput.Model
 	exposeMode     string
+	acpHarness     string
 	permissionMode string
 	useHostProfile bool
 	extraUsage     bool
@@ -76,6 +78,7 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		focus:          0,
 		inputs:         inputs,
 		exposeMode:     expose,
+		acpHarness:     acct.ACPHarness,
 		permissionMode: acct.PermissionMode,
 		useHostProfile: acct.UseHostProfile,
 		extraUsage:     acct.ExtraUsage,
@@ -87,9 +90,9 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 func (ed *accountEditorState) fieldCount() int {
 	if ed.kind == config.KindAPIKey {
 		if ed.backend == "opencode-go" {
-			return 8 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, extraUsage
+			return 9 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness, extraUsage
 		}
-		return 7 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode
+		return 8 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness
 	}
 	return 9 // name, cwd, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, permMode, hostProfile
 }
@@ -151,9 +154,9 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.exposeMode = config.ExposePool
 				}
-			case 7: // extraUsage, or permissionMode for agent accounts
+			case 7: // acpHarness for API-key accounts, or permissionMode for agent accounts
 				if ed.kind == config.KindAPIKey {
-					ed.extraUsage = !ed.extraUsage
+					ed.acpHarness = a.nextAPIKeyHarness(a.srv.Config(), ed.acpHarness)
 					break
 				}
 				switch ed.permissionMode {
@@ -164,7 +167,11 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.permissionMode = config.PermDeny
 				}
-			case 8: // useHostProfile
+			case 8: // extraUsage for opencode-go, or useHostProfile for agent accounts
+				if ed.kind == config.KindAPIKey {
+					ed.extraUsage = !ed.extraUsage
+					break
+				}
 				ed.useHostProfile = !ed.useHostProfile
 			}
 			return a, nil
@@ -243,6 +250,7 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		if acct.Kind == config.KindAPIKey {
 			urlChanged = acct.BaseURL != urlOrCwd
 			acct.BaseURL = urlOrCwd
+			acct.ACPHarness = ed.acpHarness
 		} else {
 			acct.DefaultCwd = urlOrCwd
 			acct.PermissionMode = ed.permissionMode
@@ -266,8 +274,14 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		}
 	}
 
+	selectedHarness := ed.acpHarness
+	isAPIKey := ed.kind == config.KindAPIKey
 	a.acctEditor = nil
 	a.modal = modalNone
+	if isAPIKey && strings.HasPrefix(strings.ToLower(selectedHarness), "system:") {
+		h := strings.TrimPrefix(strings.ToLower(selectedHarness), "system:")
+		a.promptInstallHarnessConfig(h, connect.HarnessSystemConfigPath(h))
+	}
 	return a, postCmd
 }
 
@@ -386,13 +400,16 @@ func (a *App) viewAccountEditorModal() string {
 	}
 
 	renderToggle(6, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
-	if ed.kind == config.KindAPIKey && ed.backend == "opencode-go" {
-		extra := "off"
-		if ed.extraUsage {
-			extra = "on"
+	if ed.kind == config.KindAPIKey {
+		renderToggle(7, "ACP Harness", a.labelAPIKeyHarness(a.srv.Config(), ed.acpHarness), "(space: cycle harness)")
+		if ed.backend == "opencode-go" {
+			extra := "off"
+			if ed.extraUsage {
+				extra = "on"
+			}
+			renderToggle(8, "Extra Usage", extra, "(space: on / off; pays past the meters)")
 		}
-		renderToggle(7, "Extra Usage", extra, "(space: on / off; pays past the meters)")
-	} else if ed.kind != config.KindAPIKey {
+	} else {
 		renderToggle(7, "Permissions", ed.permissionMode, "(space: deny / ask / auto-approve)")
 		prof := "isolated profile"
 		if ed.useHostProfile {

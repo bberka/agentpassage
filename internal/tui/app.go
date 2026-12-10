@@ -192,16 +192,17 @@ type App struct {
 	loginTarget *config.AccountConfig
 
 	// Add Account wizard
-	addStep      int
-	addKind      string
-	addBackend   string
-	addListCur   int
-	addSearch    textinput.Model
-	addSearching bool
-	addFocus     int
-	addInputs    []textinput.Model
-	addAuthStyle string
-	addTesting   bool
+	addStep       int
+	addKind       string
+	addBackend    string
+	addListCur    int
+	addSearch     textinput.Model
+	addSearching  bool
+	addFocus      int
+	addInputs     []textinput.Model
+	addAuthStyle  string
+	addACPHarness string
+	addTesting    bool
 
 	// Interactive Model Picker & Account Editor modals
 	modelPicker *modelPickerState

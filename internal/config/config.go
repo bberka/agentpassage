@@ -41,6 +41,14 @@ const (
 	ToolActivityDrop = "drop"
 	ToolActivityText = "text"
 
+	APIKeyHarnessPi       = "pi"
+	APIKeyHarnessOpenCode = "opencode"
+	APIKeyHarnessBuiltin  = "builtin"
+
+	APIKeyHarnessModeManaged = "managed"
+	APIKeyHarnessModeSystem  = "system"
+	APIKeyHarnessModeCustom  = "custom"
+
 	ExposePool   = "pool"
 	ExposePrefix = "prefix"
 	ExposeBoth   = "both"
@@ -281,6 +289,23 @@ type ACPConfig struct {
 	// DisableHostMCP stops apx from giving `apx acp` sessions the MCP servers
 	// in the user's own agent config.
 	DisableHostMCP bool `toml:"disable_host_mcp,omitempty"`
+	// APIKeyHarness selects how `apx acp` runs API-key models: "pi" (default),
+	// "opencode", or "builtin" (apx's minimal tool loop). When a harness binary
+	// is not installed, apx falls back to "builtin".
+	APIKeyHarness string `toml:"api_key_harness,omitempty"`
+	// APIKeyHarnessMode chooses where the harness runs: "managed" (default,
+	// isolated apx-managed profile), "system" (user's system installation), or
+	// "custom" (user-specified dir/command).
+	APIKeyHarnessMode string `toml:"api_key_harness_mode,omitempty"`
+	// APIKeyHarnessAccount optionally names an existing ACP account ID (e.g.
+	// "opencode-default" or "pi-work") to reuse as the harness instance.
+	APIKeyHarnessAccount string `toml:"api_key_harness_account,omitempty"`
+	// APIKeyHarnessDir is the custom profile/config directory when
+	// api_key_harness_mode is "custom".
+	APIKeyHarnessDir string `toml:"api_key_harness_dir,omitempty"`
+	// APIKeyHarnessCommand optionally overrides the harness command when
+	// api_key_harness_mode is "custom" (space-separated argv or binary path).
+	APIKeyHarnessCommand string `toml:"api_key_harness_command,omitempty"`
 }
 
 // LimitsConfig rations weekly, monthly and balance limits per period. In an
@@ -314,6 +339,7 @@ type AccountConfig struct {
 	AuthStyle        string               `toml:"auth_style,omitempty"` // bearer, anthropic, none
 	DefaultCwd       string               `toml:"default_cwd,omitempty"`
 	PermissionMode   string               `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
+	ACPHarness       string               `toml:"acp_harness,omitempty"`     // "", "builtin", "pi", "opencode", "system:pi", "system:opencode", or an ACP account ID
 	UseHostProfile   bool                 `toml:"use_host_profile,omitempty"`
 	CustomCommand    []string             `toml:"custom_command,omitempty"`
 	CustomLogin      []string             `toml:"custom_login,omitempty"`
@@ -969,7 +995,9 @@ func Default() *Config {
 			Theme: "auto",
 		},
 		ACP: ACPConfig{
-			ToolActivity: ToolActivityDrop,
+			ToolActivity:      ToolActivityDrop,
+			APIKeyHarness:     APIKeyHarnessPi,
+			APIKeyHarnessMode: APIKeyHarnessModeManaged,
 		},
 		Health: HealthConfig{
 			Enabled:         true,
@@ -1062,6 +1090,21 @@ func (c *Config) Normalize() {
 	if c.ACP.ToolActivity != ToolActivityText && c.ACP.ToolActivity != ToolActivityDrop {
 		c.ACP.ToolActivity = ToolActivityDrop
 	}
+	switch strings.ToLower(strings.TrimSpace(c.ACP.APIKeyHarness)) {
+	case APIKeyHarnessPi, APIKeyHarnessOpenCode, APIKeyHarnessBuiltin:
+		c.ACP.APIKeyHarness = strings.ToLower(strings.TrimSpace(c.ACP.APIKeyHarness))
+	default:
+		c.ACP.APIKeyHarness = APIKeyHarnessPi
+	}
+	switch strings.ToLower(strings.TrimSpace(c.ACP.APIKeyHarnessMode)) {
+	case APIKeyHarnessModeManaged, APIKeyHarnessModeSystem, APIKeyHarnessModeCustom:
+		c.ACP.APIKeyHarnessMode = strings.ToLower(strings.TrimSpace(c.ACP.APIKeyHarnessMode))
+	default:
+		c.ACP.APIKeyHarnessMode = APIKeyHarnessModeManaged
+	}
+	c.ACP.APIKeyHarnessAccount = strings.TrimSpace(c.ACP.APIKeyHarnessAccount)
+	c.ACP.APIKeyHarnessDir = strings.TrimSpace(c.ACP.APIKeyHarnessDir)
+	c.ACP.APIKeyHarnessCommand = strings.TrimSpace(c.ACP.APIKeyHarnessCommand)
 	c.Sessions.AutoCompactTokens = max(c.Sessions.AutoCompactTokens, 0)
 	if c.Sessions.AutoCompactPercent != 0 {
 		c.Sessions.AutoCompactPercent = min(max(c.Sessions.AutoCompactPercent, 50), 95)
@@ -1071,6 +1114,7 @@ func (c *Config) Normalize() {
 		if a.ID == "" {
 			a.ID = SanitizeSlug(a.Backend + "-" + a.Name)
 		}
+		a.ACPHarness = strings.TrimSpace(a.ACPHarness)
 		if a.ExposeMode != ExposePool && a.ExposeMode != ExposePrefix && a.ExposeMode != ExposeBoth {
 			a.ExposeMode = ExposePool
 		}
