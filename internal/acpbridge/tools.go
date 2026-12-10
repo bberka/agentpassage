@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	maxToolRounds   = 32
 	maxToolOutBytes = 64 * 1024
 )
+
+// maxToolRounds caps how many tool-calling rounds one API-key ACP turn may run
+// before apx forces a final wrap-up response with tools disabled.
+var maxToolRounds = 100
 
 type clientCaps struct {
 	ReadTextFile  bool
