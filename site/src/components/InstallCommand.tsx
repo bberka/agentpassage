@@ -35,11 +35,11 @@ export function InstallCommand() {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(COMMANDS[tab].cmd);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
     } catch {
-      // ignore clipboard errors in restricted contexts
+      return;
     }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   return (
@@ -64,7 +64,7 @@ export function InstallCommand() {
                     className="size-3.5 shrink-0 object-contain"
                   />
                 ) : (
-                  <Terminal className="size-3.5 shrink-0 text-[#5391FE]" />
+                  <Terminal className="size-3.5 shrink-0 text-primary" />
                 )}
                 {COMMANDS[k].label}
               </TabsTrigger>
@@ -93,7 +93,7 @@ export function InstallCommand() {
         </Button>
       </div>
 
-      <pre className="m-0 whitespace-pre-wrap break-words bg-background px-4 py-3.5 font-mono text-[13px] leading-relaxed text-foreground">
+      <pre className="m-0 whitespace-pre-wrap break-words bg-background px-4 py-3.5 font-mono text-sm leading-relaxed text-foreground">
         <code>{COMMANDS[tab].cmd}</code>
       </pre>
     </div>
