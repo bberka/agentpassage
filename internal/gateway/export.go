@@ -68,8 +68,8 @@ func isEncryptedExportRequest(r *http.Request) bool {
 		}
 	}
 	if fwd != "" {
-		for _, part := range strings.Split(fwd, ",") {
-			for _, kv := range strings.Split(part, ";") {
+		for part := range strings.SplitSeq(fwd, ",") {
+			for kv := range strings.SplitSeq(part, ";") {
 				k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 				if ok && strings.EqualFold(strings.TrimSpace(k), "proto") &&
 					strings.EqualFold(strings.Trim(strings.TrimSpace(v), `"`), "https") {

@@ -464,7 +464,7 @@ func ParseClaudeUsageMarkdown(text, planHint string, now time.Time) (AccountQuot
 	}
 	var limits []parsedLimit
 
-	for _, rawLine := range strings.Split(text, "\n") {
+	for rawLine := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(rawLine)
 		m := claudeLimitLineRe.FindStringSubmatch(line)
 		if len(m) < 3 {
@@ -1034,16 +1034,14 @@ func ParseAgyUsageOutput(raw []byte, now time.Time) (AccountQuota, error) {
 		applyAgyGroups(&q, groups, now)
 
 		// 2. Structured quota map (statusline schema: {"gemini-weekly": {...}, "gemini-5h": {...}})
-		if len(env.Quota) > 0 {
-			for k, b := range env.Quota {
-				left, ok := agyBucketLeftPercent(b.RemainingFraction, b.UsageFraction, b.RemainingPercent, b.UsedPercent)
-				if !ok {
-					continue
-				}
-				lbl := normalizeAgyWindowLabel(k)
-				w := makeAgyWindow(lbl, left, b.ResetTime, b.ResetInSeconds, now)
-				assignAgyWindow(&q, w, k)
+		for k, b := range env.Quota {
+			left, ok := agyBucketLeftPercent(b.RemainingFraction, b.UsageFraction, b.RemainingPercent, b.UsedPercent)
+			if !ok {
+				continue
 			}
+			lbl := normalizeAgyWindowLabel(k)
+			w := makeAgyWindow(lbl, left, b.ResetTime, b.ResetInSeconds, now)
+			assignAgyWindow(&q, w, k)
 		}
 
 		// 3. Text report inside `response` field
@@ -1253,7 +1251,7 @@ func assignAgyWindow(q *AccountQuota, w *Window, hint string) {
 }
 
 func parseAgyUsageText(q *AccountQuota, text string, now time.Time) {
-	for _, rawLine := range strings.Split(text, "\n") {
+	for rawLine := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue

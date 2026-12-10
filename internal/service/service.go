@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -421,7 +422,7 @@ func Logs(dataDir string, lines int) (string, error) {
 	}
 	if runtime.GOOS == "linux" {
 		if _, err := exec.LookPath("journalctl"); err == nil {
-			out, err := exec.Command("journalctl", "--user", "-u", systemdUnitName, "-n", fmt.Sprintf("%d", lines), "--no-pager").CombinedOutput()
+			out, err := exec.Command("journalctl", "--user", "-u", systemdUnitName, "-n", strconv.Itoa(lines), "--no-pager").CombinedOutput()
 			if err == nil && len(strings.TrimSpace(string(out))) > 0 {
 				return string(out), nil
 			}

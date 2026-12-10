@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -172,9 +173,7 @@ func parseMCPPairs(raw any) map[string]string {
 			}
 		}
 	case map[string]string:
-		for k, val := range v {
-			out[k] = val
-		}
+		maps.Copy(out, v)
 	}
 	return out
 }

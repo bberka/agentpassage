@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // PrivateBinDir is the folder where apx keeps tools it should find before
@@ -27,10 +28,8 @@ func PrependPrivateBin() {
 		return
 	}
 	cur := os.Getenv("PATH")
-	for _, p := range filepath.SplitList(cur) {
-		if p == dir {
-			return
-		}
+	if slices.Contains(filepath.SplitList(cur), dir) {
+		return
 	}
 	if cur == "" {
 		_ = os.Setenv("PATH", dir)

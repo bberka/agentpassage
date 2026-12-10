@@ -234,11 +234,11 @@ func ExtractTarGz(r io.Reader, destDir string) error {
 
 		// Strip the single top-level directory from GitHub tarballs.
 		clean := filepath.ToSlash(strings.TrimPrefix(hdr.Name, "./"))
-		idx := strings.IndexByte(clean, '/')
-		if idx < 0 {
+		_, after, ok := strings.Cut(clean, "/")
+		if !ok {
 			continue
 		}
-		rel := strings.TrimPrefix(clean[idx+1:], "/")
+		rel := strings.TrimPrefix(after, "/")
 		if rel == "" {
 			continue
 		}

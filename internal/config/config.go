@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -843,13 +844,7 @@ func (a *AccountConfig) SetModelEnabled(modelID string, enabled bool) {
 		return
 	}
 	// Ensure present in AvailableModels
-	inCatalog := false
-	for _, m := range a.AvailableModels {
-		if m == modelID {
-			inCatalog = true
-			break
-		}
-	}
+	inCatalog := slices.Contains(a.AvailableModels, modelID)
 	if !inCatalog {
 		a.AvailableModels = append(a.AvailableModels, modelID)
 	}

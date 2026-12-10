@@ -733,7 +733,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 					workMsgs := append([]backend.Message(nil), histSnap...)
 					tools := rt.tools()
-					for round := 0; round < maxToolRounds; round++ {
+					for range maxToolRounds {
 						var roundSB strings.Builder
 						var acc toolCallAcc
 						gate := newMarkupGate(true)

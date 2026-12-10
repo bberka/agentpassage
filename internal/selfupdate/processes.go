@@ -150,7 +150,7 @@ func findOldProcessesDarwin(targetPath string, replacedAt time.Time, selfPID int
 func parseDarwinPS(output, targetPath string, replacedAt time.Time, selfPID int) []ProcessInfo {
 	base := filepath.Base(targetPath)
 	var out []ProcessInfo
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

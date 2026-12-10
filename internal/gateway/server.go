@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -407,7 +408,7 @@ func NotifyRunningDaemon(cfg *config.Config) bool {
 	if cfg == nil {
 		return false
 	}
-	addr := net.JoinHostPort(cfg.Server.Bind, fmt.Sprintf("%d", cfg.Server.Port))
+	addr := net.JoinHostPort(cfg.Server.Bind, strconv.Itoa(cfg.Server.Port))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/admin/reload", nil)
@@ -460,7 +461,7 @@ func (s *Server) notifyRemoteReload(addr, key string) error {
 // If so, switches this Server into attached client mode instead of failing with address-in-use.
 func (s *Server) AttachIfRunning() (bool, error) {
 	s.mu.RLock()
-	addr := net.JoinHostPort(s.cfg.Server.Bind, fmt.Sprintf("%d", s.cfg.Server.Port))
+	addr := net.JoinHostPort(s.cfg.Server.Bind, strconv.Itoa(s.cfg.Server.Port))
 	s.mu.RUnlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -837,7 +838,7 @@ func (s *Server) Start() error {
 		s.mu.Unlock()
 		return fmt.Errorf("refusing to bind to non-loopback address %q without --allow-remote", cfg.Server.Bind)
 	}
-	addr := net.JoinHostPort(cfg.Server.Bind, fmt.Sprintf("%d", cfg.Server.Port))
+	addr := net.JoinHostPort(cfg.Server.Bind, strconv.Itoa(cfg.Server.Port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		s.mu.Unlock()
@@ -965,10 +966,7 @@ func (s *Server) shouldProbeACPEfforts(acct config.AccountConfig, discoveredMode
 	if len(cur.ModelEfforts) == 0 && last.IsZero() {
 		return true
 	}
-	if last.IsZero() || now.Sub(last) >= effortProbeInterval {
-		return true
-	}
-	return false
+	return last.IsZero() || now.Sub(last) >= effortProbeInterval
 }
 
 func (s *Server) recordEffortProbe(accountID string) {
@@ -1021,16 +1019,12 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 	acct.DisabledModels = append([]string(nil), acct.DisabledModels...)
 	if acct.ModelMeta != nil {
 		cp := make(map[string]config.ModelMeta, len(acct.ModelMeta))
-		for k, v := range acct.ModelMeta {
-			cp[k] = v
-		}
+		maps.Copy(cp, acct.ModelMeta)
 		acct.ModelMeta = cp
 	}
 	if acct.ModelLabels != nil {
 		cp := make(map[string]string, len(acct.ModelLabels))
-		for k, v := range acct.ModelLabels {
-			cp[k] = v
-		}
+		maps.Copy(cp, acct.ModelLabels)
 		acct.ModelLabels = cp
 	}
 	if acct.ModelEfforts != nil {

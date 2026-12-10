@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -48,9 +49,9 @@ type Attachment struct {
 // otherwise every message's.
 func PromptAttachments(messages []Message, reusedSession bool) []Attachment {
 	if reusedSession {
-		for i := len(messages) - 1; i >= 0; i-- {
-			if messages[i].Role == "user" {
-				return messages[i].Attachments
+		for _, message := range slices.Backward(messages) {
+			if message.Role == "user" {
+				return message.Attachments
 			}
 		}
 		return nil

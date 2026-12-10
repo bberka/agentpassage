@@ -383,13 +383,11 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		Daily14d:      make([]Bucket, 14),
 	}
 
-	// Initialize 24 hourly buckets (oldest -> newest)
 	hourStart := now.Truncate(time.Hour).Add(-23 * time.Hour)
 	for i := range 24 {
 		s.Hourly24h[i].Label = hourStart.Add(time.Duration(i) * time.Hour).Format("15:00")
 	}
 
-	// Initialize 14 daily buckets (oldest -> newest)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	dayStart := today.AddDate(0, 0, -13)
 	for i := range 14 {

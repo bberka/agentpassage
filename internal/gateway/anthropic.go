@@ -32,7 +32,7 @@ type anthropicRequest struct {
 	} `json:"output_config,omitempty"`
 	Metadata struct {
 		UserID string `json:"user_id"`
-	} `json:"metadata,omitempty"`
+	} `json:"metadata"`
 }
 
 func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {

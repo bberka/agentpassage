@@ -686,7 +686,7 @@ var modelTokenRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,80}$`)
 func parseModelsCLIOutput(out string) []string {
 	seen := make(map[string]bool)
 	var models []string
-	for _, rawLine := range strings.Split(out, "\n") {
+	for rawLine := range strings.SplitSeq(out, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "Fetching") || strings.HasPrefix(line, "Available") ||
 			strings.HasPrefix(line, "Error") || strings.HasPrefix(line, "Default ") ||

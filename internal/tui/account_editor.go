@@ -333,8 +333,8 @@ func (a *App) renameAccount(accountID, newName string) error {
 	oldPrefix := acct.Backend + "/" + oldName + "/"
 	newPrefix := acct.Backend + "/" + newName + "/"
 	for i := range cfg.Models {
-		if strings.HasPrefix(cfg.Models[i].ID, oldPrefix) {
-			cfg.Models[i].ID = newPrefix + strings.TrimPrefix(cfg.Models[i].ID, oldPrefix)
+		if after, ok := strings.CutPrefix(cfg.Models[i].ID, oldPrefix); ok {
+			cfg.Models[i].ID = newPrefix + after
 		}
 	}
 

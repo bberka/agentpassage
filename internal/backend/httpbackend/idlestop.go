@@ -3,6 +3,7 @@ package httpbackend
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,9 +75,7 @@ func (c *Client) followIdleStops(stop chan struct{}) {
 		}
 		sort.Slice(accts, func(i, j int) bool { return accts[i].ID < accts[j].ID })
 		inflight := make(map[string]int, len(s.inflight))
-		for id, n := range s.inflight {
-			inflight[id] = n
-		}
+		maps.Copy(inflight, s.inflight)
 		tick := s.idleTick()
 		s.mu.Unlock()
 

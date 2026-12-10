@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os/exec"
@@ -223,7 +224,7 @@ type AccountQuota struct {
 	HourlyLimit int                         `json:"hourly_limit,omitempty"`
 	DailyLimit  int                         `json:"daily_limit,omitempty"`
 	WeeklyLimit int                         `json:"weekly_limit,omitempty"`
-	CheckedAt   time.Time                   `json:"checked_at,omitempty"`
+	CheckedAt   time.Time                   `json:"checked_at"`
 	Error       string                      `json:"error,omitempty"`
 }
 
@@ -614,9 +615,7 @@ func cloneModelMeta(meta map[string]config.ModelMeta) map[string]config.ModelMet
 		return nil
 	}
 	out := make(map[string]config.ModelMeta, len(meta))
-	for id, m := range meta {
-		out[id] = m
-	}
+	maps.Copy(out, meta)
 	return out
 }
 

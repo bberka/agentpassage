@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/config"
@@ -17,9 +18,9 @@ func FormatPrompt(messages []Message, reusedSession bool) string {
 	}
 	if reusedSession {
 		// The session already has the earlier turns; send the latest user message.
-		for i := len(messages) - 1; i >= 0; i-- {
-			if messages[i].Role == "user" {
-				return messages[i].Content
+		for _, message := range slices.Backward(messages) {
+			if message.Role == "user" {
+				return message.Content
 			}
 		}
 		return messages[len(messages)-1].Content

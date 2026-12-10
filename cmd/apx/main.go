@@ -602,7 +602,7 @@ func cmdAdd(args []string) error {
 	}
 
 	var models []string
-	for _, m := range strings.Split(*modelsCSV, ",") {
+	for m := range strings.SplitSeq(*modelsCSV, ",") {
 		if m = strings.TrimSpace(m); m != "" {
 			models = append(models, m)
 		}
@@ -1768,7 +1768,7 @@ func cmdKeys(args []string) error {
 			case "--models":
 				if i+1 < len(args) {
 					i++
-					for _, m := range strings.Split(args[i], ",") {
+					for m := range strings.SplitSeq(args[i], ",") {
 						if m = strings.TrimSpace(m); m != "" {
 							models = append(models, m)
 						}
@@ -1937,7 +1937,7 @@ func parseKeyModels(arg string) ([]string, error) {
 		return nil, nil
 	}
 	var models []string
-	for _, m := range strings.Split(arg, ",") {
+	for m := range strings.SplitSeq(arg, ",") {
 		if m = strings.TrimSpace(m); m == "" {
 			continue
 		}

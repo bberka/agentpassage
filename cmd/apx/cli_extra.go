@@ -141,12 +141,18 @@ func cmdBench(args []string) error {
 
 	fmt.Printf("%-32s  %8s  %8s  %8s  %s\n", "MODEL", "TTFT", "TOTAL", "TOK/S", "STATUS")
 	for _, m := range models {
-		payload, _ := json.Marshal(map[string]any{
+		payload, err := json.Marshal(map[string]any{
 			"model":    m,
 			"stream":   true,
 			"messages": []map[string]string{{"role": "user", "content": prompt}},
 		})
-		req, _ := http.NewRequest(http.MethodPost, baseURL, bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("marshal benchmark request: %w", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, baseURL, bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("build benchmark request: %w", err)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+cfg.Server.LocalKey)
 

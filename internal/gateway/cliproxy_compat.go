@@ -145,10 +145,8 @@ func isModelHiddenOnAccount(cfg *config.Config, acct config.AccountConfig, m str
 	if check(m) {
 		return true
 	}
-	if base, eff, _ := router.SplitModelEffort(m); eff != "" && check(base) {
-		return true
-	}
-	return false
+	base, eff, _ := router.SplitModelEffort(m)
+	return eff != "" && check(base)
 }
 
 // enabledAccountModels returns the non-alias, non-disabled, non-hidden models

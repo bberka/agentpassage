@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,10 +40,8 @@ func (a *App) ruleHasSubscriptionAccounts(rule config.RoutingRule) bool {
 		if rule.Pattern == "*" || strings.HasPrefix(rule.Pattern, acct.Backend+"/") {
 			return true
 		}
-		for _, m := range acct.Models {
-			if m == rule.Pattern {
-				return true
-			}
+		if slices.Contains(acct.Models, rule.Pattern) {
+			return true
 		}
 	}
 	return false
@@ -172,7 +171,7 @@ func (a *App) editRule(idx int, title, hint, initial string, set func(r *config.
 
 func splitList(val string) []string {
 	var list []string
-	for _, part := range strings.Split(val, ",") {
+	for part := range strings.SplitSeq(val, ",") {
 		if p := strings.TrimSpace(part); p != "" {
 			list = append(list, p)
 		}
