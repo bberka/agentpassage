@@ -333,9 +333,17 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 			// Replay persisted turns as session/update chunks per ACP loadSession spec.
 			for _, m := range hist {
-				updType := "user_message_chunk"
-				if m.Role == "assistant" {
+				if m.Content == "" {
+					continue
+				}
+				var updType string
+				switch m.Role {
+				case "user":
+					updType = "user_message_chunk"
+				case "assistant":
 					updType = "agent_message_chunk"
+				default:
+					continue
 				}
 				notify("session/update", map[string]any{
 					"sessionId": bs.id,
@@ -722,6 +730,8 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 				var kept *backend.AgentSession // the agent session this turn left usable
 				var err error
+				var turnMsgs []backend.Message
+				stopReason := "end_turn"
 				acpStreamCB := func(ch backend.StreamChunk) error {
 					if len(ch.RawACPUpdate) > 0 {
 						notify("session/update", map[string]any{
@@ -789,6 +799,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 
 						workMsgs := append([]backend.Message(nil), histSnap...)
 						tools := rt.tools()
+						hitToolLimit := true
 						for range maxToolRounds {
 							var roundSB strings.Builder
 							var acc toolCallAcc
@@ -830,6 +841,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 								return nil
 							})
 							if err != nil {
+								hitToolLimit = false
 								break
 							}
 							calls := acc.finish()
@@ -838,8 +850,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 								if bad {
 									err = errToolMarkup
 								} else {
+									roundSB.WriteString(tail)
 									emitText(tail)
+									if roundSB.Len() > 0 {
+										turnMsgs = append(turnMsgs, backend.Message{
+											Role:    "assistant",
+											Content: roundSB.String(),
+										})
+									}
 								}
+								hitToolLimit = false
 								break
 							}
 							// Ignore any trailing held text before tool calls, or flush if safe.
@@ -847,25 +867,92 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 								roundSB.WriteString(tail)
 								emitText(tail)
 							}
-							workMsgs = append(workMsgs, backend.Message{
+							asstMsg := backend.Message{
 								Role:      "assistant",
 								Content:   roundSB.String(),
 								ToolCalls: calls,
-							})
+							}
+							workMsgs = append(workMsgs, asstMsg)
+							turnMsgs = append(turnMsgs, asstMsg)
 							for _, tc := range calls {
 								if promptCtx.Err() != nil {
 									err = promptCtx.Err()
 									break
 								}
 								res := rt.execute(promptCtx, tc)
-								workMsgs = append(workMsgs, backend.Message{
+								toolMsg := backend.Message{
 									Role:       "tool",
 									ToolCallID: tc.ID,
 									Content:    res,
-								})
+								}
+								workMsgs = append(workMsgs, toolMsg)
+								turnMsgs = append(turnMsgs, toolMsg)
 							}
 							if err != nil {
+								hitToolLimit = false
 								break
+							}
+						}
+						if err == nil && hitToolLimit {
+							stopReason = "max_turn_requests"
+							var wrapSB strings.Builder
+							gate := newMarkupGate(true)
+							wrapMsgs := append(append([]backend.Message(nil), workMsgs...), backend.Message{
+								Role:    "user",
+								Content: "Tool call limit reached for this turn. Summarize what you found and what remains without calling more tools.",
+							})
+							_, err = s.gw.StreamDirect(promptCtx, backend.ChatRequest{
+								Model:           reqModel,
+								ReasoningEffort: reqEffort,
+								Messages:        wrapMsgs,
+								Stream:          true,
+								SessionKey:      bs.id,
+								Conversation:    bs.id,
+								Cwd:             reqCwd,
+								Tools:           tools,
+								ToolChoice:      backend.ToolChoice{Mode: backend.ToolChoiceNone},
+							}, func(ch backend.StreamChunk) error {
+								if ch.Reasoning != "" {
+									notify("session/update", map[string]any{
+										"sessionId": bs.id,
+										"update": map[string]any{
+											"sessionUpdate": "agent_thought_chunk",
+											"content": map[string]any{
+												"type": "text",
+												"text": ch.Reasoning,
+											},
+										},
+									})
+								}
+								if ch.Delta != "" {
+									emit, bad := gate.push(ch.Delta)
+									wrapSB.WriteString(emit)
+									emitText(emit)
+									if bad {
+										return errToolMarkup
+									}
+								}
+								return nil
+							})
+							if err == nil {
+								tail, bad := gate.finish()
+								if bad {
+									err = errToolMarkup
+								} else {
+									wrapSB.WriteString(tail)
+									emitText(tail)
+								}
+							}
+							if err == nil {
+								if wrapSB.Len() == 0 {
+									const notice = "\n\n[Stopped: reached the tool-call limit for this turn. Send a follow-up to continue.]"
+									wrapSB.WriteString(notice)
+									emitText(notice)
+								}
+								turnMsgs = append(turnMsgs, backend.Message{
+									Role:    "assistant",
+									Content: wrapSB.String(),
+								})
 							}
 						}
 					}
@@ -916,7 +1003,11 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				}
 
 				s.sessMu.Lock()
-				bs.history = append(bs.history, backend.Message{Role: "assistant", Content: replySB.String()})
+				if len(turnMsgs) > 0 {
+					bs.history = append(bs.history, turnMsgs...)
+				} else {
+					bs.history = append(bs.history, backend.Message{Role: "assistant", Content: replySB.String()})
+				}
 				if bs.title == "" && userText != "" {
 					t := strings.TrimSpace(strings.SplitN(userText, "\n", 2)[0])
 					if len(t) > 64 {
@@ -927,7 +1018,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				bs.updatedAt = time.Now()
 				s.sessMu.Unlock()
 				s.saveSession(bs)
-				replyOK(msgID, map[string]any{"stopReason": "end_turn"})
+				replyOK(msgID, map[string]any{"stopReason": stopReason})
 			}()
 
 		case "session/cancel":

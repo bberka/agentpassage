@@ -104,7 +104,9 @@ func newAPIKeyTestGatewayPerm(t *testing.T, baseURL string, exposeModes bool, pe
 	}}
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
-	return gateway.New(dir, cfg, sec, reg, nil)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
+	return gw
 }
 
 func TestACPBridgeAPIKeyToolsEndToEnd(t *testing.T) {
@@ -505,6 +507,217 @@ func TestACPBridgeAPIKeySharedHostMCP(t *testing.T) {
 	}
 	if reply.String() != "shared ok" {
 		t.Fatalf("reply = %q, want shared ok", reply.String())
+	}
+}
+
+func TestAPIKeyToolRoundLimitWrapUpAndHistory(t *testing.T) {
+	origMax := maxToolRounds
+	maxToolRounds = 2
+	t.Cleanup(func() { maxToolRounds = origMax })
+
+	var mu sync.Mutex
+	var calls int
+	var wrapToolChoice any
+	var followUpRoles []string
+	var followUpToolContents []string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ToolChoice any `json:"tool_choice"`
+			Messages   []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		mu.Lock()
+		calls++
+		cur := calls
+		if cur == 3 {
+			wrapToolChoice = req.ToolChoice
+		}
+		if cur == 4 {
+			for _, m := range req.Messages {
+				followUpRoles = append(followUpRoles, m.Role)
+				if m.Role == "tool" {
+					followUpToolContents = append(followUpToolContents, m.Content)
+				}
+			}
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch cur {
+		case 1:
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"step 1. ","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a.txt\",\"content\":\"alpha\"}"}}]}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+		case 2:
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"step 2. ","tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+		case 3:
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Wrapped up after limit."}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		default:
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"Continued with alpha."}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		}
+		fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer upstream.Close()
+
+	workDir := t.TempDir()
+	gw := newAPIKeyTestGateway(t, upstream.URL, false)
+
+	var firstStop, secondStop string
+	var firstReply, secondReply strings.Builder
+	var loadedUserChunks []string
+
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q}}`, workDir))
+		var sid string
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 2 {
+				res, _ := m["result"].(map[string]any)
+				sid, _ = res["sessionId"].(string)
+				break
+			}
+		}
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"work"}]}}`, sid))
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 3 {
+				res, _ := m["result"].(map[string]any)
+				firstStop, _ = res["stopReason"].(string)
+				break
+			}
+			params, _ := m["params"].(map[string]any)
+			upd, _ := params["update"].(map[string]any)
+			if kind, _ := upd["sessionUpdate"].(string); kind == "agent_message_chunk" {
+				content, _ := upd["content"].(map[string]any)
+				text, _ := content["text"].(string)
+				firstReply.WriteString(text)
+			}
+		}
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"and?"}]}}`, sid))
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 4 {
+				res, _ := m["result"].(map[string]any)
+				secondStop, _ = res["stopReason"].(string)
+				break
+			}
+			params, _ := m["params"].(map[string]any)
+			upd, _ := params["update"].(map[string]any)
+			if kind, _ := upd["sessionUpdate"].(string); kind == "agent_message_chunk" {
+				content, _ := upd["content"].(map[string]any)
+				text, _ := content["text"].(string)
+				secondReply.WriteString(text)
+			}
+		}
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"session/load","params":{"sessionId":%q,"cwd":%q}}`, sid, workDir))
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 5 {
+				break
+			}
+			params, _ := m["params"].(map[string]any)
+			upd, _ := params["update"].(map[string]any)
+			if kind, _ := upd["sessionUpdate"].(string); kind == "user_message_chunk" {
+				content, _ := upd["content"].(map[string]any)
+				text, _ := content["text"].(string)
+				loadedUserChunks = append(loadedUserChunks, text)
+			}
+		}
+	})
+
+	if firstStop != "max_turn_requests" {
+		t.Fatalf("first stopReason = %q, want max_turn_requests", firstStop)
+	}
+	if wrapToolChoice != "none" {
+		t.Fatalf("wrap-up tool_choice = %#v, want \"none\"", wrapToolChoice)
+	}
+	if !strings.Contains(firstReply.String(), "Wrapped up after limit.") {
+		t.Fatalf("first reply = %q, want wrap-up text", firstReply.String())
+	}
+	if secondStop != "end_turn" || secondReply.String() != "Continued with alpha." {
+		t.Fatalf("second turn stop=%q reply=%q", secondStop, secondReply.String())
+	}
+	if len(followUpToolContents) < 2 || !strings.Contains(strings.Join(followUpToolContents, "\n"), "alpha") {
+		t.Fatalf("follow-up missing prior tool results: roles=%v contents=%v", followUpRoles, followUpToolContents)
+	}
+	if len(loadedUserChunks) != 2 || loadedUserChunks[0] != "work" || loadedUserChunks[1] != "and?" {
+		t.Fatalf("session/load replayed user chunks = %q, want [work and?]", loadedUserChunks)
+	}
+}
+
+func TestAPIKeyToolRoundLimitFallbackNotice(t *testing.T) {
+	origMax := maxToolRounds
+	maxToolRounds = 1
+	t.Cleanup(func() { maxToolRounds = origMax })
+
+	var mu sync.Mutex
+	var calls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		cur := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if cur == 1 {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"b.txt\",\"content\":\"beta\"}"}}]}}]}`)
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+		} else {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`)
+		}
+		fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer upstream.Close()
+
+	workDir := t.TempDir()
+	gw := newAPIKeyTestGateway(t, upstream.URL, false)
+
+	var stop string
+	var reply strings.Builder
+	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+		_ = readLine()
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q}}`, workDir))
+		var sid string
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 2 {
+				res, _ := m["result"].(map[string]any)
+				sid, _ = res["sessionId"].(string)
+				break
+			}
+		}
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"work"}]}}`, sid))
+		for {
+			m := readLine()
+			if id, ok := m["id"].(float64); ok && id == 3 {
+				res, _ := m["result"].(map[string]any)
+				stop, _ = res["stopReason"].(string)
+				break
+			}
+			params, _ := m["params"].(map[string]any)
+			upd, _ := params["update"].(map[string]any)
+			if kind, _ := upd["sessionUpdate"].(string); kind == "agent_message_chunk" {
+				content, _ := upd["content"].(map[string]any)
+				text, _ := content["text"].(string)
+				reply.WriteString(text)
+			}
+		}
+	})
+
+	if stop != "max_turn_requests" {
+		t.Fatalf("stopReason = %q, want max_turn_requests", stop)
+	}
+	if !strings.Contains(reply.String(), "tool-call limit") {
+		t.Fatalf("reply = %q, want fallback tool-call limit notice", reply.String())
 	}
 }
 
