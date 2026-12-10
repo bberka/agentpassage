@@ -178,36 +178,29 @@ func runPermissionTurn(t *testing.T, gw *gateway.Server, hostMode string) (int, 
 	return permCount, agentText.String()
 }
 
-func TestAgentPermissionForwardedWithoutHostMode(t *testing.T) {
-	gw := newPermissionTestGateway(t, "", false)
-	permCount, text := runPermissionTurn(t, gw, "")
-	if permCount != 1 {
-		t.Fatalf("host permission requests = %d, want 1", permCount)
+func TestAgentPermissionModePrecedence(t *testing.T) {
+	cases := []struct {
+		name          string
+		accountMode   string
+		explicitMode  bool
+		hostMode      string
+		wantPermCount int
+	}{
+		{name: "forwarded without host mode", wantPermCount: 1},
+		{name: "keeps explicit account mode", accountMode: config.PermAutoApprove, explicitMode: true, wantPermCount: 0},
+		{name: "keeps host mode", hostMode: "auto", wantPermCount: 0},
 	}
-	if !strings.Contains(text, "perm:selected:allow_once") {
-		t.Fatalf("agent got %q, want the host's allow_once", text)
-	}
-}
-
-func TestAgentPermissionKeepsExplicitAccountMode(t *testing.T) {
-	gw := newPermissionTestGateway(t, config.PermAutoApprove, true)
-	permCount, text := runPermissionTurn(t, gw, "")
-	if permCount != 0 {
-		t.Fatalf("host permission requests = %d, want 0 for an explicit account mode", permCount)
-	}
-	if !strings.Contains(text, "perm:selected:allow_once") {
-		t.Fatalf("agent got %q, want auto-approval", text)
-	}
-}
-
-func TestAgentPermissionKeepsHostMode(t *testing.T) {
-	gw := newPermissionTestGateway(t, "", false)
-	permCount, text := runPermissionTurn(t, gw, "auto")
-	if permCount != 0 {
-		t.Fatalf("host permission requests = %d, want 0 when the host set auto", permCount)
-	}
-	if !strings.Contains(text, "perm:selected:allow_once") {
-		t.Fatalf("agent got %q, want the host mode's auto-approval", text)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := newPermissionTestGateway(t, tc.accountMode, tc.explicitMode)
+			permCount, text := runPermissionTurn(t, gw, tc.hostMode)
+			if permCount != tc.wantPermCount {
+				t.Fatalf("host permission requests = %d, want %d", permCount, tc.wantPermCount)
+			}
+			if !strings.Contains(text, "perm:selected:allow_once") {
+				t.Fatalf("agent got %q, want perm:selected:allow_once", text)
+			}
+		})
 	}
 }
 
