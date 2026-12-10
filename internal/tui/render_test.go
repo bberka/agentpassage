@@ -30,10 +30,10 @@ var renderSizes = []renderSize{{80, 24}, {160, 50}}
 // renderScreen is what each full-screen view must show at every size.
 type renderScreen struct {
 	name        string
-	key         string                // number key that opens the screen
-	heading     string                // start of the title or main heading line
-	footerFirst string                // a key hint that must be in the last three lines
-	footerLast  string                // the hint that ends the footer
+	key         string // number key that opens the screen
+	heading     string // start of the title or main heading line
+	footerFirst string // a key hint that must be in the last three lines
+	footerLast  string // the hint that ends the footer
 	rowTail     string // text that must share the long account's row line; "" if the screen lists no accounts
 }
 
