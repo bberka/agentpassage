@@ -3,7 +3,7 @@ name: agentpassage
 description: Manage AgentPassage (apx) accounts, models, routing rules, project routing, model fallbacks, reversible privacy redaction, scoped API keys, usage/quotas, embeddings/rerank, and IDE connections via CLI.
 ---
 
-# AgentPassage (`apx`) CLI Automation
+# AgentPassage (`apx`) CLI automation
 
 Use `apx` non-interactively with `--json` for inspection and `--yes` to skip confirmation prompts when the user has already asked for the change. Every config mutation automatically hot-reloads the running `apx` background service.
 

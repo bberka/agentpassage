@@ -1,4 +1,4 @@
-# ACP Backends & Custom Descriptors
+# ACP backends & custom descriptors
 
 `apx` drives subscription CLIs through the **Agent Client Protocol (ACP)** over stdio JSON-RPC 2.0. It runs the official CLI binary installed on the apx machine, and apx does not change how that binary identifies itself. Outside ACP, the Grok usage check reads the Grok CLI's sign-in token, calls xAI's billing endpoint itself and identifies as `grok-cli`.
 
@@ -9,7 +9,7 @@ ACP and CLI agents run on the machine where apx runs. A request from another dev
 - To work on a device's own files with a subscription agent, install apx on that device and sign in there.
 - Through a remote apx, only API-key and local models return [tool calls](api-reference.md#tool-calls) for your client to run.
 
-## How ACP Mode Works
+## How ACP mode works
 
 1. When a request targets an ACP account, `apx` lazily spawns that account's official CLI command in an isolated profile directory:
    ```
@@ -25,7 +25,7 @@ ACP and CLI agents run on the machine where apx runs. A request from another dev
 - **No session hint:** Each request opens a fresh ACP session.
 - **Working directory:** Pass `X-Apx-Cwd: /path/to/dir` per request, or configure a default working directory per account on the **Accounts** screen (`e`).
 
-## Permission Handling
+## Permission handling
 
 When an ACP agent calls `session/request_permission`, `apx` answers it with the account's `permission_mode` (press `p` on the Accounts screen to cycle):
 
@@ -48,13 +48,13 @@ Until the host sets a mode, and while `[acp] expose_modes` is off (the default),
 
 With the menu shown, new sessions start in Auto.
 
-## Tool Activity Streaming
+## Tool activity streaming
 
 In Settings (`7`), toggle ACP Tool Activity:
 - `drop` (**default**): Only assistant text chunks are streamed.
 - `text`: Formats tool calls and updates inline as plain text (e.g. `[tool: read_file]`).
 
-## Built-in ACP Descriptors
+## Built-in ACP descriptors
 
 | ID | Name | Detect Binary | Isolation Mechanism |
 |---|---|---|---|
@@ -69,7 +69,7 @@ Since 2026-06-18 Gemini CLI serves only API keys and Gemini Code Assist Enterpri
 
 > **Terms notice:** Check each provider's terms of service before driving a subscription CLI from third-party clients or across multiple accounts.
 
-## Adding Custom Descriptors (`backends.d/*.yaml`)
+## Adding custom descriptors (`backends.d/*.yaml`)
 
 Drop a YAML file into `<data-dir>/backends.d/` (on Linux, `~/.config/agentpassage/backends.d/`) to add or override an ACP tool without rebuilding `apx`:
 
