@@ -171,6 +171,7 @@ const usageHubHTML = `<!doctype html>
     <div class="card"><div class="kpi-label">Output Tokens</div><div class="kpi-val" id="kOut">0</div><div class="kpi-sub" id="kOutSub">completion tokens</div></div>
     <div class="card"><div class="kpi-label">Cache Hits</div><div class="kpi-val" id="kCache">0</div><div class="kpi-sub" id="kCacheSub">0% of input</div></div>
     <div class="card"><div class="kpi-label">Avg Latency</div><div class="kpi-val" id="kLat">0 ms</div><div class="kpi-sub" id="kModels">0 models</div></div>
+    <div class="card"><div class="kpi-label">Avg Speed</div><div class="kpi-val" id="kTps">—</div><div class="kpi-sub" id="kTpsSub">effective output tok/s</div></div>
     <div class="card"><div class="kpi-label">Est. Cost (Ref)</div><div class="kpi-val" id="kCost">$0.00</div><div class="kpi-sub" id="kCostSub">estimate at list prices</div></div>
   </section>
 
@@ -188,14 +189,14 @@ const usageHubHTML = `<!doctype html>
     <div class="card">
       <h2><span>By Account &amp; Live Health</span><span id="healthMeta" class="muted" style="font-size:12px;font-weight:400;"></span></h2>
       <div class="table-wrap wide">
-        <table><thead><tr><th>Account</th><th>State</th><th>Probe</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th></tr></thead><tbody id="acctBody"></tbody></table>
+        <table><thead><tr><th>Account</th><th>State</th><th>Probe</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th></tr></thead><tbody id="acctBody"></tbody></table>
       </div>
       <button class="more-btn hidden" id="more-acct" aria-expanded="false">Show more</button>
     </div>
     <div class="card">
       <h2>By Model</h2>
       <div class="table-wrap">
-        <table><thead><tr><th>Model</th><th class="num">Reqs</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Est. Cost</th><th class="num">Share</th></tr></thead><tbody id="modelBody"></tbody></table>
+        <table><thead><tr><th>Model</th><th class="num">Reqs</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. Cost</th><th class="num">Share</th></tr></thead><tbody id="modelBody"></tbody></table>
       </div>
       <button class="more-btn hidden" id="more-model" aria-expanded="false">Show more</button>
     </div>
@@ -205,14 +206,14 @@ const usageHubHTML = `<!doctype html>
     <div class="card">
       <h2>By API Key</h2>
       <div class="table-wrap">
-        <table><thead><tr><th>API Key</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Est. Cost</th></tr></thead><tbody id="keyBody"></tbody></table>
+        <table><thead><tr><th>API Key</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. Cost</th></tr></thead><tbody id="keyBody"></tbody></table>
       </div>
       <button class="more-btn hidden" id="more-key" aria-expanded="false">Show more</button>
     </div>
     <div class="card">
       <h2>By Project</h2>
       <div class="table-wrap">
-        <table><thead><tr><th>Project</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Est. Cost</th></tr></thead><tbody id="projBody"></tbody></table>
+        <table><thead><tr><th>Project</th><th class="num">Reqs</th><th class="num">Err</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. Cost</th></tr></thead><tbody id="projBody"></tbody></table>
       </div>
       <button class="more-btn hidden" id="more-proj" aria-expanded="false">Show more</button>
     </div>
@@ -221,7 +222,7 @@ const usageHubHTML = `<!doctype html>
   <section class="card">
     <h2>Recent Requests (last 50)</h2>
     <div class="table-wrap wide">
-      <table><thead><tr><th>Time</th><th>Endpoint</th><th>Model</th><th>Account</th><th>Status</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Latency</th></tr></thead><tbody id="recentBody"></tbody></table>
+      <table><thead><tr><th>Time</th><th>Endpoint</th><th>Model</th><th>Account</th><th>Status</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Latency</th></tr></thead><tbody id="recentBody"></tbody></table>
     </div>
     <button class="more-btn hidden" id="more-recent" aria-expanded="false">Show more</button>
   </section>
@@ -271,6 +272,16 @@ const hitRateOf = o => {
   return Math.max(0, Math.min(100, r));
 };
 const fmtHit = o => hitRateOf(o).toFixed(0) + '%';
+const fmtTps = v => {
+  const n = Number(v || 0);
+  if (n <= 0) return '—';
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' tok/s';
+};
+const fmtTpsCell = v => {
+  const n = Number(v || 0);
+  if (n <= 0) return '—';
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + '/s';
+};
 // The shared Input, Output, Cache Hits and hit-rate cells for a breakdown row.
 // A trailing ~ on the input marks an estimated count.
 const tokenCells = (o, estimated) =>
@@ -487,6 +498,7 @@ function render() {
   };
   $('kLat').textContent = fmtDur(u.avg_latency_ms);
   $('kModels').textContent = fmtNum(s.models_count) + ' exposed models · ' + esc(s.secrets_backend || '');
+  $('kTps').textContent = fmtTps(u.avg_tok_per_sec);
   $('kCost').textContent = fmtCost(u.estimated_cost_usd);
   $('kCostSub').textContent = 'estimate at list prices' + (u.unpriced_requests ? ' · ' + fmtNum(u.unpriced_requests) + ' requests unpriced' : '');
 
@@ -537,33 +549,34 @@ function render() {
     return '<span class="badge b-err" title="' + esc(p.error || '') + '">' + esc(p.status) + '</span>';
   };
   const acctRows = Array.from(mergedAccts.values()).map(a =>
-    '<tr><td>' + esc(a.account) + '</td><td>' + stateBadge(a.state) + '</td><td>' + probeBadge(probeByKey[a.account]) + '</td><td class="num">' + fmtNum(a.requests) + '</td><td class="num">' + fmtNum(a.errors) + '</td>' + tokenCells(a) + '</tr>'
+    '<tr><td>' + esc(a.account) + '</td><td>' + stateBadge(a.state) + '</td><td>' + probeBadge(probeByKey[a.account]) + '</td><td class="num">' + fmtNum(a.requests) + '</td><td class="num">' + fmtNum(a.errors) + '</td>' + tokenCells(a) + '<td class="num">' + fmtTpsCell(a.avg_tok_per_sec) + '</td></tr>'
   );
-  renderTable('acct', 'acctBody', acctRows, '<tr><td colspan="9" class="muted">No accounts yet</td></tr>');
+  renderTable('acct', 'acctBody', acctRows, '<tr><td colspan="10" class="muted">No accounts yet</td></tr>');
 
   const totalReq = Math.max(1, u.total_requests || 1);
   const modelRows = (u.by_model || []).map(m => {
     const share = Math.round((m.requests / totalReq) * 100);
-    return '<tr><td>' + esc(m.model) + '</td><td class="num">' + fmtNum(m.requests) + '</td>' + tokenCells(m) + '<td class="num">' + esc(fmtCost(m.estimated_cost_usd)) + '</td><td class="num"><span class="share-bg"><span class="share-fg" style="width:' + share + '%"></span></span> ' + share + '%</td></tr>';
+    return '<tr><td>' + esc(m.model) + '</td><td class="num">' + fmtNum(m.requests) + '</td>' + tokenCells(m) + '<td class="num">' + fmtTpsCell(m.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(m.estimated_cost_usd)) + '</td><td class="num"><span class="share-bg"><span class="share-fg" style="width:' + share + '%"></span></span> ' + share + '%</td></tr>';
   });
-  renderTable('model', 'modelBody', modelRows, '<tr><td colspan="8" class="muted">No requests recorded yet</td></tr>');
+  renderTable('model', 'modelBody', modelRows, '<tr><td colspan="9" class="muted">No requests recorded yet</td></tr>');
 
   const keyRows = (u.by_key || []).map(k =>
-    '<tr><td>' + esc(k.key) + '</td><td class="num">' + fmtNum(k.requests) + '</td><td class="num">' + fmtNum(k.errors) + '</td>' + tokenCells(k) + '<td class="num">' + esc(fmtCost(k.estimated_cost_usd)) + '</td></tr>'
+    '<tr><td>' + esc(k.key) + '</td><td class="num">' + fmtNum(k.requests) + '</td><td class="num">' + fmtNum(k.errors) + '</td>' + tokenCells(k) + '<td class="num">' + fmtTpsCell(k.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(k.estimated_cost_usd)) + '</td></tr>'
   );
-  renderTable('key', 'keyBody', keyRows, '<tr><td colspan="8" class="muted">No API-key traffic yet</td></tr>');
+  renderTable('key', 'keyBody', keyRows, '<tr><td colspan="9" class="muted">No API-key traffic yet</td></tr>');
 
   const projRows = (u.by_project || []).map(p =>
-    '<tr><td>' + esc(p.project) + '</td><td class="num">' + fmtNum(p.requests) + '</td><td class="num">' + fmtNum(p.errors) + '</td>' + tokenCells(p) + '<td class="num">' + esc(fmtCost(p.estimated_cost_usd)) + '</td></tr>'
+    '<tr><td>' + esc(p.project) + '</td><td class="num">' + fmtNum(p.requests) + '</td><td class="num">' + fmtNum(p.errors) + '</td>' + tokenCells(p) + '<td class="num">' + fmtTpsCell(p.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(p.estimated_cost_usd)) + '</td></tr>'
   );
-  renderTable('proj', 'projBody', projRows, '<tr><td colspan="8" class="muted">No project traffic yet</td></tr>');
+  renderTable('proj', 'projBody', projRows, '<tr><td colspan="9" class="muted">No project traffic yet</td></tr>');
 
   const recentRows = (u.recent || []).map(r => {
     const ok = r.status >= 200 && r.status < 400;
     const t = new Date(r.time).toLocaleTimeString();
-    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td>' + tokenCells(r, r.estimated) + '<td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
+    const tps = (r.completion_tokens > 0 && r.duration_ms > 0) ? (r.completion_tokens * 1000 / r.duration_ms) : 0;
+    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td>' + tokenCells(r, r.estimated) + '<td class="num">' + fmtTpsCell(tps) + '</td><td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
   });
-  renderTable('recent', 'recentBody', recentRows, '<tr><td colspan="10" class="muted">Waiting for traffic...</td></tr>');
+  renderTable('recent', 'recentBody', recentRows, '<tr><td colspan="11" class="muted">Waiting for traffic...</td></tr>');
 }
 
 $('unlockBtn').onclick = () => {

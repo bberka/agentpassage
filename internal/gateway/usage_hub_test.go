@@ -56,8 +56,8 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	now := time.Now()
 	srv := mediaGatewayServer(t, t.TempDir(), &now)
 	for _, rec := range []usage.Record{
-		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 1000, CompletionTokens: 200, CacheReadTokens: 400, CacheWriteTokens: 50},
-		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 500, CompletionTokens: 100, CacheReadTokens: 500},
+		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, DurationMs: 2000, PromptTokens: 1000, CompletionTokens: 200, CacheReadTokens: 400, CacheWriteTokens: 50},
+		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, DurationMs: 1000, PromptTokens: 500, CompletionTokens: 100, CacheReadTokens: 500},
 	} {
 		srv.Usage().Record(rec)
 	}
@@ -67,10 +67,10 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
 	html := hub.Body.String()
 	for _, want := range []string{
-		`id="kIn"`, `id="kOut"`, `id="kCache"`,
+		`id="kIn"`, `id="kOut"`, `id="kCache"`, `id="kTps"`,
 		`<th class="num">In</th>`, `<th class="num">Out</th>`,
-		`<th class="num">Cache</th>`, `<th class="num">Hit</th>`,
-		"tokenCells", "cache_hit_rate",
+		`<th class="num">Cache</th>`, `<th class="num">Hit</th>`, `<th class="num">Tok/s</th>`,
+		"tokenCells", "cache_hit_rate", "avg_tok_per_sec",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("GET /usage missing %q", want)
@@ -100,6 +100,9 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	if sum.CacheHitRate < 59.9 || sum.CacheHitRate > 60.1 {
 		t.Errorf("summary cache hit rate = %v, want 60", sum.CacheHitRate)
 	}
+	if sum.AvgTokPerSec < 99.9 || sum.AvgTokPerSec > 100.1 {
+		t.Errorf("summary avg tok/s = %v, want 100", sum.AvgTokPerSec)
+	}
 	for name, row := range map[string][4]int{
 		"account": {sum.ByAccount[0].PromptTokens, sum.ByAccount[0].CompletionTokens, sum.ByAccount[0].CacheReadTokens, sum.ByAccount[0].CacheWriteTokens},
 		"model":   {sum.ByModel[0].PromptTokens, sum.ByModel[0].CompletionTokens, sum.ByModel[0].CacheReadTokens, sum.ByModel[0].CacheWriteTokens},
@@ -112,5 +115,8 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"cache_hit_rate":60`) {
 		t.Errorf("/admin/usage JSON missing cache_hit_rate: 60")
+	}
+	if !strings.Contains(rec.Body.String(), `"avg_tok_per_sec":100`) {
+		t.Errorf("/admin/usage JSON missing avg_tok_per_sec: 100")
 	}
 }

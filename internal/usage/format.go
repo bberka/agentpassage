@@ -36,3 +36,16 @@ func FormatLatency(ms int64) string {
 	}
 	return fmt.Sprintf("%dh %dm", sec/3600, sec%3600/60)
 }
+
+// FormatTokPerSec renders output throughput compactly ("42.5/s", "140/s", "-").
+// Keeps output within 6 cells so table columns fit an 80-col terminal.
+func FormatTokPerSec(tps float64) string {
+	switch {
+	case tps <= 0:
+		return "-"
+	case tps >= 100:
+		return fmt.Sprintf("%.0f/s", tps)
+	default:
+		return fmt.Sprintf("%.1f/s", tps)
+	}
+}

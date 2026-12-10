@@ -46,12 +46,12 @@ func TestUsageScreenSeparatesTokensAndCacheHits(t *testing.T) {
 			view := stripANSI(app.viewUsage(sz.height - 6))
 			assertFits(t, view, sz)
 
-			for _, want := range []string{"In: 1.0k", "Out: 200", "Cache: 400", "(40% hit)", "Write: 50"} {
+			for _, want := range []string{"In: 1.0k", "Out: 200", "Cache: 400", "(40% hit)", "Write: 50", "500/s"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("usage header missing %q:\n%s", want, view)
 				}
 			}
-			for _, col := range []string{"IN", "OUT", "CACHE", "HIT"} {
+			for _, col := range []string{"IN", "OUT", "CACHE", "HIT", "TOK/S"} {
 				if !strings.Contains(view, col) {
 					t.Errorf("usage table missing %q column:\n%s", col, view)
 				}
@@ -63,7 +63,7 @@ func TestUsageScreenSeparatesTokensAndCacheHits(t *testing.T) {
 			if row == "" {
 				t.Fatalf("account row missing:\n%s", view)
 			}
-			for _, want := range []string{"1.0k", "200", "400", "40%"} {
+			for _, want := range []string{"1.0k", "200", "400", "40%", "500/s"} {
 				if !strings.Contains(row, want) {
 					t.Errorf("account row %q missing %q", row, want)
 				}
@@ -85,7 +85,7 @@ func TestUsageKeyCardSeparatesTokensAndCache(t *testing.T) {
 	card := stripANSI(app.renderKeyCard(app.filteredKeyRows(app.srv.LiveUsagePeriod("all").ByKey), 1, 78, 10))
 	assertFits(t, card, renderSize{width: 80, height: 24})
 
-	for _, col := range []string{"KEY", "REQS", "ERR", "IN", "OUT", "CACHE", "HIT", "COST", "AVG"} {
+	for _, col := range []string{"KEY", "REQS", "ERR", "IN", "OUT", "CACHE", "HIT", "TOK/S", "COST", "AVG"} {
 		if !strings.Contains(card, col) {
 			t.Errorf("key card missing %q column:\n%s", col, card)
 		}
@@ -94,7 +94,7 @@ func TestUsageKeyCardSeparatesTokensAndCache(t *testing.T) {
 	if row == "" {
 		t.Fatalf("key row missing:\n%s", card)
 	}
-	for _, want := range []string{"1.0k", "200", "400", "40%"} {
+	for _, want := range []string{"1.0k", "200", "400", "40%", "500/s"} {
 		if !strings.Contains(row, want) {
 			t.Errorf("key row %q missing %q", row, want)
 		}

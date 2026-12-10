@@ -102,13 +102,16 @@ func TestUsageKeyViewListsPerKeyTotals(t *testing.T) {
 	if fields[5] != "1.6k" || fields[6] != "53%" {
 		t.Errorf("team-alpha cache = %q/%q, want 1.6k/53%%", fields[5], fields[6])
 	}
-	if !strings.HasPrefix(fields[7], "~$") {
-		t.Errorf("team-alpha cost = %q, want a priced estimate", fields[7])
+	if fields[7] != "1250/s" {
+		t.Errorf("team-alpha tok/s = %q, want 1250/s", fields[7])
+	}
+	if !strings.HasPrefix(fields[8], "~$") {
+		t.Errorf("team-alpha cost = %q, want a priced estimate", fields[8])
 	}
 	if !strings.Contains(view, "By API Key (2)") {
 		t.Errorf("heading missing from keys view")
 	}
-	for _, col := range []string{"KEY", "REQS", "ERR", "IN", "OUT", "CACHE", "HIT", "COST", "AVG"} {
+	for _, col := range []string{"KEY", "REQS", "ERR", "IN", "OUT", "CACHE", "HIT", "TOK/S", "COST", "AVG"} {
 		if !strings.Contains(view, col) {
 			t.Errorf("column %q missing from keys view", col)
 		}

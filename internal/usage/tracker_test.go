@@ -163,3 +163,40 @@ func TestMonthlySpendCountsPastTheRingBuffer(t *testing.T) {
 		t.Fatalf("spend = %v day / %v month, want %v", day, month, want)
 	}
 }
+
+func TestTokPerSecAggregation(t *testing.T) {
+	trk := New(t.TempDir())
+	defer trk.Close()
+	now := time.Now()
+	// 200 tokens in 2000ms + 300 tokens in 3000ms = 500 tokens / 5s = 100 tok/s.
+	// The 0-completion error record must not dilute throughput.
+	trk.Record(Record{Time: now, Account: "agy/a", Model: "m", APIKey: "k", Project: "p", Status: 200, DurationMs: 2000, PromptTokens: 100, CompletionTokens: 200})
+	trk.Record(Record{Time: now, Account: "agy/a", Model: "m", APIKey: "k", Project: "p", Status: 200, DurationMs: 3000, PromptTokens: 100, CompletionTokens: 300})
+	trk.Record(Record{Time: now, Account: "agy/a", Model: "m", APIKey: "k", Project: "p", Status: 500, DurationMs: 5000, PromptTokens: 50, CompletionTokens: 0})
+
+	sum := trk.SummaryAt(now)
+	if math.Abs(sum.AvgTokPerSec-100) > 1e-6 {
+		t.Errorf("Summary.AvgTokPerSec = %v, want 100", sum.AvgTokPerSec)
+	}
+	if math.Abs(sum.ByAccount[0].AvgTokPerSec-100) > 1e-6 {
+		t.Errorf("ByAccount.AvgTokPerSec = %v, want 100", sum.ByAccount[0].AvgTokPerSec)
+	}
+	if math.Abs(sum.ByModel[0].AvgTokPerSec-100) > 1e-6 {
+		t.Errorf("ByModel.AvgTokPerSec = %v, want 100", sum.ByModel[0].AvgTokPerSec)
+	}
+	if math.Abs(sum.ByKey[0].AvgTokPerSec-100) > 1e-6 {
+		t.Errorf("ByKey.AvgTokPerSec = %v, want 100", sum.ByKey[0].AvgTokPerSec)
+	}
+	if math.Abs(sum.ByProject[0].AvgTokPerSec-100) > 1e-6 {
+		t.Errorf("ByProject.AvgTokPerSec = %v, want 100", sum.ByProject[0].AvgTokPerSec)
+	}
+	if got := FormatTokPerSec(0); got != "-" {
+		t.Errorf("FormatTokPerSec(0) = %q, want -", got)
+	}
+	if got := FormatTokPerSec(42.54); got != "42.5/s" {
+		t.Errorf("FormatTokPerSec(42.54) = %q, want 42.5/s", got)
+	}
+	if got := FormatTokPerSec(142.4); got != "142/s" {
+		t.Errorf("FormatTokPerSec(142.4) = %q, want 142/s", got)
+	}
+}

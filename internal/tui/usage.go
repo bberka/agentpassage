@@ -189,6 +189,7 @@ const (
 	usageOutW   = 6
 	usageCacheW = 6
 	usageHitW   = 4
+	usageTpsW   = 6
 )
 
 // usageTokenCells renders the Input, Output, Cache Hits and hit-rate cells of
@@ -432,12 +433,12 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int)
 func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) string {
 	innerW := width - 4
 	reqW, errW, costW, avgW := 6, 5, 9, 7
-	// Eight fixed cells after KEY plus the eight spaces between the nine cells.
-	fixed := reqW + errW + usageInW + usageOutW + usageCacheW + usageHitW + costW + avgW
-	keyW := clamp(innerW-(fixed+8), 12, 40)
+	// Nine fixed cells after KEY plus the nine spaces between the ten cells.
+	fixed := reqW + errW + usageInW + usageOutW + usageCacheW + usageHitW + usageTpsW + costW + avgW
+	keyW := clamp(innerW-(fixed+9), 12, 40)
 	barW := 0
-	if innerW >= 90 {
-		barW = clamp(innerW-keyW-fixed-9, 0, 14)
+	if innerW >= 96 {
+		barW = clamp(innerW-keyW-fixed-10, 0, 14)
 	}
 
 	total := len(keys)
@@ -470,6 +471,7 @@ func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) s
 		fmt.Sprintf("%-*s", usageOutW, "OUT"),
 		fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
 		fmt.Sprintf("%-*s", usageHitW, "HIT"),
+		fmt.Sprintf("%-*s", usageTpsW, "TOK/S"),
 		fmt.Sprintf("%-*s", costW, "COST"),
 		fmt.Sprintf("%-*s", avgW, "AVG"),
 	}
@@ -493,6 +495,7 @@ func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) s
 			}
 			cells = append(cells, usageTokenCells(k.PromptTokens, k.CompletionTokens, k.CacheReadTokens, k.CacheHitRate)...)
 			cells = append(cells,
+				fmt.Sprintf("%-*s", usageTpsW, usage.FormatTokPerSec(k.AvgTokPerSec)),
 				fmt.Sprintf("%-*s", costW, formatCostUSD(k.EstimatedCostUSD)),
 				fmt.Sprintf("%-*s", avgW, usage.FormatLatency(k.AvgLatencyMs)),
 			)
@@ -579,7 +582,11 @@ func (a *App) viewUsage(bodyHeight int) string {
 		tokensLine += a.surfaceText(" · Write: ") + a.styles.Highlight.Render(usage.FormatCount(u.CacheWriteTokens))
 	}
 	costSpan := a.surfaceText("   Cost: ") + a.styles.Highlight.Render(costStr)
-	avgSpan := a.surfaceText("   Avg: " + usage.FormatLatency(u.AvgLatencyMs))
+	avgText := "   Avg: " + usage.FormatLatency(u.AvgLatencyMs)
+	if u.AvgTokPerSec > 0 {
+		avgText += " · " + usage.FormatTokPerSec(u.AvgTokPerSec)
+	}
+	avgSpan := a.surfaceText(avgText)
 
 	var topLines []string
 	if a.width >= 120 {
@@ -777,13 +784,13 @@ func (a *App) viewUsage(bodyHeight int) string {
 		inW := w - 4
 		contentH := max(h-2, 2)
 		maxRows := max(contentH-2, 0)
-		// Fixed cells after ACCOUNT (40) plus the seven spaces between the
-		// eight cells without a share bar. A bar only stays when it has room
+		// Fixed cells after ACCOUNT (46) plus the eight spaces between the
+		// nine cells without a share bar. A bar only stays when it has room
 		// for its header; otherwise ACCOUNT takes the space.
-		const fixed = 6 + 5 + usageInW + usageOutW + usageCacheW + usageHitW + 7
-		acctW, barW := 18, clamp(inW-fixed-8-18, 0, 14)
+		const fixed = 6 + 5 + usageInW + usageOutW + usageCacheW + usageHitW + usageTpsW + 7
+		acctW, barW := 18, clamp(inW-fixed-9-18, 0, 14)
 		if barW < 6 {
-			barW, acctW = 0, max(inW-fixed-7, 8)
+			barW, acctW = 0, max(inW-fixed-8, 8)
 		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Account (%d)", len(acctRows))))
@@ -795,6 +802,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 			fmt.Sprintf("%-*s", usageOutW, "OUT"),
 			fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
 			fmt.Sprintf("%-*s", usageHitW, "HIT"),
+			fmt.Sprintf("%-*s", usageTpsW, "TOK/S"),
 			fmt.Sprintf("%-7s", "AVG"),
 		}
 		if barW > 0 {
@@ -814,7 +822,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 					fmt.Sprintf("%-5s", usage.FormatCount(ac.Errors)),
 				}
 				cells = append(cells, usageTokenCells(ac.PromptTokens, ac.CompletionTokens, ac.CacheReadTokens, ac.CacheHitRate)...)
-				cells = append(cells, fmt.Sprintf("%-7s", usage.FormatLatency(ac.AvgLatencyMs)))
+				cells = append(cells,
+					fmt.Sprintf("%-*s", usageTpsW, usage.FormatTokPerSec(ac.AvgTokPerSec)),
+					fmt.Sprintf("%-7s", usage.FormatLatency(ac.AvgLatencyMs)),
+				)
 				if barW > 0 {
 					cells = append(cells, a.styles.Highlight.Render(renderShareBar(ac.Requests, totalReq, barW)))
 				}
@@ -828,10 +839,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 		inW := w - 4
 		contentH := max(h-2, 2)
 		maxRows := max(contentH-2, 0)
-		const fixed = 6 + usageInW + usageOutW + usageCacheW + usageHitW + 7
-		modelW, barW := 24, clamp(inW-fixed-7-24, 0, 14)
+		const fixed = 6 + usageInW + usageOutW + usageCacheW + usageHitW + usageTpsW + 7
+		modelW, barW := 24, clamp(inW-fixed-8-24, 0, 14)
 		if barW < 6 {
-			barW, modelW = 0, max(inW-fixed-6, 8)
+			barW, modelW = 0, max(inW-fixed-7, 8)
 		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Model (%d)", len(modelRows))))
@@ -842,6 +853,7 @@ func (a *App) viewUsage(bodyHeight int) string {
 			fmt.Sprintf("%-*s", usageOutW, "OUT"),
 			fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
 			fmt.Sprintf("%-*s", usageHitW, "HIT"),
+			fmt.Sprintf("%-*s", usageTpsW, "TOK/S"),
 			fmt.Sprintf("%-7s", "AVG"),
 		}
 		if barW > 0 {
@@ -860,7 +872,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 					fmt.Sprintf("%-6s", usage.FormatCount(m.Requests)),
 				}
 				cells = append(cells, usageTokenCells(m.PromptTokens, m.CompletionTokens, m.CacheReadTokens, m.CacheHitRate)...)
-				cells = append(cells, fmt.Sprintf("%-7s", usage.FormatLatency(m.AvgLatencyMs)))
+				cells = append(cells,
+					fmt.Sprintf("%-*s", usageTpsW, usage.FormatTokPerSec(m.AvgTokPerSec)),
+					fmt.Sprintf("%-7s", usage.FormatLatency(m.AvgLatencyMs)),
+				)
 				if barW > 0 {
 					cells = append(cells, a.styles.Highlight.Render(renderShareBar(m.Requests, totalReq, barW)))
 				}

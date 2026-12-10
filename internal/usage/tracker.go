@@ -62,6 +62,7 @@ type AccountUsage struct {
 	TotalTokens      int       `json:"total_tokens"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64     `json:"avg_latency_ms"`
+	AvgTokPerSec     float64   `json:"avg_tok_per_sec"`
 	LastUsed         time.Time `json:"last_used"`
 }
 
@@ -77,6 +78,7 @@ type ModelUsage struct {
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
+	AvgTokPerSec     float64 `json:"avg_tok_per_sec"`
 }
 
 type KeyUsage struct {
@@ -91,6 +93,7 @@ type KeyUsage struct {
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
+	AvgTokPerSec     float64 `json:"avg_tok_per_sec"`
 }
 
 type ProjectUsage struct {
@@ -105,6 +108,7 @@ type ProjectUsage struct {
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
+	AvgTokPerSec     float64 `json:"avg_tok_per_sec"`
 }
 
 type Summary struct {
@@ -129,6 +133,7 @@ type Summary struct {
 	// EstimatedCostUSD leaves them out.
 	UnpricedRequests int            `json:"unpriced_requests,omitempty"`
 	AvgLatencyMs     int64          `json:"avg_latency_ms"`
+	AvgTokPerSec     float64        `json:"avg_tok_per_sec"`
 	Hourly24h        []Bucket       `json:"hourly_24h"`
 	Daily14d         []Bucket       `json:"daily_14d"`
 	ByAccount        []AccountUsage `json:"by_account"`
@@ -361,6 +366,15 @@ func CacheHitRate(promptTokens, cacheReadTokens int) float64 {
 	return min(rate, 100)
 }
 
+// TokPerSec returns effective output throughput (completion tokens per second)
+// over total request duration. Returns 0 when either input is non-positive.
+func TokPerSec(completionTokens int, durationMs int64) float64 {
+	if completionTokens <= 0 || durationMs <= 0 {
+		return 0
+	}
+	return float64(completionTokens) * 1000 / float64(durationMs)
+}
+
 // EstimateTokens provides a lightweight ~4 chars/token estimate when streaming ACP/CLI backends omit usage counts.
 func EstimateTokens(text string) int {
 	n := len(text)
@@ -452,24 +466,34 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 	type acctAgg struct {
 		u        AccountUsage
 		latSumMs int64
+		tokOut   int
+		tokDurMs int64
 	}
 	type modelAgg struct {
 		u        ModelUsage
 		latSumMs int64
+		tokOut   int
+		tokDurMs int64
 	}
 	type keyAgg struct {
 		u        KeyUsage
 		latSumMs int64
+		tokOut   int
+		tokDurMs int64
 	}
 	type projAgg struct {
 		u        ProjectUsage
 		latSumMs int64
+		tokOut   int
+		tokDurMs int64
 	}
 	acctMap := make(map[string]*acctAgg)
 	modelMap := make(map[string]*modelAgg)
 	keyMap := make(map[string]*keyAgg)
 	projMap := make(map[string]*projAgg)
 	var totalLatMs int64
+	var totalTokOut int
+	var totalTokDurMs int64
 	var filtered []Record
 
 	for _, r := range recs {
@@ -526,6 +550,11 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		s.TotalTokens += r.TotalTokens
 		s.EstimatedCostUSD += cost
 		totalLatMs += r.DurationMs
+		hasTokDur := r.CompletionTokens > 0 && r.DurationMs > 0
+		if hasTokDur {
+			totalTokOut += r.CompletionTokens
+			totalTokDurMs += r.DurationMs
+		}
 
 		if !r.Time.Before(hourStart) {
 			idx := int(r.Time.Truncate(time.Hour).Sub(hourStart) / time.Hour)
@@ -554,6 +583,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		aa.u.TotalTokens += r.TotalTokens
 		aa.u.EstimatedCostUSD += cost
 		aa.latSumMs += r.DurationMs
+		if hasTokDur {
+			aa.tokOut += r.CompletionTokens
+			aa.tokDurMs += r.DurationMs
+		}
 		if r.Time.After(aa.u.LastUsed) {
 			aa.u.LastUsed = r.Time
 		}
@@ -578,6 +611,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		ma.u.TotalTokens += r.TotalTokens
 		ma.u.EstimatedCostUSD += cost
 		ma.latSumMs += r.DurationMs
+		if hasTokDur {
+			ma.tokOut += r.CompletionTokens
+			ma.tokDurMs += r.DurationMs
+		}
 
 		kName := r.APIKey
 		if kName == "" {
@@ -599,6 +636,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		ka.u.TotalTokens += r.TotalTokens
 		ka.u.EstimatedCostUSD += cost
 		ka.latSumMs += r.DurationMs
+		if hasTokDur {
+			ka.tokOut += r.CompletionTokens
+			ka.tokDurMs += r.DurationMs
+		}
 
 		pName := r.Project
 		if pName == "" {
@@ -620,12 +661,17 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		pa.u.TotalTokens += r.TotalTokens
 		pa.u.EstimatedCostUSD += cost
 		pa.latSumMs += r.DurationMs
+		if hasTokDur {
+			pa.tokOut += r.CompletionTokens
+			pa.tokDurMs += r.DurationMs
+		}
 	}
 
 	if s.TotalRequests > 0 {
 		s.SuccessRate = float64(s.SuccessRequests) * 100.0 / float64(s.TotalRequests)
 		s.AvgLatencyMs = totalLatMs / int64(s.TotalRequests)
 	}
+	s.AvgTokPerSec = TokPerSec(totalTokOut, totalTokDurMs)
 	s.CacheHitRate = CacheHitRate(s.PromptTokens, s.CacheReadTokens)
 	for i := range s.Hourly24h {
 		s.Hourly24h[i].CacheHitRate = CacheHitRate(s.Hourly24h[i].PromptTokens, s.Hourly24h[i].CacheReadTokens)
@@ -641,6 +687,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if aa.u.Requests > 0 {
 			aa.u.AvgLatencyMs = aa.latSumMs / int64(aa.u.Requests)
 		}
+		aa.u.AvgTokPerSec = TokPerSec(aa.tokOut, aa.tokDurMs)
 		aa.u.CacheHitRate = CacheHitRate(aa.u.PromptTokens, aa.u.CacheReadTokens)
 		s.ByAccount = append(s.ByAccount, aa.u)
 	}
@@ -655,6 +702,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if ma.u.Requests > 0 {
 			ma.u.AvgLatencyMs = ma.latSumMs / int64(ma.u.Requests)
 		}
+		ma.u.AvgTokPerSec = TokPerSec(ma.tokOut, ma.tokDurMs)
 		ma.u.CacheHitRate = CacheHitRate(ma.u.PromptTokens, ma.u.CacheReadTokens)
 		s.ByModel = append(s.ByModel, ma.u)
 	}
@@ -669,6 +717,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if ka.u.Requests > 0 {
 			ka.u.AvgLatencyMs = ka.latSumMs / int64(ka.u.Requests)
 		}
+		ka.u.AvgTokPerSec = TokPerSec(ka.tokOut, ka.tokDurMs)
 		ka.u.CacheHitRate = CacheHitRate(ka.u.PromptTokens, ka.u.CacheReadTokens)
 		s.ByKey = append(s.ByKey, ka.u)
 	}
@@ -683,6 +732,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if pa.u.Requests > 0 {
 			pa.u.AvgLatencyMs = pa.latSumMs / int64(pa.u.Requests)
 		}
+		pa.u.AvgTokPerSec = TokPerSec(pa.tokOut, pa.tokDurMs)
 		pa.u.CacheHitRate = CacheHitRate(pa.u.PromptTokens, pa.u.CacheReadTokens)
 		s.ByProject = append(s.ByProject, pa.u)
 	}
