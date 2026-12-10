@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,12 +14,17 @@ import (
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 21
+const settingsCount = 28
 
 // Settings rows that open a menu instead of acting at once.
 const (
-	settingLocalKey = 2
-	settingService  = 6
+	settingLocalKey          = 2
+	settingService           = 6
+	settingPrivacy           = 11
+	settingAlerts            = 12
+	settingCache             = 17
+	settingDecision          = 18
+	settingImagePromptWriter = 27
 )
 
 // Tests replace these so they don't touch the real service manager.
@@ -58,6 +64,16 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.openMenu("Local Key", a.localKeyMenu)
 		case settingService:
 			a.openMenu("Background Service", a.serviceMenu)
+		case settingPrivacy:
+			a.openMenu("Privacy Filter", a.privacyMenu)
+		case settingAlerts:
+			a.openMenu("Alerts", a.alertsMenu)
+		case settingCache:
+			a.openMenu("Response Cache", a.cacheMenu)
+		case settingDecision:
+			a.openMenu("Decision Model", a.decisionMenu)
+		case settingImagePromptWriter:
+			a.openMenu("Image Prompt Writer", a.imagePromptWriterMenu)
 		default:
 			return a, a.runSetting(idx)
 		}
@@ -119,6 +135,271 @@ func (a *App) serviceMenu() (row, screen []menuItem) {
 		row = append(row, menuItem{label: "Uninstall", key: "S", run: func() tea.Cmd { a.confirmUninstallService(); return nil }})
 	}
 	return row, nil
+}
+
+func boolOnOff(b bool) string {
+	if b {
+		return "ON"
+	}
+	return "off"
+}
+
+func (a *App) privacyMenu() (row, screen []menuItem) {
+	cfg := a.srv.Config()
+	return []menuItem{
+		{label: "Privacy filter", value: boolOnOff(cfg.Privacy.Enabled), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Privacy.Enabled = !c.Privacy.Enabled
+			_ = a.srv.ReloadConfig(c)
+			if c.Privacy.Enabled {
+				a.setStatus("Privacy filter enabled", false)
+			} else {
+				a.setStatus("Privacy filter disabled", false)
+			}
+			return nil
+		}},
+		{label: "Redact API keys", value: boolOnOff(cfg.Privacy.RedactAPIKeys), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Privacy.RedactAPIKeys = !c.Privacy.RedactAPIKeys
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Redact API keys: "+boolOnOff(c.Privacy.RedactAPIKeys), false)
+			return nil
+		}},
+		{label: "Redact emails", value: boolOnOff(cfg.Privacy.RedactEmails), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Privacy.RedactEmails = !c.Privacy.RedactEmails
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Redact emails: "+boolOnOff(c.Privacy.RedactEmails), false)
+			return nil
+		}},
+		{label: "Redact phones", value: boolOnOff(cfg.Privacy.RedactPhones), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Privacy.RedactPhones = !c.Privacy.RedactPhones
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Redact phones: "+boolOnOff(c.Privacy.RedactPhones), false)
+			return nil
+		}},
+		{label: "Custom patterns", value: fmt.Sprintf("%d", len(cfg.Privacy.CustomPatterns)), subTitle: "Privacy Patterns", sub: a.privacyPatternItems},
+	}, nil
+}
+
+func (a *App) privacyPatternItems() []menuItem {
+	cfg := a.srv.Config()
+	items := []menuItem{
+		{label: "Add pattern", run: func() tea.Cmd {
+			return a.openEditModal("Add Privacy Pattern", "Format: name=regex (e.g. token=tok_[a-z0-9]+)", "", func(val string) error {
+				name, pat, ok := strings.Cut(strings.TrimSpace(val), "=")
+				name = strings.TrimSpace(name)
+				pat = strings.TrimSpace(pat)
+				if !ok || name == "" || pat == "" {
+					return fmt.Errorf("use name=regex")
+				}
+				if _, err := regexp.Compile(pat); err != nil {
+					return fmt.Errorf("invalid regex: %w", err)
+				}
+				c := a.srv.Config()
+				c.Privacy.CustomPatterns = append(c.Privacy.CustomPatterns, config.PrivacyPattern{Name: name, Pattern: pat})
+				_ = a.srv.ReloadConfig(c)
+				a.setStatus("Added privacy pattern "+name, false)
+				return nil
+			})
+		}},
+	}
+	for i, p := range cfg.Privacy.CustomPatterns {
+		idx := i
+		pat := p
+		items = append(items, menuItem{
+			label: "Remove " + pat.Name,
+			value: pat.Pattern,
+			run: func() tea.Cmd {
+				c := a.srv.Config()
+				if idx >= 0 && idx < len(c.Privacy.CustomPatterns) {
+					c.Privacy.CustomPatterns = append(c.Privacy.CustomPatterns[:idx], c.Privacy.CustomPatterns[idx+1:]...)
+					_ = a.srv.ReloadConfig(c)
+					a.setStatus("Removed privacy pattern "+pat.Name, false)
+				}
+				return nil
+			},
+		})
+	}
+	return items
+}
+
+func (a *App) alertsMenu() (row, screen []menuItem) {
+	cfg := a.srv.Config()
+	return []menuItem{
+		{label: "Alerts", value: boolOnOff(cfg.Alerts.Enabled), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Alerts.Enabled = !c.Alerts.Enabled
+			if c.Alerts.Enabled && !c.Alerts.Desktop && c.Alerts.WebhookURL == "" {
+				c.Alerts.Desktop = true
+			}
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Alerts enabled=%v desktop=%v", c.Alerts.Enabled, c.Alerts.Desktop), false)
+			return nil
+		}},
+		{label: "Desktop notifications", value: boolOnOff(cfg.Alerts.Desktop), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Alerts.Desktop = !c.Alerts.Desktop
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Desktop alerts: "+boolOnOff(c.Alerts.Desktop), false)
+			return nil
+		}},
+	}, nil
+}
+
+func (a *App) cacheMenu() (row, screen []menuItem) {
+	cfg := a.srv.Config()
+	maxVal := "default"
+	if cfg.Cache.MaxEntries > 0 {
+		maxVal = strconv.Itoa(cfg.Cache.MaxEntries)
+	}
+	ttlVal := "default"
+	if cfg.Cache.TTLSeconds > 0 {
+		ttlVal = fmt.Sprintf("%ds", cfg.Cache.TTLSeconds)
+	}
+	return []menuItem{
+		{label: "Response cache", value: boolOnOff(cfg.Cache.Enabled), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Cache.Enabled = !c.Cache.Enabled
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Local response/embedding cache = %v", c.Cache.Enabled), false)
+			return nil
+		}},
+		{label: "Max entries", value: maxVal, run: func() tea.Cmd {
+			return a.openEditModal("Cache Max Entries", "Maximum cached responses (blank or 0 = default)", strconv.Itoa(cfg.Cache.MaxEntries), func(val string) error {
+				v, err := strconv.Atoi(orZero(val))
+				if err != nil || v < 0 {
+					return fmt.Errorf("enter 0 (default) or a positive count")
+				}
+				c := a.srv.Config()
+				c.Cache.MaxEntries = v
+				_ = a.srv.ReloadConfig(c)
+				a.setStatus("Saved cache max entries", false)
+				return nil
+			})
+		}},
+		{label: "TTL (seconds)", value: ttlVal, run: func() tea.Cmd {
+			return a.openEditModal("Cache TTL (seconds)", "How long cached responses stay valid (blank or 0 = default)", strconv.Itoa(cfg.Cache.TTLSeconds), func(val string) error {
+				v, err := strconv.Atoi(orZero(val))
+				if err != nil || v < 0 {
+					return fmt.Errorf("enter 0 (default) or a positive number of seconds")
+				}
+				c := a.srv.Config()
+				c.Cache.TTLSeconds = v
+				_ = a.srv.ReloadConfig(c)
+				a.setStatus("Saved cache TTL", false)
+				return nil
+			})
+		}},
+	}, nil
+}
+
+func (a *App) modelPickerItems(current string, noneLabel string, onPick func(modelID string)) []menuItem {
+	items := []menuItem{
+		{label: noneLabel, value: func() string {
+			if current == "" {
+				return "current"
+			}
+			return ""
+		}(), run: func() tea.Cmd {
+			onPick("")
+			return nil
+		}},
+	}
+	for _, m := range a.srv.Router().ListModels(false) {
+		id := m.ID
+		val := ""
+		if id == current {
+			val = "current"
+		}
+		items = append(items, menuItem{
+			label: id,
+			value: val,
+			run: func() tea.Cmd {
+				onPick(id)
+				return nil
+			},
+		})
+	}
+	return items
+}
+
+func modelDisplayOrNone(id string) string {
+	if id == "" {
+		return "none"
+	}
+	return id
+}
+
+func (a *App) decisionMenu() (row, screen []menuItem) {
+	cfg := a.srv.Config()
+	decID := cfg.Decision.ModelID
+	if decID == "" {
+		decID = "apx/auto"
+	}
+	setTarget := func(label string, assign func(*config.DecisionConfig, string)) func(string) {
+		return func(id string) {
+			c := a.srv.Config()
+			assign(&c.Decision, id)
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Decision "+label+": "+modelDisplayOrNone(id), false)
+		}
+	}
+	return []menuItem{
+		{label: "Decision router", value: boolOnOff(cfg.Decision.Enabled), run: func() tea.Cmd {
+			c := a.srv.Config()
+			c.Decision.Enabled = !c.Decision.Enabled
+			if c.Decision.Enabled && c.Decision.ModelID == "" {
+				c.Decision.ModelID = "apx/auto"
+			}
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Decision model (%s) = %v", c.Decision.ModelID, c.Decision.Enabled), false)
+			return nil
+		}},
+		{label: "Virtual model ID", value: decID, run: func() tea.Cmd {
+			return a.openEditModal("Decision Model ID", "Virtual model name exposed by /v1/models (blank = apx/auto)", cfg.Decision.ModelID, func(val string) error {
+				v := strings.TrimSpace(val)
+				if v == "" {
+					v = "apx/auto"
+				}
+				c := a.srv.Config()
+				c.Decision.ModelID = v
+				_ = a.srv.ReloadConfig(c)
+				a.setStatus("Decision model ID set to "+v, false)
+				return nil
+			})
+		}},
+		{label: "Default model", value: modelDisplayOrNone(cfg.Decision.DefaultModel), subTitle: "Default Model", sub: func() []menuItem {
+			return a.modelPickerItems(cfg.Decision.DefaultModel, "None (clear)", setTarget("default model", func(d *config.DecisionConfig, id string) { d.DefaultModel = id }))
+		}},
+		{label: "Fast model", value: modelDisplayOrNone(cfg.Decision.FastModel), subTitle: "Fast Model", sub: func() []menuItem {
+			return a.modelPickerItems(cfg.Decision.FastModel, "None (clear)", setTarget("fast model", func(d *config.DecisionConfig, id string) { d.FastModel = id }))
+		}},
+		{label: "Coding model", value: modelDisplayOrNone(cfg.Decision.CodingModel), subTitle: "Coding Model", sub: func() []menuItem {
+			return a.modelPickerItems(cfg.Decision.CodingModel, "None (clear)", setTarget("coding model", func(d *config.DecisionConfig, id string) { d.CodingModel = id }))
+		}},
+		{label: "Reasoning model", value: modelDisplayOrNone(cfg.Decision.ReasoningModel), subTitle: "Reasoning Model", sub: func() []menuItem {
+			return a.modelPickerItems(cfg.Decision.ReasoningModel, "None (clear)", setTarget("reasoning model", func(d *config.DecisionConfig, id string) { d.ReasoningModel = id }))
+		}},
+		{label: "Vision model", value: modelDisplayOrNone(cfg.Decision.VisionModel), subTitle: "Vision Model", sub: func() []menuItem {
+			return a.modelPickerItems(cfg.Decision.VisionModel, "None (clear)", setTarget("vision model", func(d *config.DecisionConfig, id string) { d.VisionModel = id }))
+		}},
+	}, nil
+}
+
+func (a *App) imagePromptWriterMenu() (row, screen []menuItem) {
+	cfg := a.srv.Config()
+	return a.modelPickerItems(cfg.Images.PromptWriter, "None (use user message as-is)", func(id string) {
+		c := a.srv.Config()
+		c.Images.PromptWriter = id
+		_ = a.srv.ReloadConfig(c)
+		if id == "" {
+			a.setStatus("Image prompt writer cleared", false)
+		} else {
+			a.setStatus("Image prompt writer set to "+id, false)
+		}
+	}), nil
 }
 
 func (a *App) confirmRotateLocalKey() {
@@ -266,21 +547,6 @@ func (a *App) runSetting(idx int) tea.Cmd {
 		a.openKeysModal()
 	case 10: // Remote Access Guide (Tailscale & Cloudflare Tunnel)
 		a.openRemoteModal()
-	case 11: // Toggle Reversible Privacy Filter
-		cfg.Privacy.Enabled = !cfg.Privacy.Enabled
-		_ = a.srv.ReloadConfig(cfg)
-		if cfg.Privacy.Enabled {
-			a.setStatus("Privacy filter enabled (reversible redaction for API keys, emails, phones)", false)
-		} else {
-			a.setStatus("Privacy filter disabled", false)
-		}
-	case 12: // Toggle Desktop Alerts
-		cfg.Alerts.Enabled = !cfg.Alerts.Enabled
-		if cfg.Alerts.Enabled && !cfg.Alerts.Desktop && cfg.Alerts.WebhookURL == "" {
-			cfg.Alerts.Desktop = true
-		}
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Alerts enabled=%v desktop=%v", cfg.Alerts.Enabled, cfg.Alerts.Desktop), false)
 	case 13: // Edit Alerts Webhook URL
 		return a.openEditModal("Alerts Webhook URL", "POST JSON alert events to this URL (blank = off)", cfg.Alerts.WebhookURL, func(val string) error {
 			cfg := a.srv.Config()
@@ -334,17 +600,6 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			a.setStatus("Saved balance reminder interval", false)
 			return nil
 		})
-	case 17: // Toggle Local Response Cache
-		cfg.Cache.Enabled = !cfg.Cache.Enabled
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Local response/embedding cache = %v", cfg.Cache.Enabled), false)
-	case 18: // Toggle Decision Auto-Router Model (apx/auto)
-		cfg.Decision.Enabled = !cfg.Decision.Enabled
-		if cfg.Decision.Enabled && cfg.Decision.ModelID == "" {
-			cfg.Decision.ModelID = "apx/auto"
-		}
-		_ = a.srv.ReloadConfig(cfg)
-		a.setStatus(fmt.Sprintf("Decision model (%s) = %v", cfg.Decision.ModelID, cfg.Decision.Enabled), false)
 	case 20:
 		return a.openLimitsModal(nil)
 	case 19: // Toggle Session Wait-for-Reset on Quota Exhaustion
@@ -354,6 +609,70 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			a.setStatus("Wait on quota enabled (conversations wait for reset instead of switching accounts)", false)
 		} else {
 			a.setStatus("Wait on quota disabled (conversations switch accounts when exhausted)", false)
+		}
+	case 21: // Edit Auto-Compact Percent
+		return a.openEditModal("Auto-Compact %", "Compact at this % of context window (50-95; blank or 0 = off)", strconv.Itoa(cfg.Sessions.AutoCompactPercent), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || (v != 0 && (v < 50 || v > 95)) {
+				return fmt.Errorf("enter 0 (off) or a percent from 50 to 95")
+			}
+			c := a.srv.Config()
+			c.Sessions.AutoCompactPercent = v
+			_ = a.srv.ReloadConfig(c)
+			if v == 0 {
+				a.setStatus("Auto-compact percent disabled", false)
+			} else {
+				a.setStatus(fmt.Sprintf("Auto-compact percent set to %d%%", v), false)
+			}
+			return nil
+		})
+	case 22: // Edit Auto-Compact Tokens
+		return a.openEditModal("Auto-Compact Tokens", "Compact at this many context tokens (blank or 0 = off)", strconv.Itoa(cfg.Sessions.AutoCompactTokens), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("enter 0 (off) or a positive token count")
+			}
+			c := a.srv.Config()
+			c.Sessions.AutoCompactTokens = v
+			_ = a.srv.ReloadConfig(c)
+			if v == 0 {
+				a.setStatus("Auto-compact tokens disabled", false)
+			} else {
+				a.setStatus(fmt.Sprintf("Auto-compact tokens set to %d", v), false)
+			}
+			return nil
+		})
+	case 23: // Toggle Allow Remote
+		cfg.Server.AllowRemote = !cfg.Server.AllowRemote
+		_ = a.srv.ReloadConfig(cfg)
+		if cfg.Server.AllowRemote {
+			a.setStatus("Allow remote binding enabled (restart apx to apply)", false)
+		} else {
+			a.setStatus("Allow remote binding disabled (loopback only; restart apx to apply)", false)
+		}
+	case 24: // Edit Agent Silence Timeout
+		return a.openEditModal("Agent Timeout", "Seconds without output before cancelling an agent turn (0 = 10m default, -1 = never)", strconv.Itoa(cfg.Server.AgentSilenceTimeoutSeconds), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil {
+				return fmt.Errorf("enter seconds (0 = default, -1 = never)")
+			}
+			c := a.srv.Config()
+			c.Server.AgentSilenceTimeoutSeconds = v
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus("Agent silence timeout: "+formatSilenceTimeout(v), false)
+			return nil
+		})
+	case 25: // Toggle ACP Mode Menu
+		cfg.ACP.ExposeModes = !cfg.ACP.ExposeModes
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("ACP mode menu: "+boolOnOff(cfg.ACP.ExposeModes), false)
+	case 26: // Toggle ACP Host MCP
+		cfg.ACP.DisableHostMCP = !cfg.ACP.DisableHostMCP
+		_ = a.srv.ReloadConfig(cfg)
+		if cfg.ACP.DisableHostMCP {
+			a.setStatus("ACP host MCP forwarding disabled", false)
+		} else {
+			a.setStatus("ACP host MCP forwarding enabled", false)
 		}
 	}
 	return nil
@@ -438,6 +757,30 @@ func (a *App) settingsRows() []settingRow {
 	if cfg.Sessions.WaitForResetWhenExhausted {
 		waitVal = "ON (wait for quota reset on same account)"
 	}
+	autoCompactPctVal := "off"
+	if cfg.Sessions.AutoCompactPercent > 0 {
+		autoCompactPctVal = fmt.Sprintf("%d%% of context window", cfg.Sessions.AutoCompactPercent)
+	}
+	autoCompactTokVal := "off"
+	if cfg.Sessions.AutoCompactTokens > 0 {
+		autoCompactTokVal = fmt.Sprintf("%d tokens", cfg.Sessions.AutoCompactTokens)
+	}
+	allowRemoteVal := "off (loopback only)"
+	if cfg.Server.AllowRemote {
+		allowRemoteVal = "ON (non-loopback allowed)"
+	}
+	acpModesVal := "off (use account permission mode)"
+	if cfg.ACP.ExposeModes {
+		acpModesVal = "ON (expose apx Mode menu)"
+	}
+	acpHostMCPVal := "enabled"
+	if cfg.ACP.DisableHostMCP {
+		acpHostMCPVal = "disabled"
+	}
+	imgWriterVal := "off (use user message)"
+	if cfg.Images.PromptWriter != "" {
+		imgWriterVal = cfg.Images.PromptWriter
+	}
 
 	rows := []settingRow{
 		{"Port", strconv.Itoa(cfg.Server.Port), 0},
@@ -461,6 +804,13 @@ func (a *App) settingsRows() []settingRow {
 		{"Decision Model", decVal, 18},
 		{"Wait on Quota", waitVal, 19},
 		{"Custom Usage Limits", limitsSummary(cfg.Limits), 20},
+		{"Auto-Compact %", autoCompactPctVal, 21},
+		{"Auto-Compact Tokens", autoCompactTokVal, 22},
+		{"Allow Remote", allowRemoteVal, 23},
+		{"Agent Timeout", formatSilenceTimeout(cfg.Server.AgentSilenceTimeoutSeconds), 24},
+		{"ACP Mode Menu", acpModesVal, 25},
+		{"ACP Host MCP", acpHostMCPVal, 26},
+		{"Image Prompt Writer", imgWriterVal, 27},
 	}
 	return rows
 }
@@ -500,6 +850,19 @@ func (a *App) viewSettings(bodyHeight int) string {
 func formatHealthInterval(sec int) string {
 	if sec <= 0 {
 		return "off"
+	}
+	if sec%60 == 0 {
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return fmt.Sprintf("%ds", sec)
+}
+
+func formatSilenceTimeout(sec int) string {
+	if sec < 0 {
+		return "off (never)"
+	}
+	if sec == 0 {
+		return "10m (default)"
 	}
 	if sec%60 == 0 {
 		return fmt.Sprintf("%dm", sec/60)

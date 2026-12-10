@@ -15,6 +15,7 @@ AgentPassage (`apx`) is a Go gateway that serves several AI accounts through HTT
 ## Interface rules
 
 - TUI: one line per list row, every screen's keys in the footer only, plain words, and no free-text model editing where a picker works.
+- Config-to-TUI parity: every user-facing setting added to `internal/config/config.go` (global or per-account) must be editable in `internal/tui/` and applied in `installConfig` (`internal/gateway/server.go`) if it affects runtime behavior. `TestAllConfigSettingsCoveredByTUI` in `internal/tui/settings_test.go` enforces this; only internal, derived, or legacy fields may be added to `tuiExemptConfigFields`.
 - Preview and confirm before changing another tool's config.
 - Notifications are one short title and at most one short line.
 - Show resets and cooldowns as time left (`3d 4h`), not as dates or clock times.

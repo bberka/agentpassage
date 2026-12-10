@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,11 +163,32 @@ func (a *App) accountMenu(id string) menuBuilder {
 				menuItem{label: "Permissions", key: "p", value: acct.PermissionMode, run: func() tea.Cmd { a.cycleAccountPermission(id); return nil }},
 				menuItem{label: "Host profile", key: "H", value: profile, run: func() tea.Cmd { a.toggleHostProfile(id); return nil }},
 				menuItem{label: "Configure sandbox", value: sandboxSummary(acct), subTitle: "Sandbox", sub: func() []menuItem { return a.accountSandboxItems(id) }},
+				menuItem{label: "Environment", value: envSummary(acct.CustomEnv), subTitle: "Environment", sub: func() []menuItem { return a.accountEnvItems(id) }},
+			)
+		}
+		if acct.Kind == config.KindAPIKey {
+			ctxVal := "none"
+			if acct.ContextWindow > 0 {
+				ctxVal = fmt.Sprintf("%d tokens", acct.ContextWindow)
+			}
+			row = append(row,
+				menuItem{label: "Context window", value: ctxVal, run: func() tea.Cmd { return a.editAccountContextWindow(acct) }},
 			)
 		}
 		if acct.Kind == config.KindAPIKey && acct.LocalServer() {
+			startTimeoutVal := "60s (default)"
+			if acct.StartTimeoutSeconds > 0 {
+				startTimeoutVal = fmt.Sprintf("%ds", acct.StartTimeoutSeconds)
+			}
+			stopIdleVal := "off"
+			if acct.StopAfterIdleSeconds > 0 {
+				stopIdleVal = fmt.Sprintf("%ds", acct.StopAfterIdleSeconds)
+			}
 			row = append(row,
 				menuItem{label: "Start command", value: argvList(acct.StartCommand), run: func() tea.Cmd { return a.editAccountStartCommand(acct) }},
+				menuItem{label: "Start timeout", value: startTimeoutVal, run: func() tea.Cmd { return a.editAccountStartTimeout(acct) }},
+				menuItem{label: "Stop command", value: argvList(acct.StopCommand), run: func() tea.Cmd { return a.editAccountStopCommand(acct) }},
+				menuItem{label: "Stop after idle", value: stopIdleVal, run: func() tea.Cmd { return a.editAccountStopAfterIdle(acct) }},
 			)
 		}
 		row = append(row,
@@ -463,6 +486,150 @@ func (a *App) editAccountStartCommand(selected config.AccountConfig) tea.Cmd {
 		a.setStatus("Start command for "+acct.Backend+"/"+acct.Name+": "+argvList(argv), false)
 		return nil
 	})
+}
+
+func (a *App) editAccountStartTimeout(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Start Timeout (seconds)", "Seconds to wait for local server to answer (0 = 60s default, max 600)", strconv.Itoa(selected.StartTimeoutSeconds), func(val string) error {
+		v, err := strconv.Atoi(orZero(val))
+		if err != nil || v < 0 || v > 600 {
+			return fmt.Errorf("enter 0 (default) or 1-600 seconds")
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		acct.StartTimeoutSeconds = v
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus(fmt.Sprintf("Start timeout for %s/%s: %ds", acct.Backend, acct.Name, v), false)
+		return nil
+	})
+}
+
+func (a *App) editAccountStopCommand(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Stop Command", "Run without a shell when the started local server is idle (blank = clear)", joinArgs(selected.StopCommand), func(val string) error {
+		argv, err := splitArgv(val)
+		if err != nil {
+			return err
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		acct.StopCommand = argv
+		if len(argv) > 0 && acct.StopAfterIdleSeconds > 0 {
+			if err := acct.CheckStopCommand(); err != nil {
+				return err
+			}
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("Stop command for "+acct.Backend+"/"+acct.Name+": "+argvList(argv), false)
+		return nil
+	})
+}
+
+func (a *App) editAccountStopAfterIdle(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Stop After Idle (seconds)", "Idle seconds before running stop command (blank or 0 = never)", strconv.Itoa(selected.StopAfterIdleSeconds), func(val string) error {
+		v, err := strconv.Atoi(orZero(val))
+		if err != nil || v < 0 {
+			return fmt.Errorf("enter 0 (never) or a positive number of seconds")
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		acct.StopAfterIdleSeconds = v
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus(fmt.Sprintf("Stop after idle for %s/%s: %ds", acct.Backend, acct.Name, v), false)
+		return nil
+	})
+}
+
+func (a *App) editAccountContextWindow(selected config.AccountConfig) tea.Cmd {
+	return a.openEditModal("Context Window (tokens)", "Model context window for auto-compact % (blank or 0 = unset)", strconv.Itoa(selected.ContextWindow), func(val string) error {
+		v, err := strconv.Atoi(orZero(val))
+		if err != nil || v < 0 {
+			return fmt.Errorf("enter 0 (unset) or a positive token count")
+		}
+		cfg := a.srv.Config()
+		acct := cfg.FindAccount(selected.ID)
+		if acct == nil {
+			return fmt.Errorf("account %q is gone", selected.ID)
+		}
+		acct.ContextWindow = v
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus(fmt.Sprintf("Context window for %s/%s: %d", acct.Backend, acct.Name, v), false)
+		return nil
+	})
+}
+
+func envSummary(env map[string]string) string {
+	if len(env) == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%d var(s)", len(env))
+}
+
+func (a *App) accountEnvItems(id string) []menuItem {
+	found := a.srv.Config().FindAccount(id)
+	if found == nil {
+		return nil
+	}
+	acct := *found
+	items := []menuItem{
+		{label: "Set variable", run: func() tea.Cmd {
+			return a.openEditModal("Set Environment Variable", "Format: KEY=value (restarts ACP worker on next turn)", "", func(val string) error {
+				k, v, ok := strings.Cut(strings.TrimSpace(val), "=")
+				k = strings.TrimSpace(k)
+				if !ok || k == "" {
+					return fmt.Errorf("use KEY=value")
+				}
+				cfg := a.srv.Config()
+				target := cfg.FindAccount(id)
+				if target == nil {
+					return fmt.Errorf("account %q is gone", id)
+				}
+				if target.CustomEnv == nil {
+					target.CustomEnv = map[string]string{}
+				}
+				target.CustomEnv[k] = v
+				if target.Kind == config.KindACP {
+					a.srv.ACP().StopAccount(target.ID)
+				}
+				_ = a.srv.ReloadConfig(cfg)
+				a.setStatus(fmt.Sprintf("Set %s for %s/%s", k, target.Backend, target.Name), false)
+				return nil
+			})
+		}},
+	}
+	keys := make([]string, 0, len(acct.CustomEnv))
+	for k := range acct.CustomEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		key := k
+		items = append(items, menuItem{
+			label: "Remove " + key,
+			value: acct.CustomEnv[key],
+			run: func() tea.Cmd {
+				cfg := a.srv.Config()
+				target := cfg.FindAccount(id)
+				if target != nil && target.CustomEnv != nil {
+					delete(target.CustomEnv, key)
+					if target.Kind == config.KindACP {
+						a.srv.ACP().StopAccount(target.ID)
+					}
+					_ = a.srv.ReloadConfig(cfg)
+					a.setStatus(fmt.Sprintf("Removed %s from %s/%s", key, target.Backend, target.Name), false)
+				}
+				return nil
+			},
+		})
+	}
+	return items
 }
 
 func (a *App) toggleAccount(id string) {

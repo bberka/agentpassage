@@ -391,6 +391,8 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.pool.SyncAccounts(fresh.Accounts)
 	s.httpBE.SetIdleAccounts(fresh.Accounts)
 	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
+	s.acpBE.SetSilenceTimeout(fresh.Server.AgentSilenceTimeout())
+	s.cliBE.SetSilenceTimeout(fresh.Server.AgentSilenceTimeout())
 	s.acpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
 	s.cliBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
 	s.httpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
