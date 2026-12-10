@@ -135,18 +135,20 @@ func TestAlertsEnabledLaterStillFire(t *testing.T) {
 	}
 }
 
-// Balance alerts work without a quota threshold and skip disabled accounts,
-// whose cached balance is never refreshed.
+// Balance and quota threshold alerts skip disabled accounts.
 func TestBalanceAlertWithoutQuotaThreshold(t *testing.T) {
-	cfg := config.AlertsConfig{Enabled: true, Desktop: false, WebhookURL: "http://127.0.0.1:1", BalanceThreshold: 5}
+	cfg := config.AlertsConfig{Enabled: true, Desktop: false, WebhookURL: "http://127.0.0.1:1", BalanceThreshold: 5, QuotaThresholdPct: 90}
 	s := &Server{
 		cfg:    &config.Config{Accounts: []config.AccountConfig{{ID: "off"}, {ID: "ds", Enabled: true}}},
 		alerts: alerts.New(cfg),
 	}
 	rep := quota.Report{Accounts: append(lowBalanceReport(usd(1)),
-		quota.AccountQuota{AccountID: "off", Balances: []quota.Balance{usd(0)}})}
+		quota.AccountQuota{AccountID: "off", Balances: []quota.Balance{usd(0)}, Primary: &quota.Window{Label: "Weekly", UsedPercent: 99}})}
 	s.checkQuotaAlerts(rep)
 	if _, ok := s.balanceAlerts.sent["ds"]; !ok || len(s.balanceAlerts.sent) != 1 {
-		t.Fatalf("want only the enabled account alerted, got %v", s.balanceAlerts.sent)
+		t.Fatalf("want only the enabled account alerted for balance, got %v", s.balanceAlerts.sent)
+	}
+	if len(s.quotaAlerts.sent) != 0 {
+		t.Fatalf("want disabled account not to trigger quota alert, got %v", s.quotaAlerts.sent)
 	}
 }

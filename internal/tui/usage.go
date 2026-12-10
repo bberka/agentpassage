@@ -707,16 +707,29 @@ func (a *App) viewUsage(bodyHeight int) string {
 	remH := max(bodyHeight-lipgloss.Height(topCard)-lipgloss.Height(quotaCard), 6)
 	totalReq := max(u.TotalRequests, 1)
 
-	// The bottom tables follow the same filter as the quota rows.
-	acctRows, modelRows := u.ByAccount, u.ByModel
+	// The bottom tables follow the same filter as the quota rows, and omit disabled accounts.
+	disabledAccts := make(map[string]bool)
+	for _, ac := range a.srv.Config().Accounts {
+		if !ac.Enabled {
+			disabledAccts[ac.Backend+"/"+ac.Name] = true
+		}
+	}
+	var acctRows []usage.AccountUsage
+	for _, ac := range u.ByAccount {
+		if !disabledAccts[ac.Account] {
+			acctRows = append(acctRows, ac)
+		}
+	}
+	modelRows := u.ByModel
 	if a.filterText != "" {
 		q := strings.ToLower(a.filterText)
-		acctRows = nil
-		for _, ac := range u.ByAccount {
+		var filteredAccts []usage.AccountUsage
+		for _, ac := range acctRows {
 			if strings.Contains(strings.ToLower(ac.Account), q) {
-				acctRows = append(acctRows, ac)
+				filteredAccts = append(filteredAccts, ac)
 			}
 		}
+		acctRows = filteredAccts
 		modelRows = nil
 		for _, m := range u.ByModel {
 			if strings.Contains(strings.ToLower(m.Model), q) {

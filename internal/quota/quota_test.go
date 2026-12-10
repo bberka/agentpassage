@@ -2,6 +2,7 @@ package quota_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -476,5 +477,43 @@ func TestUsageForModel(t *testing.T) {
 	agy.Groups[1].Secondary = win("Weekly", 100, &earlier)
 	if u := agy.UsageForModel("claude-sonnet-5-5", now); u.Exhausted {
 		t.Fatalf("reset window still exhausted: %+v", u)
+	}
+}
+
+func TestDisabledAccountNotPulledOrReported(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"10.00"}]}`))
+	}))
+	defer srv.Close()
+
+	accts := []config.AccountConfig{
+		{ID: "ds-on", Name: "on", Backend: "deepseek", Kind: config.KindAPIKey, Enabled: true, BaseURL: srv.URL},
+		{ID: "ds-off", Name: "off", Backend: "deepseek", Kind: config.KindAPIKey, Enabled: false, BaseURL: srv.URL},
+	}
+	f := quota.New(t.TempDir(), func() []config.AccountConfig { return accts }, nil, func(string) string { return "sk-test" })
+
+	if q := f.RefreshOne(t.Context(), accts[1]); q.AccountID != "" {
+		t.Fatalf("expected empty quota for disabled account, got %+v", q)
+	}
+	if hits != 0 {
+		t.Fatalf("expected disabled account not to hit upstream, got %d hits", hits)
+	}
+
+	rep := f.RefreshAll(t.Context())
+	if hits != 1 {
+		t.Fatalf("expected only enabled account to hit upstream, got %d hits", hits)
+	}
+	if len(rep.Accounts) != 1 || rep.Accounts[0].AccountID != "ds-on" {
+		t.Fatalf("expected only ds-on in report, got %+v", rep.Accounts)
+	}
+
+	// Disabling an account that already had cached quota removes it from Report immediately.
+	accts[0].Enabled = false
+	rep = f.Report()
+	if len(rep.Accounts) != 0 {
+		t.Fatalf("expected no accounts in report after disabling all, got %+v", rep.Accounts)
 	}
 }

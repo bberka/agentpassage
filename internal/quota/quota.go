@@ -361,8 +361,15 @@ func (f *Fetcher) RefreshAll(ctx context.Context) Report {
 	return rep
 }
 
-// RefreshOne queries live subscription quota for a single account if its CLI supports it.
+// RefreshOne queries live subscription quota for a single enabled account if its CLI supports it.
 func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) AccountQuota {
+	if !acct.Enabled {
+		f.mu.Lock()
+		delete(f.cache, acct.ID)
+		delete(f.headerCache, acct.ID)
+		f.mu.Unlock()
+		return AccountQuota{}
+	}
 	q := AccountQuota{
 		AccountID:   acct.ID,
 		AccountName: acct.Backend + "/" + acct.Name,
@@ -523,7 +530,7 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 	return q
 }
 
-// Report returns the merged subscription limits + local rolling usage for all configured accounts.
+// Report returns the merged subscription limits + local rolling usage for all enabled accounts.
 func (f *Fetcher) Report() Report {
 	accts := f.getAccounts()
 	var sum usage.Summary
@@ -539,6 +546,9 @@ func (f *Fetcher) Report() Report {
 	updatedAt := f.updatedAt
 	out := make([]AccountQuota, 0, len(accts))
 	for _, a := range accts {
+		if !a.Enabled {
+			continue
+		}
 		key := a.Backend + "/" + a.Name
 		q, ok := f.cache[a.ID]
 		if !ok {

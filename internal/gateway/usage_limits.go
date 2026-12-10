@@ -27,7 +27,7 @@ func (s *Server) observeLimits(rep quota.Report) {
 	}
 	for _, st := range reached {
 		acct := cfg.FindAccount(st.AccountID)
-		if s.alerts == nil || acct == nil {
+		if s.alerts == nil || acct == nil || !acct.Enabled {
 			continue
 		}
 		ends := now.Add(st.EndsIn)

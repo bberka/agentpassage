@@ -646,7 +646,9 @@ func (s *Server) RefreshQuotaNow(ctx context.Context, accountID string) (quota.R
 
 	if accountID != "" {
 		if acct := s.Config().FindAccount(accountID); acct != nil {
-			s.quota.RefreshOne(ctx, *acct)
+			if acct.Enabled {
+				s.quota.RefreshOne(ctx, *acct)
+			}
 			return s.quota.Report(), nil
 		}
 	}
@@ -693,7 +695,9 @@ func (s *Server) CheckHealthNow(ctx context.Context, accountID string) (health.R
 
 	if accountID != "" {
 		if acct := s.Config().FindAccount(accountID); acct != nil {
-			s.health.CheckOne(ctx, *acct)
+			if acct.Enabled {
+				s.health.CheckOne(ctx, *acct)
+			}
 			return s.health.Report(), nil
 		}
 	}

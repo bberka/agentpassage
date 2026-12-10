@@ -480,14 +480,21 @@ function render() {
   }).join('');
 
   const healthByKey = {};
-  (s.accounts || []).forEach(a => { healthByKey[a.backend + '/' + a.name] = a; });
+  const disabledAccts = new Set();
+  (s.accounts || []).forEach(a => {
+    const k = a.backend + '/' + a.name;
+    healthByKey[k] = a;
+    if (a.enabled === false) disabledAccts.add(k);
+  });
   const usageAccts = u.by_account || [];
   const mergedAccts = new Map();
   (s.accounts || []).forEach(a => {
+    if (a.enabled === false) return;
     const k = a.backend + '/' + a.name;
     mergedAccts.set(k, { account: k, state: a.state, requests: 0, errors: 0, total_tokens: 0, avg_latency_ms: 0 });
   });
   usageAccts.forEach(a => {
+    if (disabledAccts.has(a.account)) return;
     const cur = mergedAccts.get(a.account) || { account: a.account, state: (healthByKey[a.account]||{}).state || 'ready' };
     Object.assign(cur, a);
     mergedAccts.set(a.account, cur);
