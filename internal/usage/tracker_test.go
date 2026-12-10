@@ -39,6 +39,83 @@ func TestTrackerPersistenceAndAggregations(t *testing.T) {
 	}
 }
 
+// TestCacheTokenAggregation checks that input, output, cache-hit and
+// cache-write tokens stay separate on the summary, every breakdown bucket and
+// the time series, and that the cache hit rate follows the prompt total.
+func TestCacheTokenAggregation(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	trk := New("")
+	defer trk.Close()
+	trk.Record(Record{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 1000, CompletionTokens: 200, CacheReadTokens: 400, CacheWriteTokens: 50})
+	trk.Record(Record{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 500, CompletionTokens: 100, CacheReadTokens: 500})
+
+	sum := trk.SummaryAt(now)
+	if sum.PromptTokens != 1500 || sum.CompletionTokens != 300 {
+		t.Fatalf("input/output = %d/%d, want 1500/300", sum.PromptTokens, sum.CompletionTokens)
+	}
+	if sum.CacheReadTokens != 900 || sum.CacheWriteTokens != 50 {
+		t.Fatalf("cache = %d read / %d write, want 900/50", sum.CacheReadTokens, sum.CacheWriteTokens)
+	}
+	// TotalTokens stays the input + output sum clients read.
+	if sum.TotalTokens != 1800 {
+		t.Fatalf("total tokens = %d, want 1800", sum.TotalTokens)
+	}
+	if math.Abs(sum.CacheHitRate-60) > 1e-9 {
+		t.Fatalf("cache hit rate = %v, want 60", sum.CacheHitRate)
+	}
+
+	check := func(name string, prompt, completion, read, write int, rate float64) {
+		t.Helper()
+		if prompt != 1500 || completion != 300 || read != 900 || write != 50 {
+			t.Errorf("%s tokens = %d in / %d out / %d read / %d write, want 1500/300/900/50", name, prompt, completion, read, write)
+		}
+		if math.Abs(rate-60) > 0.5 {
+			t.Errorf("%s hit rate = %v, want 60", name, rate)
+		}
+	}
+	if len(sum.ByAccount) != 1 || len(sum.ByModel) != 1 || len(sum.ByKey) != 1 || len(sum.ByProject) != 1 {
+		t.Fatalf("breakdown sizes = %d/%d/%d/%d, want 1 each", len(sum.ByAccount), len(sum.ByModel), len(sum.ByKey), len(sum.ByProject))
+	}
+	a := sum.ByAccount[0]
+	check("account", a.PromptTokens, a.CompletionTokens, a.CacheReadTokens, a.CacheWriteTokens, a.CacheHitRate)
+	m := sum.ByModel[0]
+	check("model", m.PromptTokens, m.CompletionTokens, m.CacheReadTokens, m.CacheWriteTokens, m.CacheHitRate)
+	k := sum.ByKey[0]
+	check("key", k.PromptTokens, k.CompletionTokens, k.CacheReadTokens, k.CacheWriteTokens, k.CacheHitRate)
+	p := sum.ByProject[0]
+	check("project", p.PromptTokens, p.CompletionTokens, p.CacheReadTokens, p.CacheWriteTokens, p.CacheHitRate)
+
+	// Both records fall in the current hour and day bucket.
+	hour := sum.Hourly24h[23]
+	check("hourly bucket", hour.PromptTokens, hour.CompletionTokens, hour.CacheReadTokens, hour.CacheWriteTokens, hour.CacheHitRate)
+	day := sum.Daily14d[13]
+	check("daily bucket", day.PromptTokens, day.CompletionTokens, day.CacheReadTokens, day.CacheWriteTokens, day.CacheHitRate)
+
+	// Recent records keep their individual counts for the dashboard.
+	if len(sum.Recent) != 2 || sum.Recent[0].CacheReadTokens != 500 {
+		t.Fatalf("recent records do not keep cache tokens: %+v", sum.Recent)
+	}
+}
+
+func TestCacheHitRate(t *testing.T) {
+	cases := []struct {
+		prompt, read int
+		want         float64
+	}{
+		{0, 0, 0},
+		{0, 10, 0},
+		{100, 0, 0},
+		{1000, 250, 25},
+		{1000, 1000, 100},
+		{100, 200, 100}, // impossible input still cannot report over 100%
+	}
+	for _, c := range cases {
+		if got := CacheHitRate(c.prompt, c.read); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("CacheHitRate(%d, %d) = %v, want %v", c.prompt, c.read, got, c.want)
+		}
+	}
+}
+
 func TestKeySpendSurvivesRename(t *testing.T) {
 	dayStart := time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC)
 	monthStart := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)

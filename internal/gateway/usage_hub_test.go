@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/assets"
+	"github.com/bberka/agentpassage/internal/usage"
 )
 
 func TestFaviconEndpointsAndUsageHubLink(t *testing.T) {
@@ -44,5 +46,71 @@ func TestFaviconEndpointsAndUsageHubLink(t *testing.T) {
 	}
 	if !strings.Contains(hub.Body.String(), `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
 		t.Errorf("GET /usage missing favicon link tag")
+	}
+}
+
+// TestUsageHubShowsSeparatedTokensAndCacheHits checks the dashboard keeps
+// input, output and cache-hit tokens apart in its cards and every table, and
+// that /admin/usage carries the same split for clients.
+func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	for _, rec := range []usage.Record{
+		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 1000, CompletionTokens: 200, CacheReadTokens: 400, CacheWriteTokens: 50},
+		{Time: now, Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5", APIKey: "team", Project: "apx", Status: 200, PromptTokens: 500, CompletionTokens: 100, CacheReadTokens: 500},
+	} {
+		srv.Usage().Record(rec)
+	}
+	h := srv.Handler()
+
+	hub := httptest.NewRecorder()
+	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	html := hub.Body.String()
+	for _, want := range []string{
+		`id="kIn"`, `id="kOut"`, `id="kCache"`,
+		`<th class="num">In</th>`, `<th class="num">Out</th>`,
+		`<th class="num">Cache</th>`, `<th class="num">Hit</th>`,
+		"tokenCells", "cache_hit_rate",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing %q", want)
+		}
+	}
+	if strings.Contains(html, `id="kTok"`) {
+		t.Errorf("GET /usage still shows one combined token card")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/usage", nil)
+	req.Header.Set("Authorization", "Bearer admin-key")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/usage status = %d, want 200", rec.Code)
+	}
+	var sum usage.Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+		t.Fatalf("decode /admin/usage: %v", err)
+	}
+	if sum.PromptTokens != 1500 || sum.CompletionTokens != 300 || sum.CacheReadTokens != 900 || sum.CacheWriteTokens != 50 {
+		t.Errorf("summary tokens = %d/%d/%d/%d, want 1500/300/900/50", sum.PromptTokens, sum.CompletionTokens, sum.CacheReadTokens, sum.CacheWriteTokens)
+	}
+	if sum.TotalTokens != 1800 {
+		t.Errorf("summary total = %d, want 1800", sum.TotalTokens)
+	}
+	if sum.CacheHitRate < 59.9 || sum.CacheHitRate > 60.1 {
+		t.Errorf("summary cache hit rate = %v, want 60", sum.CacheHitRate)
+	}
+	for name, row := range map[string][4]int{
+		"account": {sum.ByAccount[0].PromptTokens, sum.ByAccount[0].CompletionTokens, sum.ByAccount[0].CacheReadTokens, sum.ByAccount[0].CacheWriteTokens},
+		"model":   {sum.ByModel[0].PromptTokens, sum.ByModel[0].CompletionTokens, sum.ByModel[0].CacheReadTokens, sum.ByModel[0].CacheWriteTokens},
+		"key":     {sum.ByKey[0].PromptTokens, sum.ByKey[0].CompletionTokens, sum.ByKey[0].CacheReadTokens, sum.ByKey[0].CacheWriteTokens},
+		"project": {sum.ByProject[0].PromptTokens, sum.ByProject[0].CompletionTokens, sum.ByProject[0].CacheReadTokens, sum.ByProject[0].CacheWriteTokens},
+	} {
+		if row != [4]int{1500, 300, 900, 50} {
+			t.Errorf("%s tokens = %v, want [1500 300 900 50]", name, row)
+		}
+	}
+	if !strings.Contains(rec.Body.String(), `"cache_hit_rate":60`) {
+		t.Errorf("/admin/usage JSON missing cache_hit_rate: 60")
 	}
 }

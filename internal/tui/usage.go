@@ -182,6 +182,26 @@ func (a *App) filteredKeyRows(keys []usage.KeyUsage) []usage.KeyUsage {
 	return out
 }
 
+// Token column widths. FormatCount keeps a count within 6 cells ("999.9M")
+// and a cache hit rate within 4 ("100%"), so these fit an 80-col terminal.
+const (
+	usageInW    = 6
+	usageOutW   = 6
+	usageCacheW = 6
+	usageHitW   = 4
+)
+
+// usageTokenCells renders the Input, Output, Cache Hits and hit-rate cells of
+// one usage row. Cache hits are the prompt tokens served from the cache.
+func usageTokenCells(in, out, cacheRead int, hitRate float64) []string {
+	return []string{
+		fmt.Sprintf("%-*s", usageInW, usage.FormatCount(in)),
+		fmt.Sprintf("%-*s", usageOutW, usage.FormatCount(out)),
+		fmt.Sprintf("%-*s", usageCacheW, usage.FormatCount(cacheRead)),
+		fmt.Sprintf("%-*s", usageHitW, fmt.Sprintf("%.0f%%", hitRate)),
+	}
+}
+
 // formatCostUSD renders an estimated cost compactly for a table cell.
 func formatCostUSD(usd float64) string {
 	switch {
@@ -405,16 +425,19 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int)
 	return st.Render(bar) + a.styles.ColGap(1) + a.surfaceText(truncate(meta, metaW))
 }
 
-// renderKeyCard shows one line per API key: requests, errors, tokens, the
-// estimated cost and the average latency. It takes the limits card's slot, so
-// j/k scroll it with the same offset.
+// renderKeyCard shows one line per API key: requests, errors, input, output
+// and cache-hit tokens with the hit rate, the estimated cost and the average
+// latency. It takes the limits card's slot, so j/k scroll it with the same
+// offset.
 func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) string {
 	innerW := width - 4
-	reqW, errW, tokW, costW, avgW := 6, 5, 8, 9, 7
-	keyW := clamp(innerW-(reqW+errW+tokW+costW+avgW)-5, 12, 40)
+	reqW, errW, costW, avgW := 6, 5, 9, 7
+	// Eight fixed cells after KEY plus the eight spaces between the nine cells.
+	fixed := reqW + errW + usageInW + usageOutW + usageCacheW + usageHitW + costW + avgW
+	keyW := clamp(innerW-(fixed+8), 12, 40)
 	barW := 0
 	if innerW >= 90 {
-		barW = clamp(innerW-keyW-(reqW+errW+tokW+costW+avgW)-6, 0, 14)
+		barW = clamp(innerW-keyW-fixed-9, 0, 14)
 	}
 
 	total := len(keys)
@@ -443,7 +466,10 @@ func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) s
 		fmt.Sprintf("%-*s", keyW, "KEY"),
 		fmt.Sprintf("%-*s", reqW, "REQS"),
 		fmt.Sprintf("%-*s", errW, "ERR"),
-		fmt.Sprintf("%-*s", tokW, "TOKENS"),
+		fmt.Sprintf("%-*s", usageInW, "IN"),
+		fmt.Sprintf("%-*s", usageOutW, "OUT"),
+		fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
+		fmt.Sprintf("%-*s", usageHitW, "HIT"),
 		fmt.Sprintf("%-*s", costW, "COST"),
 		fmt.Sprintf("%-*s", avgW, "AVG"),
 	}
@@ -464,10 +490,12 @@ func (a *App) renderKeyCard(keys []usage.KeyUsage, totalReq, width, avail int) s
 				fmt.Sprintf("%-*s", keyW, truncate(k.Key, keyW)),
 				fmt.Sprintf("%-*s", reqW, usage.FormatCount(k.Requests)),
 				fmt.Sprintf("%-*s", errW, usage.FormatCount(k.Errors)),
-				fmt.Sprintf("%-*s", tokW, usage.FormatCount(k.TotalTokens)),
+			}
+			cells = append(cells, usageTokenCells(k.PromptTokens, k.CompletionTokens, k.CacheReadTokens, k.CacheHitRate)...)
+			cells = append(cells,
 				fmt.Sprintf("%-*s", costW, formatCostUSD(k.EstimatedCostUSD)),
 				fmt.Sprintf("%-*s", avgW, usage.FormatLatency(k.AvgLatencyMs)),
-			}
+			)
 			if barW > 0 {
 				cells = append(cells, a.styles.Highlight.Render(renderShareBar(k.Requests, totalReq, barW)))
 			}
@@ -537,20 +565,27 @@ func (a *App) viewUsage(bodyHeight int) string {
 	spark := a.surfaceText("  ") + a.styles.Muted.Render(chartTitle) + a.surfaceText(":  ") + a.styles.Highlight.Render(renderSparkline(buckets))
 
 	// The request summary fits one line on a wide terminal; on an 80-col one
-	// it splits so neither half wraps inside the card.
+	// it splits so neither half wraps inside the card. Token counts stay
+	// separate (input, output, cache hits) on every width.
 	reqLine := a.surfaceText("  Requests: ") + a.styles.Highlight.Render(usage.FormatCount(u.TotalRequests)) +
 		a.surfaceText(fmt.Sprintf(" (24h:%s · 7d:%s)   Success: ", usage.FormatCount(u.Requests24h), usage.FormatCount(u.Requests7d))) +
 		rateStyle.Render(fmt.Sprintf("%.1f%%", rate)) +
 		a.surfaceText(fmt.Sprintf(" (%s err)", usage.FormatCount(u.ErrorRequests)))
-	tokensSpan := a.styles.Highlight.Render(usage.FormatCount(u.TotalTokens))
+	tokensLine := a.surfaceText("  In: ") + a.styles.Highlight.Render(usage.FormatCount(u.PromptTokens)) +
+		a.surfaceText(" · Out: ") + a.styles.Highlight.Render(usage.FormatCount(u.CompletionTokens)) +
+		a.surfaceText(" · Cache: ") + a.styles.Highlight.Render(usage.FormatCount(u.CacheReadTokens)) +
+		a.surfaceText(fmt.Sprintf(" (%.0f%% hit)", u.CacheHitRate))
+	if u.CacheWriteTokens > 0 {
+		tokensLine += a.surfaceText(" · Write: ") + a.styles.Highlight.Render(usage.FormatCount(u.CacheWriteTokens))
+	}
 	costSpan := a.surfaceText("   Cost: ") + a.styles.Highlight.Render(costStr)
 	avgSpan := a.surfaceText("   Avg: " + usage.FormatLatency(u.AvgLatencyMs))
 
 	var topLines []string
-	if a.width >= 104 {
-		topLines = []string{hubLine, divider, reqLine + a.surfaceText("   Tokens: ") + tokensSpan + costSpan + avgSpan, spark}
+	if a.width >= 120 {
+		topLines = []string{hubLine, divider, reqLine, tokensLine + costSpan + avgSpan, spark}
 	} else {
-		topLines = []string{hubLine, reqLine, a.surfaceText("  Tokens: ") + tokensSpan + costSpan + avgSpan, spark}
+		topLines = []string{hubLine, reqLine, tokensLine, a.surfaceText("  Cost: ") + a.styles.Highlight.Render(costStr) + avgSpan, spark}
 	}
 	topCard := a.styles.Card.Width(fullW).Render(strings.Join(topLines, "\n"))
 
@@ -742,11 +777,13 @@ func (a *App) viewUsage(bodyHeight int) string {
 		inW := w - 4
 		contentH := max(h-2, 2)
 		maxRows := max(contentH-2, 0)
-		// The SHARE header must keep its bar on the header line; a card too
-		// narrow for it drops the bar, then shrinks ACCOUNT.
-		acctW, barW := 18, clamp(inW-49, 0, 14)
-		if barW == 0 {
-			acctW = max(inW-34, 8)
+		// Fixed cells after ACCOUNT (40) plus the seven spaces between the
+		// eight cells without a share bar. A bar only stays when it has room
+		// for its header; otherwise ACCOUNT takes the space.
+		const fixed = 6 + 5 + usageInW + usageOutW + usageCacheW + usageHitW + 7
+		acctW, barW := 18, clamp(inW-fixed-8-18, 0, 14)
+		if barW < 6 {
+			barW, acctW = 0, max(inW-fixed-7, 8)
 		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Account (%d)", len(acctRows))))
@@ -754,7 +791,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 			fmt.Sprintf("%-*s", acctW, "ACCOUNT"),
 			fmt.Sprintf("%-6s", "REQS"),
 			fmt.Sprintf("%-5s", "ERR"),
-			fmt.Sprintf("%-8s", "TOKENS"),
+			fmt.Sprintf("%-*s", usageInW, "IN"),
+			fmt.Sprintf("%-*s", usageOutW, "OUT"),
+			fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
+			fmt.Sprintf("%-*s", usageHitW, "HIT"),
 			fmt.Sprintf("%-7s", "AVG"),
 		}
 		if barW > 0 {
@@ -772,9 +812,9 @@ func (a *App) viewUsage(bodyHeight int) string {
 					fmt.Sprintf("%-*s", acctW, truncate(ac.Account, acctW)),
 					fmt.Sprintf("%-6s", usage.FormatCount(ac.Requests)),
 					fmt.Sprintf("%-5s", usage.FormatCount(ac.Errors)),
-					fmt.Sprintf("%-8s", usage.FormatCount(ac.TotalTokens)),
-					fmt.Sprintf("%-7s", usage.FormatLatency(ac.AvgLatencyMs)),
 				}
+				cells = append(cells, usageTokenCells(ac.PromptTokens, ac.CompletionTokens, ac.CacheReadTokens, ac.CacheHitRate)...)
+				cells = append(cells, fmt.Sprintf("%-7s", usage.FormatLatency(ac.AvgLatencyMs)))
 				if barW > 0 {
 					cells = append(cells, a.styles.Highlight.Render(renderShareBar(ac.Requests, totalReq, barW)))
 				}
@@ -788,16 +828,20 @@ func (a *App) viewUsage(bodyHeight int) string {
 		inW := w - 4
 		contentH := max(h-2, 2)
 		maxRows := max(contentH-2, 0)
-		modelW, barW := 24, clamp(inW-49, 0, 14)
-		if barW == 0 {
-			modelW = max(inW-25, 8)
+		const fixed = 6 + usageInW + usageOutW + usageCacheW + usageHitW + 7
+		modelW, barW := 24, clamp(inW-fixed-7-24, 0, 14)
+		if barW < 6 {
+			barW, modelW = 0, max(inW-fixed-6, 8)
 		}
 		var lines []string
 		lines = append(lines, a.styles.Subtitle.Render(fmt.Sprintf("By Model (%d)", len(modelRows))))
 		hdr := []string{
 			fmt.Sprintf("%-*s", modelW, "MODEL"),
 			fmt.Sprintf("%-6s", "REQS"),
-			fmt.Sprintf("%-8s", "TOKENS"),
+			fmt.Sprintf("%-*s", usageInW, "IN"),
+			fmt.Sprintf("%-*s", usageOutW, "OUT"),
+			fmt.Sprintf("%-*s", usageCacheW, "CACHE"),
+			fmt.Sprintf("%-*s", usageHitW, "HIT"),
 			fmt.Sprintf("%-7s", "AVG"),
 		}
 		if barW > 0 {
@@ -814,9 +858,9 @@ func (a *App) viewUsage(bodyHeight int) string {
 				cells := []string{
 					fmt.Sprintf("%-*s", modelW, truncate(m.Model, modelW)),
 					fmt.Sprintf("%-6s", usage.FormatCount(m.Requests)),
-					fmt.Sprintf("%-8s", usage.FormatCount(m.TotalTokens)),
-					fmt.Sprintf("%-7s", usage.FormatLatency(m.AvgLatencyMs)),
 				}
+				cells = append(cells, usageTokenCells(m.PromptTokens, m.CompletionTokens, m.CacheReadTokens, m.CacheHitRate)...)
+				cells = append(cells, fmt.Sprintf("%-7s", usage.FormatLatency(m.AvgLatencyMs)))
 				if barW > 0 {
 					cells = append(cells, a.styles.Highlight.Render(renderShareBar(m.Requests, totalReq, barW)))
 				}
@@ -826,7 +870,10 @@ func (a *App) viewUsage(bodyHeight int) string {
 		return a.styles.Card.Width(w).Height(contentH).Render(fitLines(lines, contentH))
 	}
 
-	if a.width >= 104 {
+	// Each bottom table now carries input, output, cache and hit-rate columns,
+	// so the two side-by-side cards need a genuinely wide terminal. Below
+	// that By Account takes the full width under the quota card.
+	if a.width >= 140 {
 		avail := max(a.width-5, 60)
 		leftW := avail / 2
 		rightW := avail - leftW

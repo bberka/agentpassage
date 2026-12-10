@@ -32,10 +32,15 @@ type Record struct {
 }
 
 type Bucket struct {
-	Label    string `json:"label"`
-	Requests int    `json:"requests"`
-	Errors   int    `json:"errors"`
-	Tokens   int    `json:"tokens"`
+	Label            string  `json:"label"`
+	Requests         int     `json:"requests"`
+	Errors           int     `json:"errors"`
+	Tokens           int     `json:"tokens"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
 }
 
 type AccountUsage struct {
@@ -51,6 +56,9 @@ type AccountUsage struct {
 	Tokens7d         int       `json:"tokens_7d"`
 	PromptTokens     int       `json:"prompt_tokens"`
 	CompletionTokens int       `json:"completion_tokens"`
+	CacheReadTokens  int       `json:"cache_read_tokens"`
+	CacheWriteTokens int       `json:"cache_write_tokens"`
+	CacheHitRate     float64   `json:"cache_hit_rate"`
 	TotalTokens      int       `json:"total_tokens"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64     `json:"avg_latency_ms"`
@@ -61,6 +69,11 @@ type ModelUsage struct {
 	Model            string  `json:"model"`
 	Requests         int     `json:"requests"`
 	Errors           int     `json:"errors"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
@@ -70,6 +83,11 @@ type KeyUsage struct {
 	Key              string  `json:"key"`
 	Requests         int     `json:"requests"`
 	Errors           int     `json:"errors"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
@@ -79,6 +97,11 @@ type ProjectUsage struct {
 	Project          string  `json:"project"`
 	Requests         int     `json:"requests"`
 	Errors           int     `json:"errors"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
@@ -95,6 +118,9 @@ type Summary struct {
 	Requests7d       int       `json:"requests_7d"`
 	PromptTokens     int       `json:"prompt_tokens"`
 	CompletionTokens int       `json:"completion_tokens"`
+	CacheReadTokens  int       `json:"cache_read_tokens"`
+	CacheWriteTokens int       `json:"cache_write_tokens"`
+	CacheHitRate     float64   `json:"cache_hit_rate"`
 	TotalTokens      int       `json:"total_tokens"`
 	Tokens24h        int       `json:"tokens_24h"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd"`
@@ -311,6 +337,30 @@ func (r Record) cost() (float64, bool) {
 	return requestPrice(r.Model)
 }
 
+// addToBucket folds a request into a time-series bucket.
+func addToBucket(b *Bucket, r Record, isErr bool) {
+	b.Requests++
+	b.Tokens += r.TotalTokens
+	b.PromptTokens += r.PromptTokens
+	b.CompletionTokens += r.CompletionTokens
+	b.CacheReadTokens += r.CacheReadTokens
+	b.CacheWriteTokens += r.CacheWriteTokens
+	if isErr {
+		b.Errors++
+	}
+}
+
+// CacheHitRate is the share of prompt (input) tokens served from the prompt
+// cache: CacheReadTokens / PromptTokens as a percentage. It is 0 when no
+// prompt tokens were recorded, and never above 100.
+func CacheHitRate(promptTokens, cacheReadTokens int) float64 {
+	if promptTokens <= 0 || cacheReadTokens <= 0 {
+		return 0
+	}
+	rate := float64(cacheReadTokens) * 100 / float64(promptTokens)
+	return min(rate, 100)
+}
+
 // EstimateTokens provides a lightweight ~4 chars/token estimate when streaming ACP/CLI backends omit usage counts.
 func EstimateTokens(text string) int {
 	n := len(text)
@@ -471,6 +521,8 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		}
 		s.PromptTokens += r.PromptTokens
 		s.CompletionTokens += r.CompletionTokens
+		s.CacheReadTokens += r.CacheReadTokens
+		s.CacheWriteTokens += r.CacheWriteTokens
 		s.TotalTokens += r.TotalTokens
 		s.EstimatedCostUSD += cost
 		totalLatMs += r.DurationMs
@@ -478,11 +530,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if !r.Time.Before(hourStart) {
 			idx := int(r.Time.Truncate(time.Hour).Sub(hourStart) / time.Hour)
 			if idx >= 0 && idx < 24 {
-				s.Hourly24h[idx].Requests++
-				s.Hourly24h[idx].Tokens += r.TotalTokens
-				if isErr {
-					s.Hourly24h[idx].Errors++
-				}
+				addToBucket(&s.Hourly24h[idx], r, isErr)
 			}
 		}
 
@@ -490,11 +538,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if !rDay.Before(dayStart) {
 			idx := int(rDay.Sub(dayStart) / (24 * time.Hour))
 			if idx >= 0 && idx < 14 {
-				s.Daily14d[idx].Requests++
-				s.Daily14d[idx].Tokens += r.TotalTokens
-				if isErr {
-					s.Daily14d[idx].Errors++
-				}
+				addToBucket(&s.Daily14d[idx], r, isErr)
 			}
 		}
 
@@ -505,6 +549,8 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		}
 		aa.u.PromptTokens += r.PromptTokens
 		aa.u.CompletionTokens += r.CompletionTokens
+		aa.u.CacheReadTokens += r.CacheReadTokens
+		aa.u.CacheWriteTokens += r.CacheWriteTokens
 		aa.u.TotalTokens += r.TotalTokens
 		aa.u.EstimatedCostUSD += cost
 		aa.latSumMs += r.DurationMs
@@ -525,6 +571,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if isErr {
 			ma.u.Errors++
 		}
+		ma.u.PromptTokens += r.PromptTokens
+		ma.u.CompletionTokens += r.CompletionTokens
+		ma.u.CacheReadTokens += r.CacheReadTokens
+		ma.u.CacheWriteTokens += r.CacheWriteTokens
 		ma.u.TotalTokens += r.TotalTokens
 		ma.u.EstimatedCostUSD += cost
 		ma.latSumMs += r.DurationMs
@@ -542,6 +592,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if isErr {
 			ka.u.Errors++
 		}
+		ka.u.PromptTokens += r.PromptTokens
+		ka.u.CompletionTokens += r.CompletionTokens
+		ka.u.CacheReadTokens += r.CacheReadTokens
+		ka.u.CacheWriteTokens += r.CacheWriteTokens
 		ka.u.TotalTokens += r.TotalTokens
 		ka.u.EstimatedCostUSD += cost
 		ka.latSumMs += r.DurationMs
@@ -559,6 +613,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if isErr {
 			pa.u.Errors++
 		}
+		pa.u.PromptTokens += r.PromptTokens
+		pa.u.CompletionTokens += r.CompletionTokens
+		pa.u.CacheReadTokens += r.CacheReadTokens
+		pa.u.CacheWriteTokens += r.CacheWriteTokens
 		pa.u.TotalTokens += r.TotalTokens
 		pa.u.EstimatedCostUSD += cost
 		pa.latSumMs += r.DurationMs
@@ -568,6 +626,13 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		s.SuccessRate = float64(s.SuccessRequests) * 100.0 / float64(s.TotalRequests)
 		s.AvgLatencyMs = totalLatMs / int64(s.TotalRequests)
 	}
+	s.CacheHitRate = CacheHitRate(s.PromptTokens, s.CacheReadTokens)
+	for i := range s.Hourly24h {
+		s.Hourly24h[i].CacheHitRate = CacheHitRate(s.Hourly24h[i].PromptTokens, s.Hourly24h[i].CacheReadTokens)
+	}
+	for i := range s.Daily14d {
+		s.Daily14d[i].CacheHitRate = CacheHitRate(s.Daily14d[i].PromptTokens, s.Daily14d[i].CacheReadTokens)
+	}
 
 	for _, aa := range acctMap {
 		if aa.u.Requests == 0 && aa.u.Reqs7d == 0 {
@@ -576,6 +641,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if aa.u.Requests > 0 {
 			aa.u.AvgLatencyMs = aa.latSumMs / int64(aa.u.Requests)
 		}
+		aa.u.CacheHitRate = CacheHitRate(aa.u.PromptTokens, aa.u.CacheReadTokens)
 		s.ByAccount = append(s.ByAccount, aa.u)
 	}
 	sort.Slice(s.ByAccount, func(i, j int) bool {
@@ -589,6 +655,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if ma.u.Requests > 0 {
 			ma.u.AvgLatencyMs = ma.latSumMs / int64(ma.u.Requests)
 		}
+		ma.u.CacheHitRate = CacheHitRate(ma.u.PromptTokens, ma.u.CacheReadTokens)
 		s.ByModel = append(s.ByModel, ma.u)
 	}
 	sort.Slice(s.ByModel, func(i, j int) bool {
@@ -602,6 +669,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if ka.u.Requests > 0 {
 			ka.u.AvgLatencyMs = ka.latSumMs / int64(ka.u.Requests)
 		}
+		ka.u.CacheHitRate = CacheHitRate(ka.u.PromptTokens, ka.u.CacheReadTokens)
 		s.ByKey = append(s.ByKey, ka.u)
 	}
 	sort.Slice(s.ByKey, func(i, j int) bool {
@@ -615,6 +683,7 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if pa.u.Requests > 0 {
 			pa.u.AvgLatencyMs = pa.latSumMs / int64(pa.u.Requests)
 		}
+		pa.u.CacheHitRate = CacheHitRate(pa.u.PromptTokens, pa.u.CacheReadTokens)
 		s.ByProject = append(s.ByProject, pa.u)
 	}
 	sort.Slice(s.ByProject, func(i, j int) bool {
