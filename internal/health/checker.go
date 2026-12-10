@@ -147,8 +147,17 @@ func (c *Checker) Stop() {
 	})
 }
 
-// CheckOne probes a single account and updates its cached health status.
+// CheckOne probes a single enabled account and updates its cached health status.
 func (c *Checker) CheckOne(ctx context.Context, acct config.AccountConfig) Result {
+	if !acct.Enabled {
+		return Result{
+			AccountID:   acct.ID,
+			AccountName: acct.Backend + "/" + acct.Name,
+			Backend:     acct.Backend,
+			Kind:        acct.Kind,
+			Status:      StatusUnknown,
+		}
+	}
 	c.mu.Lock()
 	if c.checking[acct.ID] {
 		existing := c.results[acct.ID]

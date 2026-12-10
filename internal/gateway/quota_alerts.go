@@ -105,9 +105,11 @@ func (s *Server) checkQuotaAlerts(rep quota.Report) {
 	deliver := cfg.Enabled && (cfg.Desktop || strings.TrimSpace(cfg.WebhookURL) != "")
 	now := time.Now()
 
+	enabledRep := quota.Report{UpdatedAt: rep.UpdatedAt, Accounts: s.enabledAccounts(rep)}
+
 	var toSend []quotaAlert
 	if deliver && cfg.QuotaThresholdPct > 0 {
-		toSend = s.quotaAlerts.pending(quotaAlertsFor(rep, cfg.QuotaThresholdPct), now)
+		toSend = s.quotaAlerts.pending(quotaAlertsFor(enabledRep, cfg.QuotaThresholdPct), now)
 	}
 	for _, a := range toSend {
 		s.alerts.Notify(a.key, alerts.Event{
@@ -120,7 +122,7 @@ func (s *Server) checkQuotaAlerts(rep quota.Report) {
 	}
 
 	remind := time.Duration(cfg.ReminderHours) * time.Hour
-	for _, a := range s.balanceAlerts.pending(s.enabledAccounts(rep), cfg.BalanceThreshold, remind, now, deliver) {
+	for _, a := range s.balanceAlerts.pending(enabledRep.Accounts, cfg.BalanceThreshold, remind, now, deliver) {
 		s.alerts.Notify(a.key, alerts.Event{
 			Kind:     "balance_threshold",
 			Severity: "warning",

@@ -41,7 +41,7 @@ func TestParsedBalances(t *testing.T) {
 // The report keeps the balances of a cached check.
 func TestReportKeepsBalances(t *testing.T) {
 	f := New(t.TempDir(), func() []config.AccountConfig {
-		return []config.AccountConfig{{ID: "ds", Backend: "deepseek", Name: "main"}}
+		return []config.AccountConfig{{ID: "ds", Backend: "deepseek", Name: "main", Enabled: true}}
 	}, nil, nil)
 	f.cache["ds"] = AccountQuota{AccountID: "ds", Balances: []Balance{{"USD", 1}}}
 	if got := f.Report().Accounts[0].Balances; len(got) != 1 {

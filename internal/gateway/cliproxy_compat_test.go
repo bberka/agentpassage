@@ -224,3 +224,105 @@ func TestCLIProxyCompatHidesDisabledModelsAndAllDisabledAccounts(t *testing.T) {
 		t.Fatalf("codex-off with all models disabled should be marked disabled, got %+v", byID["codex-off"])
 	}
 }
+
+func TestCLIProxyCompatOmitsDisabledAccountsCompletely(t *testing.T) {
+	var upstreamHits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"5.00"}]}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Server.LocalKey = "apx_mgmt_secret"
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "agy-on", Name: "on", Kind: config.KindACP, Backend: "agy", Enabled: true, Models: []string{"gemini-4-neon"}},
+		{ID: "ds-off", Name: "off", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: false, BaseURL: upstream.URL, Models: []string{"deepseek-chat"}},
+	}
+
+	sec := secrets.NewFileOnly(dir)
+	_ = sec.Set("ds-off", "sk-test")
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(50, dir, sec.KnownSecrets)
+	defer logs.Close()
+	srv := gateway.New(dir, cfg, sec, reg, logs)
+	defer srv.Stop(context.Background())
+	h := srv.Handler()
+
+	// 1. /v0/management/auth-files and /v8/management/auth-files omit disabled accounts.
+	for _, path := range []string{"/v0/management/auth-files", "/v8/management/auth-files"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Management-Key", "apx_mgmt_secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var af struct {
+			Files []struct {
+				ID string `json:"id"`
+			} `json:"files"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &af); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if af.Total != 1 || len(af.Files) != 1 || af.Files[0].ID != "agy-on" {
+			t.Fatalf("%s: expected only agy-on, got %+v", path, af)
+		}
+	}
+
+	// 2. /v0/management/auth-files/download returns 404 for disabled account.
+	reqDL := httptest.NewRequest(http.MethodGet, "/v0/management/auth-files/download?name=deepseek-off.json", nil)
+	reqDL.Header.Set("X-Management-Key", "apx_mgmt_secret")
+	recDL := httptest.NewRecorder()
+	h.ServeHTTP(recDL, reqDL)
+	if recDL.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on auth-files/download for disabled account, got %d: %s", recDL.Code, recDL.Body.String())
+	}
+
+	// 3. POST /v0/management/api-call returns 404 envelope for disabled account and never pulls quota.
+	payload, _ := json.Marshal(map[string]any{
+		"auth_index": "ds-off",
+		"method":     "GET",
+		"url":        "https://api.deepseek.com/user/balance",
+	})
+	reqCall := httptest.NewRequest(http.MethodPost, "/v0/management/api-call", bytes.NewReader(payload))
+	reqCall.Header.Set("Authorization", "Bearer apx_mgmt_secret")
+	recCall := httptest.NewRecorder()
+	h.ServeHTTP(recCall, reqCall)
+	if recCall.Code != http.StatusOK {
+		t.Fatalf("api-call status %d: %s", recCall.Code, recCall.Body.String())
+	}
+	var env struct {
+		StatusCode int `json:"status_code"`
+	}
+	if err := json.Unmarshal(recCall.Body.Bytes(), &env); err != nil || env.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 envelope for disabled account, got %s", recCall.Body.String())
+	}
+
+	// 4. GET /admin/quota and POST /admin/quota/refresh?account=ds-off omit disabled account and do not pull.
+	reqQ := httptest.NewRequest(http.MethodPost, "/admin/quota/refresh?account=ds-off", nil)
+	reqQ.Header.Set("Authorization", "Bearer apx_mgmt_secret")
+	recQ := httptest.NewRecorder()
+	h.ServeHTTP(recQ, reqQ)
+	if recQ.Code != http.StatusOK {
+		t.Fatalf("admin quota refresh status %d: %s", recQ.Code, recQ.Body.String())
+	}
+	var qRep struct {
+		Accounts []struct {
+			AccountID string `json:"account_id"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(recQ.Body.Bytes(), &qRep); err != nil {
+		t.Fatalf("decode quota report: %v", err)
+	}
+	if len(qRep.Accounts) != 1 || qRep.Accounts[0].AccountID != "agy-on" {
+		t.Fatalf("expected only agy-on in quota report, got %+v", qRep.Accounts)
+	}
+	if upstreamHits != 0 {
+		t.Fatalf("expected disabled account not to trigger upstream quota pull, got %d hits", upstreamHits)
+	}
+}

@@ -232,6 +232,9 @@ func (s *Server) handleCLIProxyAuthFileDownload(w http.ResponseWriter, r *http.R
 		target = strings.TrimSpace(r.URL.Query().Get("auth_index"))
 	}
 	for _, acct := range cfg.Accounts {
+		if !acct.Enabled {
+			continue
+		}
 		prov := cliProxyProviderName(acct.Backend)
 		fileName := fmt.Sprintf("%s-%s.json", prov, acct.Name)
 		if target != fileName && target != acct.ID && target != acct.Backend+"/"+acct.Name {
@@ -270,6 +273,9 @@ func (s *Server) handleCLIProxyAuthFiles(w http.ResponseWriter, r *http.Request)
 
 	files := make([]map[string]any, 0, len(cfg.Accounts))
 	for _, acct := range cfg.Accounts {
+		if !acct.Enabled {
+			continue
+		}
 		prov := cliProxyProviderName(acct.Backend)
 		fileName := fmt.Sprintf("%s-%s.json", prov, acct.Name)
 		if filterName != "" && filterName != fileName && filterName != acct.ID {
@@ -285,13 +291,10 @@ func (s *Server) handleCLIProxyAuthFiles(w http.ResponseWriter, r *http.Request)
 		}
 		enabledModels, knownModels := enabledAccountModels(cfg, acct)
 		allModelsDisabled := knownModels && len(enabledModels) == 0
-		disabled := !acct.Enabled || allModelsDisabled
+		disabled := allModelsDisabled
 		status := "active"
 		statusMsg := ""
-		if !acct.Enabled {
-			status = "disabled"
-			statusMsg = acct.DisabledReason
-		} else if allModelsDisabled {
+		if allModelsDisabled {
 			status = "disabled"
 			statusMsg = "all models disabled"
 		}
@@ -395,7 +398,7 @@ func (s *Server) handleCLIProxyAPICall(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if acct == nil {
+	if acct == nil || !acct.Enabled {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status_code": http.StatusNotFound,
 			"header":      map[string][]string{"Content-Type": {"application/json"}},
@@ -883,8 +886,25 @@ func buildAntigravityQuotaPayload(cfg *config.Config, acct config.AccountConfig,
 	}
 }
 
+func disabledAccountNames(cfg *config.Config) map[string]bool {
+	if cfg == nil {
+		return nil
+	}
+	var out map[string]bool
+	for _, a := range cfg.Accounts {
+		if !a.Enabled {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[a.Backend+"/"+a.Name] = true
+		}
+	}
+	return out
+}
+
 func (s *Server) handleCLIProxyUsage(w http.ResponseWriter, r *http.Request) {
 	u := s.LiveUsage()
+	disabled := disabledAccountNames(s.Config())
 
 	reqByDay := make(map[string]int, len(u.Daily14d))
 	tokByDay := make(map[string]int, len(u.Daily14d))
@@ -901,6 +921,9 @@ func (s *Server) handleCLIProxyUsage(w http.ResponseWriter, r *http.Request) {
 
 	apis := make(map[string]any, len(u.ByAccount))
 	for _, ac := range u.ByAccount {
+		if disabled[ac.Account] {
+			continue
+		}
 		apis[ac.Account] = map[string]any{
 			"total_requests": ac.Requests,
 			"total_tokens":   ac.TotalTokens,
@@ -926,6 +949,7 @@ func (s *Server) handleCLIProxyUsage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCLIProxyUsageQueue(w http.ResponseWriter, r *http.Request) {
 	u := s.LiveUsage()
+	disabled := disabledAccountNames(s.Config())
 	limit := len(u.Recent)
 	if raw := strings.TrimSpace(r.URL.Query().Get("count")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n < limit {
@@ -933,8 +957,13 @@ func (s *Server) handleCLIProxyUsageQueue(w http.ResponseWriter, r *http.Request
 		}
 	}
 	items := make([]map[string]any, 0, limit)
-	for i := 0; i < limit; i++ {
-		rec := u.Recent[i]
+	for _, rec := range u.Recent {
+		if len(items) >= limit {
+			break
+		}
+		if disabled[rec.Account] {
+			continue
+		}
 		items = append(items, map[string]any{
 			"timestamp":         rec.Time.UTC().Format(time.RFC3339),
 			"latency_ms":        rec.DurationMs,
