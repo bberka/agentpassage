@@ -445,11 +445,12 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 			estimated = true
 		}
 		if u.CompletionTokens == 0 {
-			completionText := replyText
+			var completionText strings.Builder
+			completionText.WriteString(replyText)
 			for _, c := range calls {
-				completionText += c.Arguments
+				completionText.WriteString(c.Arguments)
 			}
-			u.CompletionTokens = usage.EstimateTokens(completionText)
+			u.CompletionTokens = usage.EstimateTokens(completionText.String())
 			estimated = true
 		}
 		if u.TotalTokens == 0 {

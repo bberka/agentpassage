@@ -343,10 +343,7 @@ func renderSparkline(buckets []usage.Bucket) string {
 		if b.Requests == 0 || maxV == 0 {
 			sb.WriteRune('·')
 		} else {
-			idx := (b.Requests * (len(blocks) - 1)) / maxV
-			if idx < 0 {
-				idx = 0
-			}
+			idx := max((b.Requests*(len(blocks)-1))/maxV, 0)
 			if idx >= len(blocks) {
 				idx = len(blocks) - 1
 			}
@@ -385,10 +382,7 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int)
 	if w == nil {
 		return a.styles.Muted.Render("—")
 	}
-	left := int(w.LeftPercent + 0.5)
-	if left < 0 {
-		left = 0
-	}
+	left := max(int(w.LeftPercent+0.5), 0)
 	if left > 100 {
 		left = 100
 	}

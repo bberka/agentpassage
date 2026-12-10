@@ -106,8 +106,8 @@ type entry struct {
 	WindowSpent  float64   `json:"window_spent,omitempty"` // use of the current provider window today
 	WindowStart  time.Time `json:"window_start,omitzero"`  // local midnight of that day
 	ResetsAt     time.Time `json:"resets_at,omitzero"`
-	At           time.Time `json:"at"`                      // when the newest reading was taken
-	AttributedAt time.Time `json:"attributed_at,omitempty"` // latest apx activity already credited to Spent
+	At           time.Time `json:"at"`            // when the newest reading was taken
+	AttributedAt time.Time `json:"attributed_at"` // latest apx activity already credited to Spent
 	Notified     bool      `json:"notified,omitempty"`
 }
 
@@ -386,10 +386,7 @@ func paceShare(usedPercent, spentToday float64, resets, now time.Time) (share fl
 		return 0, 0, false
 	}
 	day := 24 * time.Hour
-	days = int((resets.Sub(now) + day - 1) / day)
-	if days < 1 {
-		days = 1
-	}
+	days = max(int((resets.Sub(now)+day-1)/day), 1)
 	start := max(100-usedPercent, 0) + max(spentToday, 0)
 	if start > 100 {
 		start = 100

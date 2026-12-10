@@ -3,6 +3,7 @@ package connect
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1074,9 +1075,7 @@ return {
 				if env == nil {
 					env = make(map[string]any)
 				}
-				for k, v := range envObj {
-					env[k] = v
-				}
+				maps.Copy(env, envObj)
 				root["env"] = env
 			})
 			if err != nil {
@@ -1203,9 +1202,7 @@ return {
 		)
 		if apply && path != "" {
 			bak, err := mergeJSONFile(path, func(root map[string]any) {
-				for k, v := range gooseObj {
-					root[k] = v
-				}
+				maps.Copy(root, gooseObj)
 			})
 			if err != nil {
 				return nil, err
@@ -1320,9 +1317,7 @@ return {
 		)
 		if apply && path != "" {
 			bak, err := mergeJSONFile(path, func(root map[string]any) {
-				for k, v := range kiroObj {
-					root[k] = v
-				}
+				maps.Copy(root, kiroObj)
 			})
 			if err != nil {
 				return nil, err

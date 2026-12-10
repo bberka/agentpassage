@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -594,24 +595,18 @@ func cloneAccount(a config.AccountConfig) config.AccountConfig {
 	cp.CustomLogin = append([]string(nil), a.CustomLogin...)
 	if a.CustomEnv != nil {
 		cp.CustomEnv = make(map[string]string, len(a.CustomEnv))
-		for k, v := range a.CustomEnv {
-			cp.CustomEnv[k] = v
-		}
+		maps.Copy(cp.CustomEnv, a.CustomEnv)
 	}
 	cp.Models = append([]string(nil), a.Models...)
 	cp.AvailableModels = append([]string(nil), a.AvailableModels...)
 	cp.DisabledModels = append([]string(nil), a.DisabledModels...)
 	if a.ModelMeta != nil {
 		cp.ModelMeta = make(map[string]config.ModelMeta, len(a.ModelMeta))
-		for k, v := range a.ModelMeta {
-			cp.ModelMeta[k] = v
-		}
+		maps.Copy(cp.ModelMeta, a.ModelMeta)
 	}
 	if a.ModelLabels != nil {
 		cp.ModelLabels = make(map[string]string, len(a.ModelLabels))
-		for k, v := range a.ModelLabels {
-			cp.ModelLabels[k] = v
-		}
+		maps.Copy(cp.ModelLabels, a.ModelLabels)
 	}
 	if a.CustomEfforts != nil {
 		cp.CustomEfforts = make(map[string][]string, len(a.CustomEfforts))

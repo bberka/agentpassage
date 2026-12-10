@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -183,9 +184,7 @@ func backupData(dataDir, out string, full bool, extra map[string]string) (int, i
 	case !errors.Is(err, os.ErrNotExist):
 		return 0, 0, fmt.Errorf("read secrets.json: %w", err)
 	}
-	for k, v := range extra {
-		merged[k] = v
-	}
+	maps.Copy(merged, extra)
 	count, links := 0, 0
 	err := writeAtomic(out, func(w io.Writer) error {
 		gz := gzip.NewWriter(w)
@@ -284,7 +283,7 @@ func rejectSymlinkedParents(root, dir string) error {
 		return err
 	}
 	cur := root
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		if part == "." || part == "" {
 			continue
 		}
@@ -442,7 +441,7 @@ func keyringUsers(service string) []string {
 		return nil
 	}
 	var ids []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if v, ok := strings.CutPrefix(line, "attribute.username = "); ok && strings.TrimSpace(v) != "" {
 			ids = append(ids, strings.TrimSpace(v))
 		}

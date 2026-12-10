@@ -43,7 +43,7 @@ type Report struct {
 	Overall         Status    `json:"overall"`
 	Enabled         bool      `json:"enabled"`
 	IntervalSeconds int       `json:"interval_seconds"`
-	LastSweepAt     time.Time `json:"last_sweep_at,omitempty"`
+	LastSweepAt     time.Time `json:"last_sweep_at"`
 	HealthyCount    int       `json:"healthy_count"`
 	UnhealthyCount  int       `json:"unhealthy_count"`
 	TotalCount      int       `json:"total_count"`

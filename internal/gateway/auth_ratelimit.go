@@ -176,10 +176,7 @@ func clientIP(r *http.Request) string {
 
 // blockedResponse rejects a request from a blocked IP with 429.
 func (s *Server) blockedResponse(w http.ResponseWriter, r *http.Request, wait time.Duration) {
-	secs := int(wait.Seconds())
-	if secs < 1 {
-		secs = 1
-	}
+	secs := max(int(wait.Seconds()), 1)
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
 	msg := fmt.Sprintf("Too many failed API key attempts. Try again in %d seconds.", secs)
 	if r.URL.Path == "/v1/messages" {

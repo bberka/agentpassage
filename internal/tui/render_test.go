@@ -30,12 +30,11 @@ var renderSizes = []renderSize{{80, 24}, {160, 50}}
 // renderScreen is what each full-screen view must show at every size.
 type renderScreen struct {
 	name        string
-	key         string                // number key that opens the screen
-	heading     string                // start of the title or main heading line
-	footerFirst string                // a key hint that must be in the last three lines
-	footerLast  string                // the hint that ends the footer
-	rowTail     string                // text that must share the long account's row line; "" if the screen lists no accounts
-	skip        map[renderSize]string // known failures at a size; each is listed in the PR
+	key         string // number key that opens the screen
+	heading     string // start of the title or main heading line
+	footerFirst string // a key hint that must be in the last three lines
+	footerLast  string // the hint that ends the footer
+	rowTail     string // text that must share the long account's row line; "" if the screen lists no accounts
 }
 
 var renderScreens = []renderScreen{
@@ -181,9 +180,6 @@ func TestRenderScreensAtTerminalSizes(t *testing.T) {
 	for _, sc := range renderScreens {
 		for _, sz := range renderSizes {
 			t.Run(fmt.Sprintf("%s/%dx%d", sc.name, sz.width, sz.height), func(t *testing.T) {
-				if reason, ok := sc.skip[sz]; ok {
-					t.Skip(reason)
-				}
 				app := newRenderApp(t)
 				app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
 				app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(sc.key)})

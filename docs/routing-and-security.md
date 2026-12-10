@@ -168,7 +168,7 @@ The count is approximate:
 - If apx isn't running when a period starts, counting begins at the first reading.
 - An account without live quota data can't be limited; `apx limits` says so.
 
-## Security Model
+## Security model
 
 - **Localhost only by default:** Binds to `127.0.0.1:8787`. Binding to a non-loopback address is refused unless `--allow-remote` is passed, which logs an explicit warning.
 - **Local API key:** Every `/v1/*` and `/admin/*` endpoint requires the local key via `Authorization: Bearer <key>` or `x-api-key: <key>`. Rotate it anytime from **Settings** (`g`).

@@ -3,6 +3,7 @@ package privacy
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -314,9 +315,7 @@ func (s *Session) Summary() Summary {
 		return Summary{}
 	}
 	byCat := make(map[string]int, len(s.counts))
-	for k, v := range s.counts {
-		byCat[k] = v
-	}
+	maps.Copy(byCat, s.counts)
 	items := append([]RedactionItem(nil), s.items...)
 	return Summary{
 		Total:      len(items),

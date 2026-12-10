@@ -1,10 +1,9 @@
-import * as React from "react";
 import { Gauge, GitBranch, Plug, Terminal } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export function HeroTerminal() {
   return (
-    <div className="rounded-xl border border-border bg-[#090b0f] overflow-hidden shadow-2xl shadow-black/40">
+    <div className="rounded-xl border border-border bg-background overflow-hidden shadow-2xl shadow-black/40">
       <Tabs defaultValue="tui">
         <div className="flex items-center justify-between gap-2 border-b border-border bg-card/80 px-3 py-2">
           <TabsList className="h-7 bg-transparent p-0 gap-1">
@@ -25,26 +24,26 @@ export function HeroTerminal() {
               connect
             </TabsTrigger>
           </TabsList>
-          <span className="hidden sm:inline font-mono text-[11px] text-muted-foreground">
+          <span className="hidden sm:inline font-mono text-xs text-muted-foreground">
             example output
           </span>
         </div>
 
         <TabsContent value="tui" className="mt-0">
-          <pre className="m-0 min-h-[280px] overflow-x-auto p-4 font-mono text-[12px] leading-6 text-zinc-300">
+          <pre className="m-0 min-h-70 overflow-x-auto p-4 font-mono text-xs leading-6 text-foreground">
             <span className="font-bold text-white">◆ Accounts</span>
             {"                                    "}
             <span className="text-emerald-400">● serving</span>
             {"\n"}
-            <span className="text-zinc-600">──────────────────────────────────────────────────────</span>
+            <span className="text-muted-foreground/50">──────────────────────────────────────────────────────</span>
             {"\n"}
             <span className="text-sky-400">&gt;</span> claude/main{"      "}
             <span className="text-emerald-400">ready</span>   5h 14%   7d 28%{"   "}
-            <span className="text-zinc-500">apx only</span>
+            <span className="text-muted-foreground">apx only</span>
             {"\n"}
             {"  "}agy/primary{"      "}
             <span className="text-amber-400">cool</span>    weekly 100%{"       "}
-            <span className="text-zinc-500">resets 3d 4h</span>
+            <span className="text-muted-foreground">resets 3d 4h</span>
             {"\n"}
             {"  "}agy/backup{"       "}
             <span className="text-emerald-400">ready</span>   weekly  19%{"       "}
@@ -58,14 +57,14 @@ export function HeroTerminal() {
             {"  "}ollama/local{"     "}
             <span className="text-emerald-400">ready</span>   local{"             "}
             {"\n\n"}
-            <span className="text-zinc-500">
+            <span className="text-muted-foreground">
               enter models  a add account  ? help  q quit
             </span>
           </pre>
         </TabsContent>
 
         <TabsContent value="limits" className="mt-0">
-          <pre className="m-0 min-h-[280px] overflow-x-auto p-4 font-mono text-[12px] leading-6 text-zinc-300">
+          <pre className="m-0 min-h-70 overflow-x-auto p-4 font-mono text-xs leading-6 text-foreground">
             <span className="text-emerald-400">$</span> apx limits set claude/main --every 7d --weekly 33 --apx-only on
             {"\n"}Updated the usage limits of claude/main.
             {"\n\n"}
@@ -78,7 +77,7 @@ export function HeroTerminal() {
         </TabsContent>
 
         <TabsContent value="routing" className="mt-0">
-          <pre className="m-0 min-h-[280px] overflow-x-auto p-4 font-mono text-[12px] leading-6 text-zinc-300">
+          <pre className="m-0 min-h-70 overflow-x-auto p-4 font-mono text-xs leading-6 text-foreground">
             <span className="text-emerald-400">$</span> apx routing add &quot;agy/*&quot; --strategy failover \
             {"\n"}    --fallback &quot;codex/gpt-5,deepseek/deepseek-chat&quot;
             {"\n"}
@@ -90,17 +89,17 @@ export function HeroTerminal() {
             {"\n"}
             <span className="text-emerald-400">$</span> apx privacy enable
             {"\n"}
-            <span className="text-zinc-500">
+            <span className="text-muted-foreground">
               Reversible redaction active (keys, emails, phones, regex)
             </span>
           </pre>
         </TabsContent>
 
         <TabsContent value="connect" className="mt-0">
-          <pre className="m-0 min-h-[280px] overflow-x-auto p-4 font-mono text-[12px] leading-6 text-zinc-300">
+          <pre className="m-0 min-h-70 overflow-x-auto p-4 font-mono text-xs leading-6 text-foreground">
             <span className="text-emerald-400">$</span> apx connect t3code
             {"\n"}
-            <span className="text-zinc-500">Preview changes to T3 Code ACP registry:</span>
+            <span className="text-muted-foreground">Preview changes to T3 Code ACP registry:</span>
             {"\n"}
             <span className="text-emerald-400">+ command: /home/user/.local/bin/apx</span>
             {"\n"}
@@ -109,7 +108,7 @@ export function HeroTerminal() {
             {"\n"}
             <span className="text-emerald-400">Connected T3 Code.</span>
             {"\n\n"}
-            <span className="text-zinc-500">
+            <span className="text-muted-foreground">
               Works with Zed, Delta, JetBrains, VS Code, Neovim, Cursor,
               {"\n"}Windsurf, Cline, Aider, Claude Code, Codex CLI &amp; 20+ more.
             </span>

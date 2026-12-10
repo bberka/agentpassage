@@ -522,7 +522,7 @@ func (a *App) viewDeviceSetupModal() string {
 		if len(sum.Commands) > 0 {
 			lines = append(lines, a.styles.StateWarn.Render("Imported commands (preview before keeping):"))
 			limit := min(len(sum.Commands), 4)
-			for i := 0; i < limit; i++ {
+			for i := range limit {
 				c := sum.Commands[i]
 				lines = append(lines, a.styles.Muted.Render(truncate(fmt.Sprintf("  %s %s: %s", c.AccountID, c.Field, strings.Join(c.Command, " ")), innerW)))
 			}
@@ -535,7 +535,7 @@ func (a *App) viewDeviceSetupModal() string {
 		if missing := sum.MissingPaths(); len(missing) > 0 {
 			lines = append(lines, a.styles.StateWarn.Render(fmt.Sprintf("Folder paths not found on this device (%d):", len(missing))))
 			limit := min(len(missing), 3)
-			for i := 0; i < limit; i++ {
+			for i := range limit {
 				p := missing[i]
 				lines = append(lines, a.styles.Muted.Render(truncate(fmt.Sprintf("  %s (%s): %s", p.AccountID, p.Field, p.Path), innerW)))
 			}

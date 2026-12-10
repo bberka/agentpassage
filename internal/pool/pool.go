@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -328,10 +329,8 @@ func (m *Manager) pinnedLocked(sessionKey string, candidateIDs []string, now tim
 		if !ok || now.Sub(p.at) > sessionPinTTL {
 			continue
 		}
-		for _, cid := range candidateIDs {
-			if cid == p.accountID {
-				return p.accountID
-			}
+		if slices.Contains(candidateIDs, p.accountID) {
+			return p.accountID
 		}
 	}
 	return ""
@@ -802,10 +801,7 @@ func (m *Manager) RecordErrorForGroup(accountID, quotaGroup string, err error, r
 			cooldown = time.Duration(be.RetryAfter) * time.Second
 		} else {
 			mult := 1 << min(count-1, 4)
-			cooldown = time.Duration(mult) * 60 * time.Second
-			if cooldown > 10*time.Minute {
-				cooldown = 10 * time.Minute
-			}
+			cooldown = min(time.Duration(mult)*60*time.Second, 10*time.Minute)
 		}
 		if quotaGroup != "" {
 			if st.groupCooldowns == nil {
@@ -824,10 +820,7 @@ func (m *Manager) RecordErrorForGroup(accountID, quotaGroup string, err error, r
 			// server/governor outages; back off temporarily instead of permanently
 			// disabling the account so it recovers automatically once the server is back.
 			mult := 1 << min(st.consecutiveAuthErr-1, 3)
-			cooldown := time.Duration(mult) * 2 * time.Minute
-			if cooldown > 10*time.Minute {
-				cooldown = 10 * time.Minute
-			}
+			cooldown := min(time.Duration(mult)*2*time.Minute, 10*time.Minute)
 			st.cooldownUntil = later(st.cooldownUntil, now.Add(cooldown))
 			allowFailover = rule.Strategy != config.StrategyManual
 		} else {

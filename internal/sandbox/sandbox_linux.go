@@ -81,7 +81,7 @@ func available(mode string) error {
 		case errors.Is(err, unix.EOPNOTSUPP):
 			return errors.New("this system has Landlock switched off")
 		case err != nil:
-			return fmt.Errorf("the Landlock check failed: %v", err)
+			return fmt.Errorf("the Landlock check failed: %w", err)
 		case abi < minLandlockABI:
 			return fmt.Errorf("this kernel's Landlock is too old (version %d, needs %d: Linux 6.2 or newer)", abi, minLandlockABI)
 		}
@@ -217,7 +217,7 @@ func runHelper(args []string) error {
 			// the binary from its own /proc/self/fd.
 			fd, err := unix.Open("/proc/self/exe", unix.O_RDONLY, 0)
 			if err != nil {
-				return fmt.Errorf("open the apx binary: %v", err)
+				return fmt.Errorf("open the apx binary: %w", err)
 			}
 			argv = append([]string(nil), argv...)
 			for i, a := range argv {
@@ -249,7 +249,7 @@ func runHelper(args []string) error {
 func runBridge(sock, bin string, argv []string) error {
 	l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(bridgePort))
 	if err != nil {
-		return fmt.Errorf("listen for the proxy: %v", err)
+		return fmt.Errorf("listen for the proxy: %w", err)
 	}
 	go bridge(l, sock)
 	cmd := &exec.Cmd{
@@ -289,10 +289,10 @@ func runBridge(sock, bin string, argv []string) error {
 // is the pid of the apx that started the helper, or 0 when unknown.
 func leaveTerminal(parent int) error {
 	if _, err := unix.Setsid(); err != nil {
-		return fmt.Errorf("start a new session: %v", err)
+		return fmt.Errorf("start a new session: %w", err)
 	}
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
-		return fmt.Errorf("tie the agent to apx: %v", err)
+		return fmt.Errorf("tie the agent to apx: %w", err)
 	}
 	// apx may have gone before the request was in place.
 	if parent != 0 && unix.Getppid() != parent {
@@ -304,7 +304,7 @@ func leaveTerminal(parent int) error {
 func restrictSelf(pol Policy) error {
 	abi, err := landlockABI()
 	if err != nil {
-		return fmt.Errorf("the kernel refused Landlock: %v", err)
+		return fmt.Errorf("the kernel refused Landlock: %w", err)
 	}
 	if abi < minLandlockABI {
 		return fmt.Errorf("this kernel's Landlock (version %d) is too old", abi)
@@ -350,7 +350,7 @@ func restrictSelf(pol Policy) error {
 func restrictScope() error {
 	abi, err := landlockABI()
 	if err != nil {
-		return fmt.Errorf("the kernel refused Landlock: %v", err)
+		return fmt.Errorf("the kernel refused Landlock: %w", err)
 	}
 	if abi < scopeLandlockABI {
 		return fmt.Errorf("this kernel's Landlock (version %d) cannot scope sockets and signals", abi)
@@ -366,17 +366,17 @@ func restrictScope() error {
 func createRuleset(attr unix.LandlockRulesetAttr) (int, error) {
 	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
 	if errno != 0 {
-		return -1, fmt.Errorf("create Landlock rules: %v", errno)
+		return -1, fmt.Errorf("create Landlock rules: %w", errno)
 	}
 	return int(fd), nil
 }
 
 func applyRuleset(ruleset int) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("no_new_privs: %v", err)
+		return fmt.Errorf("no_new_privs: %w", err)
 	}
 	if _, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(ruleset), 0, 0); errno != 0 {
-		return fmt.Errorf("apply Landlock rules: %v", errno)
+		return fmt.Errorf("apply Landlock rules: %w", errno)
 	}
 	return nil
 }

@@ -542,9 +542,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.srv.Pool().RefreshLogins()
 				a.setStatus("Login finished for "+acct.Backend+"/"+acct.Name+" — testing & fetching models...", false)
 				return a, a.testAccountCmd(*acct)
-			} else {
-				a.setStatus("Login finished. Test the account from the Accounts screen.", false)
 			}
+			a.setStatus("Login finished. Test the account from the Accounts screen.", false)
 		}
 		return a, nil
 

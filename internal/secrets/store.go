@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,13 +89,13 @@ func (s *Store) Set(accountID, secret string) error {
 	}
 	s.cache[accountID] = secret
 	if s.useKeyring {
-		if err := keyring.Set(keyringService, accountID, secret); err == nil {
+		err := keyring.Set(keyringService, accountID, secret)
+		if err == nil {
 			// An older file entry would win over the keychain on the next start.
 			return s.updateFileLocked(accountID, "")
-		} else {
-			s.useKeyring = false
-			s.fallbackNote = err.Error()
 		}
+		s.useKeyring = false
+		s.fallbackNote = err.Error()
 	}
 	return s.updateFileLocked(accountID, secret)
 }
@@ -182,9 +183,7 @@ func (s *Store) loadFileLocked() error {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return err
 	}
-	for k, v := range m {
-		s.cache[k] = v
-	}
+	maps.Copy(s.cache, m)
 	return nil
 }
 

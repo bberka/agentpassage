@@ -366,32 +366,53 @@ func TestACPDiscoveryPerModelConfigOption(t *testing.T) {
 	}
 }
 
-func TestACPDiscoveryPerModelSetModelUpdate(t *testing.T) {
-	_, _, res := runDiscoveryModeTest(t, "per_model_set_model_update")
-	if !res.EffortsComplete {
-		t.Fatal("expected EffortsComplete=true")
+func TestACPDiscoveryEffortModes(t *testing.T) {
+	cases := []struct {
+		name string
+		mode string
+		want map[string][]string
+	}{
+		{
+			name: "per model set_model update",
+			mode: "per_model_set_model_update",
+			want: map[string][]string{"opus": {"low", "high"}},
+		},
+		{
+			name: "uniform per model keeps wildcard",
+			mode: "uniform_config_option",
+			want: map[string][]string{
+				"*":      {"low", "medium", "high"},
+				"fable":  {"low", "medium", "high"},
+				"sonnet": {"low", "medium", "high"},
+			},
+		},
+		{
+			name: "account wide",
+			mode: "account_wide",
+			want: map[string][]string{"*": {"low", "high"}},
+		},
+		{
+			name: "no reasoning support",
+			mode: "no_reasoning",
+			want: nil,
+		},
 	}
-
-	want := map[string][]string{
-		"opus": {"low", "high"},
-	}
-	if !reflect.DeepEqual(res.Efforts, want) {
-		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", res.Efforts, want)
-	}
-}
-
-func TestACPDiscoveryUniformPerModelKeepsWildcard(t *testing.T) {
-	_, _, res := runDiscoveryModeTest(t, "uniform_config_option")
-	if !res.EffortsComplete {
-		t.Fatal("expected EffortsComplete=true")
-	}
-	want := map[string][]string{
-		"*":      {"low", "medium", "high"},
-		"fable":  {"low", "medium", "high"},
-		"sonnet": {"low", "medium", "high"},
-	}
-	if !reflect.DeepEqual(res.Efforts, want) {
-		t.Fatalf("expected uniform per-model efforts to keep '*' wildcard:\ngot:  %#v\nwant: %#v", res.Efforts, want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, res := runDiscoveryModeTest(t, tc.mode)
+			if !res.EffortsComplete {
+				t.Fatal("expected EffortsComplete=true")
+			}
+			if len(tc.want) == 0 {
+				if len(res.Efforts) != 0 {
+					t.Fatalf("expected no efforts, got %#v", res.Efforts)
+				}
+				return
+			}
+			if !reflect.DeepEqual(res.Efforts, tc.want) {
+				t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", res.Efforts, tc.want)
+			}
+		})
 	}
 }
 
@@ -447,30 +468,5 @@ func TestAcquireSessionModelSwitchPreservesHostMode(t *testing.T) {
 	}
 	if resp.Content != "model=opus|mode=plan|modeSets=1" {
 		t.Fatalf("expected host mode preserved without drift across model switch, got %q", resp.Content)
-	}
-}
-
-func TestACPDiscoveryAccountWide(t *testing.T) {
-	_, _, res := runDiscoveryModeTest(t, "account_wide")
-	if !res.EffortsComplete {
-		t.Fatal("expected EffortsComplete=true")
-	}
-
-	want := map[string][]string{
-		"*": {"low", "high"},
-	}
-	if !reflect.DeepEqual(res.Efforts, want) {
-		t.Fatalf("efforts mismatch:\ngot:  %#v\nwant: %#v", res.Efforts, want)
-	}
-}
-
-func TestACPDiscoveryNoReasoningSupport(t *testing.T) {
-	_, _, res := runDiscoveryModeTest(t, "no_reasoning")
-	if !res.EffortsComplete {
-		t.Fatal("expected EffortsComplete=true")
-	}
-
-	if len(res.Efforts) != 0 {
-		t.Fatalf("expected no efforts for agent without reasoning support, got %#v", res.Efforts)
 	}
 }

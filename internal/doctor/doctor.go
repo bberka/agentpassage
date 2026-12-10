@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
@@ -66,7 +67,7 @@ func Run(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		bindStatus = StatusWarn
 		bindDetail += " (non-loopback bind; localhost is recommended)"
 	}
-	if ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Server.Bind, fmt.Sprintf("%d", cfg.Server.Port))); err == nil {
+	if ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Server.Bind, strconv.Itoa(cfg.Server.Port))); err == nil {
 		_ = ln.Close()
 		bindDetail += " (port free)"
 	} else {

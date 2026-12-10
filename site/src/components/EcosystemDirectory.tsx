@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ECOSYSTEM_ITEMS, type EcoCategory, type EcoItem } from "@/data/ecosystem";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -64,11 +65,10 @@ function ItemIcon({ item }: { item: EcoItem }) {
           alt=""
           decoding="async"
           onError={() => setFailed(true)}
-          className={
-            item.icon.invert
-              ? "size-4 object-contain brightness-0 invert-[0.95]"
-              : "size-4 object-contain"
-          }
+          className={cn(
+            "size-4 object-contain",
+            item.icon.invert && "brightness-0 invert"
+          )}
         />
       ) : (
         <FallbackIcon name={item.fallback} />
@@ -85,30 +85,25 @@ const CATEGORIES: { id: EcoCategory | "all"; label: string }[] = [
   { id: "all", label: "All" },
 ];
 
+const CATEGORY_COUNTS: Record<string, number> = { all: ECOSYSTEM_ITEMS.length };
+for (const item of ECOSYSTEM_ITEMS) {
+  CATEGORY_COUNTS[item.cat] = (CATEGORY_COUNTS[item.cat] || 0) + 1;
+}
+
 export function EcosystemDirectory() {
   const [cat, setCat] = React.useState<EcoCategory | "all">("acp");
   const [query, setQuery] = React.useState("");
   const [showAllACP, setShowAllACP] = React.useState(false);
 
-  const counts = React.useMemo(() => {
-    const map: Record<string, number> = { all: ECOSYSTEM_ITEMS.length };
-    for (const item of ECOSYSTEM_ITEMS) {
-      map[item.cat] = (map[item.cat] || 0) + 1;
-    }
-    return map;
-  }, []);
-
   const q = query.trim().toLowerCase();
-  const filtered = React.useMemo(() => {
-    return ECOSYSTEM_ITEMS.filter((item) => {
-      const catOk = q !== "" ? true : cat === "all" || item.cat === cat;
-      const textOk =
-        q === "" ||
-        item.name.toLowerCase().includes(q) ||
-        item.meta.toLowerCase().includes(q);
-      return catOk && textOk;
-    });
-  }, [cat, q]);
+  const filtered = ECOSYSTEM_ITEMS.filter((item) => {
+    const catOk = q !== "" ? true : cat === "all" || item.cat === cat;
+    const textOk =
+      q === "" ||
+      item.name.toLowerCase().includes(q) ||
+      item.meta.toLowerCase().includes(q);
+    return catOk && textOk;
+  });
 
   const collapsed = q === "" && cat === "acp" && !showAllACP && filtered.length > 16;
   const visible = collapsed ? filtered.slice(0, 16) : filtered;
@@ -128,7 +123,7 @@ export function EcosystemDirectory() {
             {CATEGORIES.map((c) => (
               <TabsTrigger key={c.id} value={c.id} className="font-mono text-xs px-2.5 py-1.5">
                 {c.label}
-                <span className="ml-1 text-muted-foreground">{counts[c.id] ?? 0}</span>
+                <span className="ml-1 text-muted-foreground">{CATEGORY_COUNTS[c.id] ?? 0}</span>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -156,7 +151,7 @@ export function EcosystemDirectory() {
           {visible.map((item) => (
             <div
               key={`${item.cat}-${item.name}`}
-              className="flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:border-border hover:bg-accent/50 min-w-0"
+              className="flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors hover:bg-accent/50 min-w-0"
             >
               <ItemIcon item={item} />
               <div className="min-w-0 flex-1">
@@ -175,7 +170,7 @@ export function EcosystemDirectory() {
                               ? "amber"
                               : "outline"
                       }
-                      className="px-1.5 py-0 text-[10px] font-mono uppercase"
+                      className="px-1.5 py-0 text-xs font-mono uppercase"
                     >
                       {item.cat}
                     </Badge>

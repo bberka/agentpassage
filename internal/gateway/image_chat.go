@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,9 +167,9 @@ func imageTool() backend.Tool {
 
 // lastUserText returns the last user message's text, or "".
 func lastUserText(msgs []backend.Message) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" {
-			return strings.TrimSpace(msgs[i].Content)
+	for _, msg := range slices.Backward(msgs) {
+		if msg.Role == "user" {
+			return strings.TrimSpace(msg.Content)
 		}
 	}
 	return ""

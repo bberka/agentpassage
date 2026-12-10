@@ -1,8 +1,8 @@
-# CLI & Agent Automation Guide
+# CLI & agent automation guide
 
 Every AgentPassage feature is available from the CLI with `--json` output and automatic hot-reload of the running `apx` background service. An Agent Skill is bundled at [skills/agentpassage/SKILL.md](../skills/agentpassage/SKILL.md), and `apx agent-guide` prints a compact reference directly to stdout.
 
-## Status & Diagnostics
+## Status & diagnostics
 
 ```sh
 apx status --json
@@ -10,7 +10,7 @@ apx health --json
 apx doctor
 ```
 
-## Accounts & Models
+## Accounts & models
 
 ```sh
 apx accounts list --json
@@ -31,7 +31,7 @@ apx models efforts deepseek/main                 # list thinking levels
 apx models efforts deepseek/main "*" high,max   # set your own (or "clear"); survives refresh
 ```
 
-## Routing, Project Scoping & Model Fallback
+## Routing, project scoping & model fallback
 
 ```sh
 apx routing list --json
@@ -46,7 +46,7 @@ apx routing explain claude/claude-fable-5-2 --session <id>   # the same for an e
 
 `round-robin` and `least-busy` work directly on API-key rules. If a rule matches subscription (`acp`/`cli`) accounts, the CLI refuses unless `--accept-sub-risk` is explicitly passed.
 
-## Privacy Filter
+## Privacy filter
 
 ```sh
 apx privacy status --json
@@ -88,7 +88,7 @@ apx usage --period 30d --json
 
 Cost fields (`estimated_cost_usd`) are always labeled as reference-rate estimates (`cost_estimated: true`).
 
-## Embeddings & Reranking
+## Embeddings & reranking
 
 ```sh
 apx embed --model text-embedding-3-small --project search "AgentPassage local gateway"

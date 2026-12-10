@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -589,10 +590,8 @@ func routingRuleTouchesSub(cfg *config.Config, rule config.RoutingRule) bool {
 		if rule.Pattern == "*" || strings.HasPrefix(rule.Pattern, a.Backend+"/") {
 			return true
 		}
-		for _, m := range a.Models {
-			if m == rule.Pattern {
-				return true
-			}
+		if slices.Contains(a.Models, rule.Pattern) {
+			return true
 		}
 	}
 	return false
@@ -1034,7 +1033,7 @@ func cmdImportConfig(args []string) error {
 
 func splitCSV(s string) []string {
 	var out []string
-	for _, p := range strings.Split(s, ",") {
+	for p := range strings.SplitSeq(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}

@@ -389,8 +389,8 @@ func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collaps
 
 func stripEffortParenthetical(label string) string {
 	for _, suf := range []string{" (Low)", " (Medium)", " (High)", " (XHigh)", " (Max)", " (Ultra)", " (low)", " (medium)", " (high)", " (xhigh)", " (max)", " (ultra)"} {
-		if strings.HasSuffix(label, suf) {
-			return strings.TrimSpace(strings.TrimSuffix(label, suf))
+		if before, ok := strings.CutSuffix(label, suf); ok {
+			return strings.TrimSpace(before)
 		}
 	}
 	return label
@@ -628,8 +628,8 @@ func matchProjectPattern(ruleProj, reqProj string) (matched bool, exact bool) {
 	if ok, err := path.Match(strings.ToLower(rp), strings.ToLower(qp)); err == nil && ok {
 		return true, false
 	}
-	if strings.HasSuffix(rp, "*") {
-		prefix := strings.ToLower(strings.TrimSuffix(rp, "*"))
+	if before, ok := strings.CutSuffix(rp, "*"); ok {
+		prefix := strings.ToLower(before)
 		if strings.HasPrefix(strings.ToLower(qp), prefix) {
 			return true, false
 		}
@@ -679,8 +679,8 @@ func (r *Router) matchRuleLocked(model, backendID, project string, accounts []*c
 			}
 			matched, err := path.Match(rule.Pattern, t)
 			if !matched || err != nil {
-				if strings.HasSuffix(rule.Pattern, "*") {
-					prefix := strings.TrimSuffix(rule.Pattern, "*")
+				if before, ok := strings.CutSuffix(rule.Pattern, "*"); ok {
+					prefix := before
 					matched = strings.HasPrefix(t, prefix)
 				}
 			}

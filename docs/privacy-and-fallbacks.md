@@ -1,4 +1,4 @@
-# Privacy Filter & Model Fallback Chains
+# Privacy filter & model fallback chains
 
 ## Reversible privacy filter
 

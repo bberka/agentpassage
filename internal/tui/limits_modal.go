@@ -95,10 +95,7 @@ func (a *App) updateLimitsModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if ed.accountID != "" {
 			choices = []string{"", "on", "off"}
 		}
-		i := slices.Index(choices, ed.apxOnly)
-		if i < 0 {
-			i = 0
-		}
+		i := max(slices.Index(choices, ed.apxOnly), 0)
 		ed.apxOnly = choices[(i+delta+len(choices))%len(choices)]
 	}
 	switch msg.String() {
