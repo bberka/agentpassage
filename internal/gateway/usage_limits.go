@@ -9,7 +9,6 @@ import (
 	"github.com/bberka/agentpassage/internal/limits"
 	"github.com/bberka/agentpassage/internal/pool"
 	"github.com/bberka/agentpassage/internal/quota"
-	"github.com/bberka/agentpassage/internal/router"
 )
 
 // observeLimits counts new quota readings against the usage limits and notifies
@@ -47,8 +46,8 @@ func (s *Server) warnLimits(err error) {
 	}
 }
 
-// limitBlocks returns the plan's accounts that a usage limit keeps unused.
-func (s *Server) limitBlocks(cfg *config.Config, plan *router.Plan, now time.Time) map[string]pool.LimitBlock {
+// limitBlocks returns the candidate accounts that a usage limit keeps unused.
+func (s *Server) limitBlocks(cfg *config.Config, candidateIDs []string, upstreamModel string, now time.Time) map[string]pool.LimitBlock {
 	s.observeLimits(s.routingQuotaReport())
 	list, err := s.limits.Statuses(cfg, now)
 	if err != nil {
@@ -56,12 +55,12 @@ func (s *Server) limitBlocks(cfg *config.Config, plan *router.Plan, now time.Tim
 		return nil
 	}
 	var out map[string]pool.LimitBlock
-	for _, id := range plan.CandidateIDs {
+	for _, id := range candidateIDs {
 		acct := cfg.FindAccount(id)
 		if acct == nil {
 			continue
 		}
-		if st, ok := limits.Blocking(list, id, acct.Backend, plan.UpstreamModel); ok {
+		if st, ok := limits.Blocking(list, id, acct.Backend, upstreamModel); ok {
 			if out == nil {
 				out = make(map[string]pool.LimitBlock)
 			}
