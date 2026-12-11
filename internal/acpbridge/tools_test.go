@@ -87,6 +87,7 @@ func newAPIKeyTestGatewayPerm(t *testing.T, baseURL string, exposeModes bool, pe
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.ACP.ExposeModes = exposeModes
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 	cfg.Accounts = []config.AccountConfig{{
 		ID:                     "ds",
 		Name:                   "main",

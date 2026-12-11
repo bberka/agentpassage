@@ -10,11 +10,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/connect"
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 28
+const settingsCount = 33
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -674,6 +675,84 @@ func (a *App) runSetting(idx int) tea.Cmd {
 		} else {
 			a.setStatus("ACP host MCP forwarding enabled", false)
 		}
+	case 28: // Cycle API-Key Harness
+		switch cfg.ACP.APIKeyHarness {
+		case config.APIKeyHarnessPi:
+			cfg.ACP.APIKeyHarness = config.APIKeyHarnessOpenCode
+		case config.APIKeyHarnessOpenCode:
+			cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
+		default:
+			cfg.ACP.APIKeyHarness = config.APIKeyHarnessPi
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("API-key ACP harness: "+cfg.ACP.APIKeyHarness, false)
+	case 29: // Cycle API-Key Harness Mode
+		switch cfg.ACP.APIKeyHarnessMode {
+		case config.APIKeyHarnessModeManaged:
+			cfg.ACP.APIKeyHarnessMode = config.APIKeyHarnessModeSystem
+		case config.APIKeyHarnessModeSystem:
+			cfg.ACP.APIKeyHarnessMode = config.APIKeyHarnessModeCustom
+		default:
+			cfg.ACP.APIKeyHarnessMode = config.APIKeyHarnessModeManaged
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.setStatus("API-key harness mode: "+cfg.ACP.APIKeyHarnessMode, false)
+		if cfg.ACP.APIKeyHarnessMode == config.APIKeyHarnessModeSystem &&
+			(cfg.ACP.APIKeyHarness == config.APIKeyHarnessPi || cfg.ACP.APIKeyHarness == config.APIKeyHarnessOpenCode) {
+			a.promptInstallHarnessConfig(cfg.ACP.APIKeyHarness, connect.HarnessSystemConfigPath(cfg.ACP.APIKeyHarness))
+		} else if cfg.ACP.APIKeyHarnessMode == config.APIKeyHarnessModeCustom && cfg.ACP.APIKeyHarnessDir != "" &&
+			(cfg.ACP.APIKeyHarness == config.APIKeyHarnessPi || cfg.ACP.APIKeyHarness == config.APIKeyHarnessOpenCode) {
+			a.promptInstallHarnessConfig(cfg.ACP.APIKeyHarness, connect.HarnessCustomConfigPath(cfg.ACP.APIKeyHarness, cfg.ACP.APIKeyHarnessDir))
+		}
+	case 30: // Cycle API-Key Harness Account
+		opts := []string{""}
+		for _, acct := range cfg.Accounts {
+			if acct.Enabled && acct.Kind == config.KindACP {
+				opts = append(opts, acct.Backend+"/"+acct.Name)
+			}
+		}
+		next := opts[0]
+		for i, v := range opts {
+			if strings.EqualFold(v, cfg.ACP.APIKeyHarnessAccount) {
+				next = opts[(i+1)%len(opts)]
+				break
+			}
+		}
+		cfg.ACP.APIKeyHarnessAccount = next
+		_ = a.srv.ReloadConfig(cfg)
+		if next == "" {
+			a.setStatus("API-key harness account: shared default", false)
+		} else {
+			a.setStatus("API-key harness account: "+next, false)
+		}
+	case 31: // Edit API-Key Harness Dir (custom mode)
+		return a.openEditModal("Custom Harness Directory", "Path to custom Pi or OpenCode config dir (blank to clear)", cfg.ACP.APIKeyHarnessDir, func(val string) error {
+			c := a.srv.Config()
+			c.ACP.APIKeyHarnessDir = strings.TrimSpace(val)
+			_ = a.srv.ReloadConfig(c)
+			if c.ACP.APIKeyHarnessDir == "" {
+				a.setStatus("Custom harness directory cleared", false)
+			} else {
+				a.setStatus("Custom harness directory: "+c.ACP.APIKeyHarnessDir, false)
+				if c.ACP.APIKeyHarnessMode == config.APIKeyHarnessModeCustom &&
+					(c.ACP.APIKeyHarness == config.APIKeyHarnessPi || c.ACP.APIKeyHarness == config.APIKeyHarnessOpenCode) {
+					a.promptInstallHarnessConfig(c.ACP.APIKeyHarness, connect.HarnessCustomConfigPath(c.ACP.APIKeyHarness, c.ACP.APIKeyHarnessDir))
+				}
+			}
+			return nil
+		})
+	case 32: // Edit API-Key Harness Command (custom mode)
+		return a.openEditModal("Custom Harness Command", "Binary path or command args (blank to use default)", cfg.ACP.APIKeyHarnessCommand, func(val string) error {
+			c := a.srv.Config()
+			c.ACP.APIKeyHarnessCommand = strings.TrimSpace(val)
+			_ = a.srv.ReloadConfig(c)
+			if c.ACP.APIKeyHarnessCommand == "" {
+				a.setStatus("Custom harness command cleared", false)
+			} else {
+				a.setStatus("Custom harness command: "+c.ACP.APIKeyHarnessCommand, false)
+			}
+			return nil
+		})
 	}
 	return nil
 }
@@ -781,6 +860,18 @@ func (a *App) settingsRows() []settingRow {
 	if cfg.Images.PromptWriter != "" {
 		imgWriterVal = cfg.Images.PromptWriter
 	}
+	harnessAcctVal := "none (use shared harness)"
+	if cfg.ACP.APIKeyHarnessAccount != "" {
+		harnessAcctVal = cfg.ACP.APIKeyHarnessAccount
+	}
+	harnessDirVal := "default"
+	if cfg.ACP.APIKeyHarnessDir != "" {
+		harnessDirVal = cfg.ACP.APIKeyHarnessDir
+	}
+	harnessCmdVal := "default"
+	if cfg.ACP.APIKeyHarnessCommand != "" {
+		harnessCmdVal = cfg.ACP.APIKeyHarnessCommand
+	}
 
 	rows := []settingRow{
 		{"Port", strconv.Itoa(cfg.Server.Port), 0},
@@ -811,6 +902,11 @@ func (a *App) settingsRows() []settingRow {
 		{"ACP Mode Menu", acpModesVal, 25},
 		{"ACP Host MCP", acpHostMCPVal, 26},
 		{"Image Prompt Writer", imgWriterVal, 27},
+		{"API-Key Harness", cfg.ACP.APIKeyHarness, 28},
+		{"API-Key Harness Mode", cfg.ACP.APIKeyHarnessMode, 29},
+		{"API-Key Harness Account", harnessAcctVal, 30},
+		{"API-Key Harness Dir", harnessDirVal, 31},
+		{"API-Key Harness Command", harnessCmdVal, 32},
 	}
 	return rows
 }

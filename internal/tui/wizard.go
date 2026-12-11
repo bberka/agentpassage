@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/connect"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/hostauth"
 )
@@ -924,6 +925,7 @@ func (a *App) initAddInputs() {
 		a.addInputs[i] = ti
 	}
 	a.addFocus = 0
+	a.addACPHarness = ""
 	a.modelPicker = nil
 
 	if a.addKind == config.KindAPIKey {
@@ -991,6 +993,7 @@ func (a *App) buildDraftAccount() (config.AccountConfig, string, error) {
 			Enabled:        true,
 			BaseURL:        baseURL,
 			AuthStyle:      a.addAuthStyle,
+			ACPHarness:     a.addACPHarness,
 			ExposeMode:     config.ExposePool,
 			Models:         append([]string(nil), preset.DefaultModels...),
 			MaxConcurrency: 8,
@@ -1248,31 +1251,58 @@ func (a *App) updateAddAccountModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case 2:
+		fieldCount := len(a.addInputs)
+		if a.addKind == config.KindAPIKey {
+			fieldCount = len(a.addInputs) + 1 // extra ACP Harness selector row
+		}
+		blurFocus := func() {
+			if a.addFocus < len(a.addInputs) {
+				a.addInputs[a.addFocus].Blur()
+			}
+		}
+		focusCur := func() tea.Cmd {
+			if a.addFocus < len(a.addInputs) {
+				a.addInputs[a.addFocus].Focus()
+				return textinput.Blink
+			}
+			return nil
+		}
 		switch msg.String() {
 		case "tab", "down":
-			a.addInputs[a.addFocus].Blur()
-			a.addFocus = (a.addFocus + 1) % len(a.addInputs)
-			a.addInputs[a.addFocus].Focus()
-			return a, textinput.Blink
+			blurFocus()
+			a.addFocus = (a.addFocus + 1) % fieldCount
+			return a, focusCur()
 		case "shift+tab", "up":
-			a.addInputs[a.addFocus].Blur()
-			a.addFocus = (a.addFocus + len(a.addInputs) - 1) % len(a.addInputs)
-			a.addInputs[a.addFocus].Focus()
-			return a, textinput.Blink
+			blurFocus()
+			a.addFocus = (a.addFocus + fieldCount - 1) % fieldCount
+			return a, focusCur()
+		case " ", "left", "right":
+			if a.addKind == config.KindAPIKey && a.addFocus == len(a.addInputs) {
+				a.addACPHarness = a.nextAPIKeyHarness(a.srv.Config(), a.addACPHarness)
+				return a, nil
+			}
+			if a.addFocus < len(a.addInputs) {
+				var cmd tea.Cmd
+				a.addInputs[a.addFocus], cmd = a.addInputs[a.addFocus].Update(msg)
+				return a, cmd
+			}
+			return a, nil
 		case "enter":
-			if a.addFocus < len(a.addInputs)-1 {
-				a.addInputs[a.addFocus].Blur()
+			if a.addFocus < fieldCount-1 {
+				blurFocus()
 				a.addFocus++
-				a.addInputs[a.addFocus].Focus()
-				return a, textinput.Blink
+				return a, focusCur()
 			}
 			return a.enterAddStep4Models()
 		case "ctrl+s":
 			return a.enterAddStep4Models()
 		default:
-			var cmd tea.Cmd
-			a.addInputs[a.addFocus], cmd = a.addInputs[a.addFocus].Update(msg)
-			return a, cmd
+			if a.addFocus < len(a.addInputs) {
+				var cmd tea.Cmd
+				a.addInputs[a.addFocus], cmd = a.addInputs[a.addFocus].Update(msg)
+				return a, cmd
+			}
+			return a, nil
 		}
 
 	case 3: // Step 4: Interactive Model Picker (load all, search, enable/disable, add custom)
@@ -1404,6 +1434,10 @@ func (a *App) submitAddAccount() (tea.Model, tea.Cmd) {
 		a.modelPicker = nil
 		a.modal = modalNone
 		a.setStatus(fmt.Sprintf("Added %s/%s (%d enabled / %d total models)", acct.Backend, acct.Name, len(acct.Models), len(acct.AvailableModels)), false)
+		if strings.HasPrefix(strings.ToLower(acct.ACPHarness), "system:") {
+			h := strings.TrimPrefix(strings.ToLower(acct.ACPHarness), "system:")
+			a.promptInstallHarnessConfig(h, connect.HarnessSystemConfigPath(h))
+		}
 		return a, nil
 	}
 
@@ -1625,6 +1659,18 @@ func (a *App) viewAddAccountModal() string {
 				lStyle = a.styles.Highlight
 			}
 			lines = append(lines, fmt.Sprintf("%s%-14s %s", prefix, lStyle.Render(lbl+":"), a.addInputs[i].View()))
+		}
+		if a.addKind == config.KindAPIKey {
+			prefix := "  "
+			lStyle := a.styles.Muted
+			vStyle := a.styles.Subtitle
+			if a.addFocus == len(a.addInputs) {
+				prefix = a.styles.Highlight.Render("› ")
+				lStyle = a.styles.Highlight
+				vStyle = a.styles.Highlight
+			}
+			val := a.labelAPIKeyHarness(a.srv.Config(), a.addACPHarness)
+			lines = append(lines, fmt.Sprintf("%s%-14s %s  %s", prefix, lStyle.Render("ACP Harness:"), vStyle.Render("◀ "+val+" ▶"), a.styles.Muted.Render("(space: cycle)")))
 		}
 		lines = append(lines, "")
 		if a.addKind == config.KindAPIKey {
