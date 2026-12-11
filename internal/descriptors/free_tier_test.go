@@ -203,3 +203,36 @@ func TestOpenRouterFreeCatchStatesPublishedCaps(t *testing.T) {
 		t.Errorf("openrouter-free catch = %+v, want the 50/day and 1000/day caps", p.FreeTier)
 	}
 }
+
+// Groq publishes its free tier per model (rate-limits page, read 2026-12-11):
+// 30 requests a minute, 1,000 a day, 200,000 tokens a day. The catch must state
+// them, not a vague cap.
+func TestGroqFreeCatchStatesPublishedLimits(t *testing.T) {
+	p := presetByID(t, "groq")
+	if p.FreeTier == nil {
+		t.Fatalf("groq has no free tier")
+	}
+	for _, want := range []string{"30 RPM", "1K req/day", "200K tok/day"} {
+		if !strings.Contains(p.FreeTier.Catch, want) {
+			t.Errorf("groq catch = %q, want %q", p.FreeTier.Catch, want)
+		}
+	}
+}
+
+// The free-source list and the account picker describe the same free tier, so
+// their catch lines must not drift apart.
+func TestFreeSourceAndPresetCatchesAgree(t *testing.T) {
+	for _, src := range freeSources {
+		if src.Kind != FreeKindAPI {
+			continue
+		}
+		for _, p := range BuiltInPresets() {
+			if p.ID != src.Ref || p.FreeTier == nil {
+				continue
+			}
+			if p.FreeTier.Catch != src.Catch {
+				t.Errorf("%s: preset catch %q, free source catch %q", src.ID, p.FreeTier.Catch, src.Catch)
+			}
+		}
+	}
+}

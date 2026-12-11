@@ -6,8 +6,8 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 )
 
-// FreeSourcesCheckedOn is the date the free sources below were checked against
-// each provider's own pages and live endpoints.
+// FreeSourcesCheckedOn is the date the free sources below, and the exclusions
+// under freeSources, were checked against each provider's own pages.
 const FreeSourcesCheckedOn = "2026-12-11"
 
 // Source kinds: an API preset that takes a key, or an ACP agent that signs in.
@@ -42,15 +42,28 @@ type FreeSource struct {
 }
 
 // freeSources lists only sources whose endpoint or command, and free-tier terms,
-// were read on the provider's own pages or confirmed live. Anything else is
-// tracked in GitHub issue #108.
+// were read on the provider's own pages or confirmed live.
+//
+// Three providers were read on 2026-12-11 and left out (issue #108):
+//
+//   - Z.AI bars the service's use "through unauthorized third-party software,
+//     plugins, add-ons, or systems" (Terms of Use, use restrictions x), which
+//     is what apx is; docs.z.ai/legal-agreement/terms-of-use.
+//   - Cohere gives a trial key 1,000 calls a month and 20 requests a minute on
+//     chat models, bars sharing "an account designated for you" with another
+//     person, bars an account registered on behalf of a group, and limits the
+//     service to business use, while it may use API data to improve its own
+//     products; docs.cohere.com/docs/rate-limits, cohere.com/terms-of-use.
+//   - Qwen Code has no free quota left: Qwen OAuth needs a paid Qwen Plus or
+//     Pro subscription, and the QwenCloud and ModelStudio routes are paid too;
+//     qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/.
 var freeSources = []FreeSource{
 	{
 		ID:    "opencode-zen",
 		Name:  "OpenCode free models (Zen)",
 		Kind:  FreeKindAgent,
 		Ref:   "opencode",
-		Catch: "limited-time free; usage cap returns 429",
+		Catch: "limited-time free; some models cap daily",
 		URL:   "https://opencode.ai/docs/zen",
 	},
 	{
@@ -98,7 +111,7 @@ var freeSources = []FreeSource{
 		Name:  "Antigravity CLI (free Google account)",
 		Kind:  FreeKindAgent,
 		Ref:   "agy",
-		Catch: "weekly quota; sign in with a personal Google account",
+		Catch: "weekly quota; prompts may train unless opted out",
 		URL:   "https://antigravity.google/docs/plans",
 	},
 	{
@@ -106,7 +119,7 @@ var freeSources = []FreeSource{
 		Name:  "Google AI Studio (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "google",
-		Catch: "trains on prompts",
+		Catch: "free tier trains on prompts; reviewers may read",
 		URL:   "https://ai.google.dev/gemini-api/docs/pricing",
 	},
 	{
@@ -114,7 +127,7 @@ var freeSources = []FreeSource{
 		Name:  "Groq (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "groq",
-		Catch: "per-model daily caps",
+		Catch: "free: 30 RPM, 1K req/day, 200K tok/day per model",
 		URL:   "https://console.groq.com/docs/rate-limits",
 	},
 	{
@@ -122,7 +135,7 @@ var freeSources = []FreeSource{
 		Name:  "Cloudflare Workers AI (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "cloudflare",
-		Catch: "10k Neurons/day, then paid",
+		Catch: "10k Neurons/day free; resets 00:00 UTC",
 		URL:   "https://developers.cloudflare.com/workers-ai/platform/pricing/",
 	},
 }

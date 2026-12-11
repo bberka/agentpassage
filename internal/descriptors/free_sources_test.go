@@ -43,6 +43,28 @@ func TestFreeSourcesRefsResolve(t *testing.T) {
 	}
 }
 
+// Z.AI and Cohere bar a gateway in their terms, and Qwen Code has no free quota
+// left (issue #108, checked 2026-12-11). None may appear as a free source.
+func TestBarredAndPaidProvidersAreNotFreeSources(t *testing.T) {
+	left := map[string]string{
+		"zai":       "its terms bar third-party clients",
+		"cohere":    "its terms bar sharing an account",
+		"qwen-code": "it has no free quota left",
+	}
+	for _, s := range freeSources {
+		if why, ok := left[s.Ref]; ok {
+			t.Errorf("free source %q lists %s, but %s", s.ID, s.Ref, why)
+		}
+	}
+	for _, id := range []string{"zai", "cohere"} {
+		for _, p := range BuiltInPresets() {
+			if p.ID == id {
+				t.Errorf("preset %q exists, but %s", id, left[id])
+			}
+		}
+	}
+}
+
 func TestFreeSourceAPIStateFollowsAccounts(t *testing.T) {
 	emptyPath(t)
 	reg, _ := LoadRegistry(t.TempDir())
