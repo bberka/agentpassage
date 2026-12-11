@@ -655,6 +655,9 @@ type worker struct {
 	streamMu sync.RWMutex
 	streams  map[string]func(json.RawMessage)
 
+	replayMu  sync.Mutex
+	replaying map[string]bool // upstream sessionId -> session/load replay still runs, until a prompt starts
+
 	silenceMu sync.Mutex
 	silence   map[string]*backend.SilenceWatch // upstream sessionId -> active turn watch
 
@@ -717,6 +720,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		pending:         make(map[string]chan rpcMessage),
 		late:            make(map[string]func(rpcMessage)),
 		streams:         make(map[string]func(json.RawMessage)),
+		replaying:       make(map[string]bool),
 		silence:         make(map[string]*backend.SilenceWatch),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
@@ -938,6 +942,10 @@ func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res js
 		defer watch.Stop()
 	}
 
+	// A prompt is where live turn content starts. Until it is sent, anything a
+	// reopened session sends is the session/load replay. One sent after this
+	// cannot be told from the new turn's output.
+	w.endLoadReplay(params.SessionID)
 	id, reply, err := w.send("session/prompt", params)
 	if err != nil {
 		return nil, false, err
@@ -1058,6 +1066,45 @@ func (w *worker) registerStream(sessionID string, fn func(json.RawMessage)) func
 	}
 }
 
+// beginLoadReplay marks a session reopened with session/load. Until apx sends
+// a prompt on it, its turn content is replayed history, not a live turn.
+func (w *worker) beginLoadReplay(sessionID string) {
+	w.replayMu.Lock()
+	w.replaying[sessionID] = true
+	w.replayMu.Unlock()
+}
+
+// endLoadReplay closes the replay window, which a prompt does.
+func (w *worker) endLoadReplay(sessionID string) {
+	w.replayMu.Lock()
+	delete(w.replaying, sessionID)
+	w.replayMu.Unlock()
+}
+
+func (w *worker) loadReplayOpen(sessionID string) bool {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	return w.replaying[sessionID]
+}
+
+// turnContentUpdate reports whether an update is content a live turn produces,
+// as opposed to session metadata, which may arrive at any time.
+func turnContentUpdate(raw json.RawMessage) bool {
+	var u struct {
+		SessionUpdate string `json:"sessionUpdate"`
+		Kind          string `json:"kind"`
+	}
+	if json.Unmarshal(raw, &u) != nil {
+		return false
+	}
+	switch firstNonEmptyStr(u.SessionUpdate, u.Kind) {
+	case "agent_message_chunk", "agent_thought_chunk", "user_message_chunk",
+		"tool_call", "tool_call_update", "plan":
+		return true
+	}
+	return false
+}
+
 func (w *worker) readStdout(r io.Reader) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
@@ -1098,6 +1145,13 @@ func (w *worker) readStdout(r io.Reader) {
 				w.noteCommands(p.SessionID, p.Update)
 				w.noteContextUsage(p.SessionID, p.Update)
 				w.noteConfigOptions(p.SessionID, p.Update)
+				if turnContentUpdate(p.Update) && w.loadReplayOpen(p.SessionID) {
+					// The session was reopened with session/load and has not
+					// taken a prompt yet: this is history the agent replayed
+					// after its reply, not a live turn. Metadata (commands,
+					// options, usage) above still lands.
+					continue
+				}
 				w.streamMu.RLock()
 				fn := w.streams[p.SessionID]
 				w.streamMu.RUnlock()
@@ -1282,10 +1336,10 @@ func (w *worker) closeLateSession(resp rpcMessage) {
 
 // resumeSession reopens a session the agent stored. session/resume is
 // preferred because session/load makes the agent replay the conversation.
-// The updates replayed before the reply reach no caller: a turn's stream is
-// registered only after this returns. The protocol puts the whole replay
-// before the reply; an agent that replays after it is not caught, because a
-// replayed update looks the same as a live one.
+// The protocol puts the whole replay before the reply, but an agent may send
+// some of it afterwards. Until a prompt starts on the session, nothing but
+// replayed history can be turn content, so it is dropped through the same
+// window loadReplayOpen covers; metadata updates are kept.
 //
 // When ctx ends first the reply is dropped and the session is left open. It is
 // the conversation's stored session, which a later prompt reopens, and closing
@@ -1298,12 +1352,20 @@ func (w *worker) resumeSession(ctx context.Context, sessionID, cwd string, mcpSe
 	if mcpServers == nil {
 		mcpServers = []any{}
 	}
+	reopened := method == "session/load"
+	if reopened {
+		// Before the request, because the replay may come before its reply.
+		w.beginLoadReplay(sessionID)
+	}
 	resRaw, err := w.call(ctx, method, sessionLoadParams{
 		SessionID:  sessionID,
 		Cwd:        cwd,
 		MCPServers: mcpServers,
 	})
 	if err != nil {
+		if reopened {
+			w.endLoadReplay(sessionID)
+		}
 		return nil, err
 	}
 	// The reply may carry the same model and option state as session/new.
@@ -1707,6 +1769,7 @@ func (w *worker) closeSession(sess *acpSession) {
 	w.sessMu.Unlock()
 	w.forgetCommands(sess.id)
 	w.clearConfigOptions(sess.id)
+	w.endLoadReplay(sess.id)
 	if w.canClose && w.alive() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
