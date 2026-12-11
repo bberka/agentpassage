@@ -193,3 +193,89 @@ func TestAuthLimiterExemptsDirectLoopbackButStillBlocksProxiedClients(t *testing
 		t.Fatalf("proxied blocked status = %d, want 429", rec.Code)
 	}
 }
+
+func TestAuthRateLimitRejectsSpoofedForwardedHeaders(t *testing.T) {
+	cases := []struct {
+		name   string
+		remote string
+		cf     string
+		xffs   []string
+		want   string
+	}{
+		{"remote cannot downgrade via XFF", "192.0.2.50:5000", "", []string{"127.0.0.1"}, "192.0.2.50"},
+		{"remote cannot downgrade via CF", "192.0.2.50:5000", "::1", nil, "192.0.2.50"},
+		{"loopback proxy ignores spoofed leftmost loopback", "127.0.0.1:5000", "", []string{"127.0.0.1, 203.0.113.9"}, "203.0.113.9"},
+		{"loopback proxy ignores rotated leftmost IP", "127.0.0.1:5000", "", []string{"198.51.100.1, 203.0.113.9"}, "203.0.113.9"},
+		{"loopback proxy uses rightmost XFF header line", "127.0.0.1:5000", "", []string{"127.0.0.1", "203.0.113.9"}, "203.0.113.9"},
+		{"loopback ignores loopback CF and falls back to XFF", "127.0.0.1:5000", "127.0.0.1", []string{"203.0.113.9"}, "203.0.113.9"},
+		{"loopback ignores private CF", "127.0.0.1:5000", "10.0.0.5", nil, "127.0.0.1"},
+		{"loopback ignores unparseable CF", "127.0.0.1:5000", "not-an-ip", nil, "127.0.0.1"},
+		{"loopback ignores only-loopback XFF", "127.0.0.1:5000", "", []string{"127.0.0.1"}, "127.0.0.1"},
+		{"loopback ignores only-private XFF", "127.0.0.1:5000", "", []string{"10.0.0.5, 192.168.1.10"}, "127.0.0.1"},
+		{"loopback ignores unparseable XFF", "127.0.0.1:5000", "", []string{"garbage"}, "127.0.0.1"},
+		{"loopback accepts Tailscale CGNAT XFF", "127.0.0.1:5000", "", []string{"100.64.0.12"}, "100.64.0.12"},
+		{"ipv6 loopback ignores spoofed ipv6 loopback", "[::1]:5000", "", []string{"::1, 2001:db8::1"}, "2001:db8::1"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.RemoteAddr = tc.remote
+		if tc.cf != "" {
+			req.Header.Set("CF-Connecting-IP", tc.cf)
+		}
+		for _, xff := range tc.xffs {
+			req.Header.Add("X-Forwarded-For", xff)
+		}
+		if got := clientIP(req); got != tc.want {
+			t.Errorf("%s: clientIP = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// End-to-end: a non-loopback peer spoofing loopback headers is still blocked.
+	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s := authTestServer(&clock)
+	h := s.withAuth(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for i := 0; i < authMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.RemoteAddr = "198.51.100.20:5000"
+		req.Header.Set("X-Forwarded-For", "127.0.0.1")
+		req.Header.Set("CF-Connecting-IP", "::1")
+		req.Header.Set("Authorization", "Bearer wrong")
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("spoofed remote attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.RemoteAddr = "198.51.100.20:5000"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1")
+	req.Header.Set("Authorization", "Bearer client-key")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed remote blocked status = %d, want 429", rec.Code)
+	}
+
+	// End-to-end: a proxied client rotating leftmost XFF values is still blocked
+	// under its rightmost real IP appended by the proxy.
+	for i := 0; i < authMaxFailures; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set("X-Forwarded-For", "198.51.100."+strconv.Itoa(i+1)+", 203.0.113.77")
+		req.Header.Set("Authorization", "Bearer wrong")
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("rotated XFF attempt %d = %d, want 401", i+1, rec.Code)
+		}
+	}
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1, 203.0.113.77")
+	req.Header.Set("Authorization", "Bearer client-key")
+	rec = httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rotated XFF blocked status = %d, want 429", rec.Code)
+	}
+}
