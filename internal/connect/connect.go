@@ -664,6 +664,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 
 	modelIDs := make([]string, 0, len(models))
 	labels := make(map[string]string, len(models))
+	entriesByID := make(map[string]router.ModelEntry, len(models))
 	excludedSelf := 0
 	for _, m := range models {
 		if m.IsImage() || m.IsEmbedding() {
@@ -679,6 +680,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 		}
 		modelIDs = append(modelIDs, m.ID)
 		labels[m.ID] = router.Label(m)
+		entriesByID[m.ID] = m
 	}
 	enabledCount := len(modelIDs)
 	effectiveModels := modelIDs
@@ -1089,10 +1091,11 @@ return {
 	case "pi":
 		piModels := make([]map[string]any, 0, len(effectiveModels))
 		for _, id := range effectiveModels {
-			piModels = append(piModels, map[string]any{
-				"id":   id,
-				"name": labels[id],
-			})
+			var entry *router.ModelEntry
+			if m, ok := entriesByID[id]; ok {
+				entry = &m
+			}
+			piModels = append(piModels, buildPiModelEntry(id, labels[id], cfg, entry))
 		}
 		piProv := map[string]any{
 			"baseUrl": baseURL,
