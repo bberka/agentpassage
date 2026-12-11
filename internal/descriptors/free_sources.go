@@ -8,7 +8,7 @@ import (
 
 // FreeSourcesCheckedOn is the date the free sources below were checked against
 // each provider's own pages and live endpoints.
-const FreeSourcesCheckedOn = "2026-12-01"
+const FreeSourcesCheckedOn = "2026-12-11"
 
 // Source kinds: an API preset that takes a key, or an ACP agent that signs in.
 const (
@@ -68,6 +68,30 @@ var freeSources = []FreeSource{
 		Ref:   "openrouter-free",
 		Catch: "50/day; 1000/day after 10 credits",
 		URL:   "https://openrouter.ai/docs/api/reference/limits",
+	},
+	{
+		ID:    "kilo-free",
+		Name:  "Kilo Gateway free models",
+		Kind:  FreeKindAPI,
+		Ref:   "kilo-free",
+		Catch: "rate-limited; may train",
+		URL:   "https://kilo.ai/docs/gateway",
+	},
+	{
+		ID:    "nvidia",
+		Name:  "NVIDIA NIM (free tier)",
+		Kind:  FreeKindAPI,
+		Ref:   "nvidia",
+		Catch: "dev/eval only; ~40 RPM",
+		URL:   "https://build.nvidia.com",
+	},
+	{
+		ID:    "sambanova",
+		Name:  "SambaNova Cloud (free tier)",
+		Kind:  FreeKindAPI,
+		Ref:   "sambanova",
+		Catch: "eval tier; RPM/RPD/TPD caps",
+		URL:   "https://docs.sambanova.ai/docs/en/get-started/rate-limits",
 	},
 	{
 		ID:    "agy-free",

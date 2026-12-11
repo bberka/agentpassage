@@ -3,7 +3,7 @@ package descriptors
 import "github.com/bberka/agentpassage/internal/config"
 
 // FreeTierCheckedOn is the date the free-tier presets were checked against each provider's own pages.
-const FreeTierCheckedOn = "2026-12-01"
+const FreeTierCheckedOn = "2026-12-11"
 
 // AccountIDPlaceholder marks a base URL the user must edit (Cloudflare puts the account ID in the path).
 const AccountIDPlaceholder = "ACCOUNT_ID"
@@ -137,6 +137,30 @@ func presetList() []ProviderPreset {
 			FreeTier:    &FreeTier{Catch: "50/day; 1000/day after 10 credits"},
 		},
 		{
+			ID:        "kilo",
+			Name:      "Kilo Gateway",
+			BaseURL:   "https://api.kilo.ai/api/gateway",
+			AuthStyle: config.AuthBearer,
+			DefaultModels: []string{
+				"kilo-auto/free",
+				"kilo-auto/efficient",
+			},
+		},
+		{
+			ID:          "kilo-free",
+			Name:        "Kilo (free only)",
+			BaseURL:     "https://api.kilo.ai/api/gateway",
+			AuthStyle:   config.AuthBearer,
+			Backend:     "kilo",
+			ModelSuffix: ":free",
+			DefaultModels: []string{
+				"kilo-auto/free",
+				"meta/muse-ember-1.1:free",
+				"nvidia/nemotron-3.5-super-vl:free",
+			},
+			FreeTier: &FreeTier{Catch: "rate-limited; may train", TrainsOnPrompts: true},
+		},
+		{
 			// Checked against opencode.ai/docs/go and the public model list on 2026-11-29.
 			// Every text model also answers on the OpenAI-compatible API, whatever its native one.
 			ID:            "opencode-go",
@@ -215,6 +239,31 @@ func presetList() []ProviderPreset {
 				"@cf/meta/llama-3.1-8b-instruct",
 			},
 			FreeTier: &FreeTier{Catch: "10k Neurons/day, then paid"},
+		},
+		{
+			ID:        "nvidia",
+			Name:      "NVIDIA NIM",
+			BaseURL:   "https://integrate.api.nvidia.com/v1",
+			AuthStyle: config.AuthBearer,
+			DefaultModels: []string{
+				"moonshotai/kimi-k3.1-pro",
+				"nvidia/nemotron-3.5-super-vl-120b-a12b",
+				"minimaxai/minimax-m3.1-flash",
+			},
+			FreeTier: &FreeTier{Catch: "dev/eval only; ~40 RPM"},
+		},
+		{
+			ID:        "sambanova",
+			Name:      "SambaNova Cloud",
+			BaseURL:   "https://api.sambanova.ai/v1",
+			AuthStyle: config.AuthBearer,
+			DefaultModels: []string{
+				"gpt-oss-120b",
+				"GLM-5.3",
+				"MiniMax-M3.1-Flash",
+				"gemma-4-31B-it",
+			},
+			FreeTier: &FreeTier{Catch: "eval tier; RPM/RPD/TPD caps"},
 		},
 		{
 			ID:        "together",
