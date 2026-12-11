@@ -185,6 +185,25 @@ func TestHelperACPProcess(t *testing.T) {
 				text = "mcp=" + mcpBySession[p.SessionID]
 			}
 
+			if strings.Contains(text, "REPORT_USAGE") {
+				upd, _ := json.Marshal(map[string]any{
+					"sessionId": p.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "usage reply"},
+					},
+				})
+				writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: upd})
+				done, _ := json.Marshal(map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"inputTokens": 10, "outputTokens": 20, "cachedReadTokens": 80, "cachedWriteTokens": 5,
+					},
+				})
+				writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: done})
+				continue
+			}
+
 			// Emit tool activity + two streaming text chunks
 			toolUpd, _ := json.Marshal(map[string]any{
 				"sessionId": p.SessionID,

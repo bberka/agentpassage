@@ -16,4 +16,9 @@ func TestUsageReadsProviderCacheFields(t *testing.T) {
 			t.Errorf("%s: %+v %v", raw, u, err)
 		}
 	}
+	var u Usage
+	if err := json.Unmarshal([]byte(`{"prompt_tokens":10,"prompt_cache_hit_tokens":7,"prompt_cache_miss_tokens":3}`), &u); err != nil ||
+		u.CacheReadTokens != 7 || u.CacheMissTokens != 3 {
+		t.Errorf("deepseek miss tokens: %+v %v", u, err)
+	}
 }

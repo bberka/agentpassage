@@ -554,6 +554,15 @@ func buildOpenAIPayload(req backend.ChatRequest, stream bool) ([]byte, error) {
 		if err := json.Unmarshal(req.RawOpenAIBody, &raw); err == nil {
 			raw["model"] = req.UpstreamModel
 			raw["stream"] = stream
+			if stream {
+				// Ask for the final usage chunk without replacing options the client sent.
+				opts, _ := raw["stream_options"].(map[string]any)
+				if opts == nil {
+					opts = map[string]any{}
+				}
+				opts["include_usage"] = true
+				raw["stream_options"] = opts
+			}
 			return json.Marshal(raw)
 		}
 	}
@@ -561,6 +570,11 @@ func buildOpenAIPayload(req backend.ChatRequest, stream bool) ([]byte, error) {
 		"model":    req.UpstreamModel,
 		"messages": openAIMessages(req.Messages),
 		"stream":   stream,
+	}
+	if stream {
+		// OpenAI-compatible providers only send usage (including prompt-cache
+		// hits) in a final chunk when asked; without it usage falls back to 0.
+		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature

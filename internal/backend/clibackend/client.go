@@ -236,6 +236,7 @@ func (m *Manager) sharePlugins(acct config.AccountConfig, profileDir string) {
 func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error) {
 	var sb strings.Builder
 	var sessionID string
+	var used *backend.Usage
 	err := m.Stream(ctx, acct, req, func(ch backend.StreamChunk) error {
 		if ch.Delta != "" {
 			sb.WriteString(ch.Delta)
@@ -243,19 +244,26 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 		if ch.SessionID != "" {
 			sessionID = ch.SessionID
 		}
+		if ch.Usage != nil {
+			used = ch.Usage
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &backend.ChatResponse{
+	resp := &backend.ChatResponse{
 		ID:           fmt.Sprintf("cli_%d", time.Now().UnixNano()),
 		Model:        req.Model,
 		Content:      sb.String(),
 		FinishReason: "stop",
 		ToolsIgnored: req.HasTools,
 		SessionID:    sessionID,
-	}, nil
+	}
+	if used != nil {
+		resp.Usage = *used
+	}
+	return resp, nil
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
@@ -385,6 +393,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 
 	emittedText := false
 	var streamErr error
+	var lastUsage *backend.Usage
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
@@ -407,6 +416,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		delta, sid, isFinalFallback := parseCLIOutputLine(desc.OutputFormat, line)
 		if sid != "" {
 			discoveredSID = sid
+		}
+		if u := parseUsageLine(line); u != nil {
+			lastUsage = u
 		}
 		// Avoid duplicating text if a final `result` summary repeats already-streamed deltas.
 		if isFinalFallback && emittedText {
@@ -448,6 +460,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		FinishReason: "stop",
 		ToolsIgnored: req.HasTools,
 		SessionID:    discoveredSID,
+		Usage:        lastUsage,
 	})
 }
 
