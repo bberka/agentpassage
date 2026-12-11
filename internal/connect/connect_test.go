@@ -316,3 +316,93 @@ func TestClientModelNames(t *testing.T) {
 		}
 	}
 }
+
+func TestAllTargetsHaveRegisteredAdapter(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+
+	cfg := config.Default()
+	cfg.Server.LocalKey = "apx_registry_test_key"
+	models := []router.ModelEntry{{ID: "openai/gpt-4o", Backend: "openai", Upstream: "gpt-4o"}}
+
+	targets := ListTargets()
+	seen := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		seen[target.ID] = true
+		adapter, ok := targetAdapters[target.ID]
+		if !ok {
+			t.Errorf("target %q returned by ListTargets has no registered adapter", target.ID)
+			continue
+		}
+		if adapter.apply == nil {
+			t.Errorf("target %q adapter has nil apply function", target.ID)
+		}
+		if target.AutoApply {
+			if adapter.disconnect == nil {
+				t.Errorf("auto-apply target %q adapter has nil disconnect function", target.ID)
+			}
+			if adapter.isConnected == nil {
+				t.Errorf("auto-apply target %q adapter has nil isConnected function", target.ID)
+			}
+		}
+		res, err := ApplyAtPath(target, "", cfg, models, false)
+		if err != nil {
+			t.Errorf("ApplyAtPath(%q) preview failed: %v", target.ID, err)
+			continue
+		}
+		if strings.TrimSpace(res.Snippet) == "" {
+			t.Errorf("ApplyAtPath(%q) returned empty snippet", target.ID)
+		}
+	}
+
+	for id := range targetAdapters {
+		if !seen[id] {
+			t.Errorf("registered adapter %q is not returned by ListTargets", id)
+		}
+	}
+}
+
+func TestAdapterLoopGuardMetadata(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.LocalKey = "apx_loop_test_key"
+
+	exempt := []string{"t3code", "zed", "jetbrains", "vscode", "vscode-insiders", "vscodium", "continue", "neovim", "aider"}
+	for _, id := range exempt {
+		adapter, ok := targetAdapters[id]
+		if !ok {
+			t.Fatalf("missing adapter %q", id)
+		}
+		if !adapter.skipSelfLoopGuard {
+			t.Errorf("expected %q to have skipSelfLoopGuard=true", id)
+		}
+		target := Target{ID: id, Name: id}
+		models := []router.ModelEntry{{ID: id + "/model", Backend: id}}
+		res, err := ApplyAtPath(target, "", cfg, models, false)
+		if err != nil {
+			t.Fatalf("ApplyAtPath(%q): %v", id, err)
+		}
+		if strings.Contains(res.Snippet, "0 enabled") || strings.Contains(res.Snippet, "loop guard") {
+			t.Errorf("expected %q not to exclude self backend model, got snippet:\n%s", id, res.Snippet)
+		}
+	}
+
+	guarded := []string{"pi", "opencode", "claude", "codex", "gemini"}
+	for _, id := range guarded {
+		adapter, ok := targetAdapters[id]
+		if !ok {
+			t.Fatalf("missing adapter %q", id)
+		}
+		if adapter.skipSelfLoopGuard {
+			t.Errorf("expected %q to have skipSelfLoopGuard=false", id)
+		}
+		target := Target{ID: id, Name: id}
+		models := []router.ModelEntry{{ID: id + "/model", Backend: id}}
+		res, err := ApplyAtPath(target, "", cfg, models, false)
+		if err != nil {
+			t.Fatalf("ApplyAtPath(%q): %v", id, err)
+		}
+		if !strings.Contains(res.Snippet, "0 enabled") && !strings.Contains(res.Snippet, "0 models") {
+			t.Errorf("expected %q to exclude self backend model, got snippet:\n%s", id, res.Snippet)
+		}
+	}
+}
