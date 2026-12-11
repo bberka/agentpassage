@@ -14,11 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bberka/agentpassage/internal/agylogin"
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/procutil"
@@ -896,6 +898,18 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 // agyUsageTimeout bounds one `agy /usage` run.
 var agyUsageTimeout = 12 * time.Second
 
+// agyLoginOS is the system apx runs on. A Windows profile needs its own token
+// file, because agy.exe otherwise reads the host's shared Credential Manager
+// entry and reports the host session. Tests replace it.
+var agyLoginOS = runtime.GOOS
+
+// agyProfileHasOwnLogin reports whether a profile holds a usable agy token
+// file. It is the same check that marks an account "not signed in", so an empty
+// or broken file can't let agy.exe fall back to the host's login.
+func agyProfileHasOwnLogin(profileDir string) bool {
+	return agylogin.Email(profileDir) != ""
+}
+
 // runAgyUsage runs `agy /usage` once. timedOut reports that the run was killed
 // at its deadline without printing anything.
 func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dataDir string) (q AccountQuota, timedOut bool, err error) {
@@ -908,6 +922,12 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
 			return AccountQuota{}, false, err
+		}
+		if agyLoginOS == "windows" && !agyProfileHasOwnLogin(pdir) {
+			// agy.exe reads the host's Credential Manager entry when the profile
+			// has no token file, which would report the host session for every
+			// account instead of saying this one needs a sign-in.
+			return AccountQuota{}, false, errors.New("agy profile has no login; sign in to this account")
 		}
 		env = setEnvVar(env, "HOME", pdir)
 		// Windows reads the home from USERPROFILE, and agy keeps the sign-in in the

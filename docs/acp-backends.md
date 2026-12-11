@@ -67,6 +67,8 @@ In Settings (`7`), toggle ACP Tool Activity:
 
 Since 2026-06-18 Gemini CLI serves only API keys and Gemini Code Assist Enterprise; use `agy` for personal Google accounts. ([Google's notice](https://github.com/google-gemini/gemini-cli/discussions/28017))
 
+agy 1.5 keeps one sign-in in the shared OS keyring (Windows Credential Manager on Windows) unless it believes it runs over SSH, so apx sets `SSH_CONNECTION` for agy sessions, sign-ins and usage polls, and the direct CLI profile moves `USERPROFILE` on Windows as well. Each profile then holds its own sign-in in `{profile}/.gemini/antigravity-cli/antigravity-oauth-token`, and an account without one is shown as needing a sign-in instead of using the host's session.
+
 > **Terms notice:** Check each provider's terms of service before driving a subscription CLI from third-party clients or across multiple accounts.
 
 ## Adding custom descriptors (`backends.d/*.yaml`)
