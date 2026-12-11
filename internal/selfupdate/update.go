@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 const (
@@ -141,7 +143,7 @@ func checkLatestGitLSRemote(ctx context.Context, repoURL, branch string) (Commit
 	if _, err := exec.LookPath("git"); err != nil {
 		return CommitInfo{}, err
 	}
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", repoURL, "refs/heads/"+branch)
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, "git", "ls-remote", repoURL, "refs/heads/"+branch))
 	out, err := cmd.Output()
 	if err != nil {
 		return CommitInfo{}, fmt.Errorf("git ls-remote failed: %w", err)
@@ -169,11 +171,11 @@ func FetchSource(ctx context.Context, client *http.Client, repo, branch, destDir
 	}
 	if _, err := exec.LookPath("git"); err == nil {
 		repoURL := fmt.Sprintf("%s/%s.git", defaultGitBaseURL, repo)
-		cmd := exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", branch, repoURL, destDir)
+		cmd := procutil.HideWindow(exec.CommandContext(ctx, "git", "clone", "--depth", "1", "--branch", branch, repoURL, destDir))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("git clone failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
-		revOut, err := exec.CommandContext(ctx, "git", "-C", destDir, "rev-parse", "--short", "HEAD").Output()
+		revOut, err := procutil.HideWindow(exec.CommandContext(ctx, "git", "-C", destDir, "rev-parse", "--short", "HEAD")).Output()
 		if err != nil {
 			return "", nil
 		}
@@ -289,7 +291,7 @@ func BuildBinary(ctx context.Context, srcDir, outPath, commit string) error {
 	if commit != "" {
 		ldflags += " -X " + commitLdflagPkg + "=" + commit
 	}
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags="+ldflags, "-o", outPath, "./cmd/apx")
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags="+ldflags, "-o", outPath, "./cmd/apx"))
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -301,11 +303,11 @@ func BuildBinary(ctx context.Context, srcDir, outPath, commit string) error {
 // VerifyBinary checks that the newly built binary runs and can load the
 // current configuration before installing it over the live binary.
 func VerifyBinary(ctx context.Context, binPath string) (string, error) {
-	vOut, err := exec.CommandContext(ctx, binPath, "version").CombinedOutput()
+	vOut, err := procutil.HideWindow(exec.CommandContext(ctx, binPath, "version")).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("new binary failed `apx version`: %s (%w)", strings.TrimSpace(string(vOut)), err)
 	}
-	if lOut, err := exec.CommandContext(ctx, binPath, "list", "--json").CombinedOutput(); err != nil {
+	if lOut, err := procutil.HideWindow(exec.CommandContext(ctx, binPath, "list", "--json")).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("new binary failed to load config (`apx list`): %s (%w)", strings.TrimSpace(string(lOut)), err)
 	}
 	return strings.TrimSpace(string(vOut)), nil

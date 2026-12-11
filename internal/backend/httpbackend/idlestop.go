@@ -16,6 +16,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/filelock"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 // SetStateDir tells the client where to keep the per-account state it shares
@@ -181,6 +182,7 @@ func (c *Client) runStopCommand(acct config.AccountConfig) error {
 	// server it left behind holding the same output.
 	cmd.Stdout, cmd.Stderr = w, w
 	ownProcessGroup(cmd)
+	procutil.HideWindow(cmd)
 	err = cmd.Start()
 	w.Close()
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/filelock"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 // startOutputLimit caps how much of a start command's output reaches the log.
@@ -245,6 +246,7 @@ func (c *Client) runStartCommand(acct config.AccountConfig) (proc *startProc, mi
 	}
 	cmd.Stdout, cmd.Stderr = w, w
 	ownProcessGroup(cmd)
+	procutil.HideWindow(cmd)
 	err = cmd.Start()
 	w.Close()
 	if err != nil {

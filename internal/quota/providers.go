@@ -21,6 +21,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/sandbox"
 )
 
@@ -271,7 +272,7 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 	if err != nil {
 		return AccountQuota{}, err
 	}
-	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
@@ -924,7 +925,7 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	if err != nil {
 		return AccountQuota{}, false, err
 	}
-	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.WaitDelay = time.Second      // don't wait on pipes held open by agy's children
 	cmd.Stdin = bytes.NewReader(nil) // never hang waiting for interactive auth code
 	cmd.Env = env

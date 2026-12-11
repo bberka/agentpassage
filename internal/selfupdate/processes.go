@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 // ProcessInfo describes a running apx process that is still using an older binary.
@@ -206,7 +208,7 @@ func findOldProcessesWindows(targetPath string, replacedAt time.Time, selfPID in
 		strings.ReplaceAll(base, "'", "''"),
 		strings.ReplaceAll(dir, "'", "''"),
 	)
-	raw, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
+	raw, err := procutil.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)).Output()
 	if err != nil {
 		return nil, err
 	}

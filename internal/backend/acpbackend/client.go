@@ -27,6 +27,7 @@ import (
 	"github.com/bberka/agentpassage/internal/hostmcp"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/plugins"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
@@ -684,7 +685,7 @@ type worker struct {
 }
 
 func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, extraEnv []string, mgr *Manager) (*worker, error) {
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.Command(argv[0], argv[1:]...))
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
 
 	stdin, err := cmd.StdinPipe()

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 type mcpSpec struct {
@@ -236,7 +237,7 @@ func startMCPClient(ctx context.Context, spec mcpSpec, cwd string) (*mcpClient, 
 }
 
 func startStdioMCPClient(spec mcpSpec, cwd string) (*mcpClient, error) {
-	cmd := exec.Command(spec.Command, spec.Args...)
+	cmd := procutil.HideWindow(exec.Command(spec.Command, spec.Args...))
 	if cwd != "" {
 		cmd.Dir = cwd
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 const (
@@ -578,7 +579,7 @@ func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (str
 	if rt.caps.Terminal && rt.callHost != nil {
 		return rt.runHostTerminal(ctx, command, workDir)
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, "sh", "-c", command))
 	cmd.Dir = workDir
 	var out bytes.Buffer
 	cmd.Stdout = &out
