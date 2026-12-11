@@ -1616,7 +1616,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			backendID = acct.Backend
 		}
 		s.logRequest(r, req.Model, acctName, status, start, execErr)
-		s.recordUsageForRequest(r, req.Model, acctName, backendID, status, start, backend.Usage{}, false)
+		s.recordUsageForRequest(r, req.Model, acctName, backendID, status, start, backend.Usage{}, false, res.AccountSwitch)
 		writeOpenAIError(w, status, "backend_error", execErr.Error())
 		return
 	}
@@ -1636,7 +1636,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 		est = true
 	}
-	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, u, est)
+	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, u, est, res.AccountSwitch)
 
 	message := map[string]any{"role": "assistant", "content": resp.Content}
 	if len(resp.ToolCalls) > 0 {
@@ -1708,21 +1708,35 @@ func (s *Server) recordPrivacyHeader(w http.ResponseWriter, sess *privacy.Sessio
 	}
 }
 
-func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req backend.ChatRequest) (*backend.ChatResponse, *config.AccountConfig, int, error) {
+func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req backend.ChatRequest) (*backend.ChatResponse, *config.AccountConfig, int, accountSwitch, error) {
 	tried := make(map[string]bool)
 	var lastAcct *config.AccountConfig
 	var lastErr error
+	var lastSwitch accountSwitch
+	var firstAcctName string
+	var pinnedPrev string
 
 	for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
 		lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, req.SessionKey, tried))
 		if err != nil {
-			if lastErr != nil {
-				return nil, lastAcct, httpStatusFromError(lastErr), lastErr
+			if pinnedPrev == "" && req.SessionKey != "" {
+				pinnedPrev = s.pool.PinnedAccountName(req.SessionKey, plan.CandidateIDs)
 			}
-			return nil, nil, httpStatusFromPoolError(err), err
+			if lastErr != nil {
+				return nil, lastAcct, httpStatusFromError(lastErr), lastSwitch, lastErr
+			}
+			return nil, nil, httpStatusFromPoolError(err), accountSwitch{PrevAccount: pinnedPrev}, err
 		}
 
 		acct := lease.Account
+		acctName := acct.Backend + "/" + acct.Name
+		if firstAcctName == "" {
+			firstAcctName = acctName
+		}
+		if pinnedPrev == "" && lease.PrevAccount != "" {
+			pinnedPrev = lease.PrevAccount
+		}
+		lastSwitch = resolveAccountSwitch(acctName, pinnedPrev, firstAcctName)
 		lastAcct = &acct
 		tried[acct.ID] = true
 
@@ -1739,19 +1753,19 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 			s.pool.RecordSuccess(acct.ID)
 			s.pool.PinSession(req.SessionKey, acct.ID)
 			s.pool.RecordLatency(acct.ID, time.Since(callStart).Milliseconds())
-			return resp, &acct, http.StatusOK, nil
+			return resp, &acct, http.StatusOK, lastSwitch, nil
 		}
 
 		lastErr = callErr
 		allowFailover := s.recordFailure(ctx, acct.ID, plan, callErr)
 		if !allowFailover {
-			return nil, &acct, httpStatusFromError(callErr), callErr
+			return nil, &acct, httpStatusFromError(callErr), lastSwitch, callErr
 		}
 	}
 	if lastErr == nil {
 		lastErr = pool.ErrNoAvailableAccount
 	}
-	return nil, lastAcct, httpStatusFromError(lastErr), lastErr
+	return nil, lastAcct, httpStatusFromError(lastErr), lastSwitch, lastErr
 }
 
 func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, primaryPlan *router.Plan, project string, principal *authPrincipal, req backend.ChatRequest, privSess *privacy.Session, start time.Time) {
@@ -1878,7 +1892,7 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 			streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens
 			est = true
 		}
-		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, streamUsage, est)
+		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, streamUsage, est, res.accountSwitch)
 		s.logRequest(r, res.model, res.account, http.StatusOK, start, nil)
 		return
 	}
@@ -1899,9 +1913,13 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 	writeOpenAIError(w, status, "backend_error", failure.Error())
 }
 
-func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID string, status int, start time.Time, u backend.Usage, estimated bool) {
+func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID string, status int, start time.Time, u backend.Usage, estimated bool, sw ...accountSwitch) {
 	if s.usage == nil {
 		return
+	}
+	var switched accountSwitch
+	if len(sw) > 0 && sw[0].Switched {
+		switched = sw[0]
 	}
 	keyName := "local-admin"
 	keyID := ""
@@ -1936,6 +1954,8 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
 		Estimated:        estimated,
+		AccountSwitched:  switched.Switched,
+		PrevAccount:      switched.PrevAccount,
 	})
 }
 

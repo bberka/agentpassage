@@ -100,3 +100,35 @@ func TestUsageKeyCardSeparatesTokensAndCache(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageScreenShowsSwitchCacheDropsOnlyWhenPresent(t *testing.T) {
+	for _, sz := range renderSizes {
+		t.Run(fmt.Sprintf("%dx%d", sz.width, sz.height), func(t *testing.T) {
+			app := newRenderApp(t)
+			t.Cleanup(func() { _ = app.srv.Usage().Close() })
+			app.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+			seedCacheUsage(t, app)
+
+			before := stripANSI(app.viewUsage(sz.height - 6))
+			if strings.Contains(before, "Switches:") {
+				t.Errorf("usage view should hide Switches when count is 0:\n%s", before)
+			}
+
+			app.srv.Usage().Record(usage.Record{
+				Time: time.Now(), Account: "agy/backup", Backend: "agy", Model: "claude-sonnet-5-5",
+				APIKey: "team-alpha", Project: "apx", Status: 200, DurationMs: 500,
+				PromptTokens: 12000, CompletionTokens: 100, CacheReadTokens: 0,
+				AccountSwitched: true, PrevAccount: "agy/cache",
+			})
+
+			after := stripANSI(app.viewUsage(sz.height - 6))
+			assertFits(t, after, sz)
+			if !strings.Contains(after, "Switches: 1") {
+				t.Errorf("usage view missing switch count:\n%s", after)
+			}
+			if !strings.Contains(after, "drop") {
+				t.Errorf("usage view missing cache drop indicator:\n%s", after)
+			}
+		})
+	}
+}

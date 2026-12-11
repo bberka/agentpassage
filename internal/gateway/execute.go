@@ -155,7 +155,7 @@ func (s *Server) StreamDirect(ctx context.Context, req backend.ChatRequest, cb b
 		if err != nil {
 			status = httpStatusFromError(err)
 		}
-		s.recordDirectUsage(res.model, res.account, res.backendID, status, start, req, res.usage, res.replyLen)
+		s.recordDirectUsage(res.model, res.account, res.backendID, status, start, req, res.usage, res.replyLen, res.accountSwitch)
 	}
 	return res.account, err
 }
@@ -185,15 +185,33 @@ type streamTurnOptions struct {
 	OnChunk              func(attempt streamAttempt, ch backend.StreamChunk) error
 }
 
+// accountSwitch describes whether a request switched from a previous account on
+// the same conversation/session or failed over from another account in-turn.
+type accountSwitch struct {
+	Switched    bool
+	PrevAccount string
+}
+
+func resolveAccountSwitch(acctName, pinnedPrev, firstAcctName string) accountSwitch {
+	if pinnedPrev != "" && pinnedPrev != acctName {
+		return accountSwitch{Switched: true, PrevAccount: pinnedPrev}
+	}
+	if firstAcctName != "" && firstAcctName != acctName {
+		return accountSwitch{Switched: true, PrevAccount: firstAcctName}
+	}
+	return accountSwitch{}
+}
+
 // streamResult says which account and model served a turn.
 type streamResult struct {
-	attempt   streamAttempt
-	account   string
-	backendID string
-	model     string
-	usage     *backend.Usage // nil when the account reported none
-	replyLen  int
-	emitted   bool // reply text reached the caller
+	attempt       streamAttempt
+	account       string
+	backendID     string
+	model         string
+	usage         *backend.Usage // nil when the account reported none
+	replyLen      int
+	emitted       bool // reply text reached the caller
+	accountSwitch accountSwitch
 }
 
 // streamPlan streams one turn, failing over between accounts and fallback
@@ -237,6 +255,8 @@ func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (str
 	var needSep bool
 	var totalReplyLen int
 	var partialRaw strings.Builder
+	var firstAcctName string
+	var pinnedPrev string
 
 	for planIdx, plan := range chain {
 		if planIdx > 0 && opts.CheckPlan != nil {
@@ -255,6 +275,9 @@ func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (str
 		for attemptIdx := 0; attemptIdx < max(len(plan.CandidateIDs), 1); attemptIdx++ {
 			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, opts.Req.SessionKey, tried))
 			if err != nil {
+				if pinnedPrev == "" && opts.Req.SessionKey != "" {
+					pinnedPrev = s.pool.PinnedAccountName(opts.Req.SessionKey, plan.CandidateIDs)
+				}
 				if planErr == nil {
 					planErr = err
 				}
@@ -263,6 +286,12 @@ func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (str
 
 			acct := lease.Account
 			acctName := acct.Backend + "/" + acct.Name
+			if firstAcctName == "" {
+				firstAcctName = acctName
+			}
+			if pinnedPrev == "" && lease.PrevAccount != "" {
+				pinnedPrev = lease.PrevAccount
+			}
 			attempt := streamAttempt{
 				Account:      acct,
 				AccountName:  acctName,
@@ -270,10 +299,11 @@ func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (str
 				FallbackFrom: fallbackFrom,
 			}
 			last = streamResult{
-				attempt:   attempt,
-				account:   acctName,
-				backendID: acct.Backend,
-				model:     plan.RequestedModel,
+				attempt:       attempt,
+				account:       acctName,
+				backendID:     acct.Backend,
+				model:         plan.RequestedModel,
+				accountSwitch: resolveAccountSwitch(acctName, pinnedPrev, firstAcctName),
 			}
 			tried[acct.ID] = true
 
@@ -419,7 +449,7 @@ func isRateLimitError(err error) bool {
 // recordDirectUsage logs a turn that did not come over HTTP (`apx acp`). When
 // the agent reports no token counts they are estimated from the newest user
 // message and the reply, which leaves out the agent's own context.
-func (s *Server) recordDirectUsage(model, acct, backendID string, status int, start time.Time, req backend.ChatRequest, reported *backend.Usage, replyLen int) {
+func (s *Server) recordDirectUsage(model, acct, backendID string, status int, start time.Time, req backend.ChatRequest, reported *backend.Usage, replyLen int, sw accountSwitch) {
 	if s.usage == nil {
 		return
 	}
@@ -447,5 +477,7 @@ func (s *Server) recordDirectUsage(model, acct, backendID string, status int, st
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
 		Estimated:        estimated,
+		AccountSwitched:  sw.Switched,
+		PrevAccount:      sw.PrevAccount,
 	})
 }

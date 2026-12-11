@@ -590,12 +590,28 @@ func (a *App) viewUsage(bodyHeight int) string {
 		avgText += " · " + usage.FormatTokPerSec(u.AvgTokPerSec)
 	}
 	avgSpan := a.surfaceText(avgText)
+	switchSpan := ""
+	if u.AccountSwitches > 0 {
+		swText := fmt.Sprintf("Switches: %s", usage.FormatCount(u.AccountSwitches))
+		if u.SwitchCacheDrops > 0 {
+			dropLbl := "cache drop"
+			if a.width < 104 {
+				dropLbl = "drop"
+			} else if u.SwitchCacheDrops != 1 {
+				dropLbl = "cache drops"
+			}
+			swText += fmt.Sprintf(" (%s %s)", usage.FormatCount(u.SwitchCacheDrops), dropLbl)
+			switchSpan = a.surfaceText("   ") + a.styles.StateWarn.Render(swText)
+		} else {
+			switchSpan = a.surfaceText("   " + swText)
+		}
+	}
 
 	var topLines []string
 	if a.width >= 120 {
-		topLines = []string{hubLine, divider, reqLine, tokensLine + costSpan + avgSpan, spark}
+		topLines = []string{hubLine, divider, reqLine + switchSpan, tokensLine + costSpan + avgSpan, spark}
 	} else {
-		topLines = []string{hubLine, reqLine, tokensLine, a.surfaceText("  Cost: ") + a.styles.Highlight.Render(costStr) + avgSpan, spark}
+		topLines = []string{hubLine, reqLine, tokensLine, a.surfaceText("  Cost: ") + a.styles.Highlight.Render(costStr) + avgSpan + switchSpan, spark}
 	}
 	topCard := a.styles.Card.Width(fullW).Render(strings.Join(topLines, "\n"))
 

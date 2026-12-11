@@ -487,8 +487,12 @@ function render() {
   $('kOut').textContent = fmtNum(u.completion_tokens);
   $('kOutSub').textContent = 'completion · ' + fmtNum(u.total_tokens) + ' total';
   $('kCache').textContent = fmtNum(u.cache_read_tokens);
+  const swSub = u.switch_cache_drops
+    ? ' · ' + fmtNum(u.switch_cache_drops) + ' switch cache ' + (u.switch_cache_drops === 1 ? 'drop' : 'drops')
+    : (u.account_switches ? ' · ' + fmtNum(u.account_switches) + ' account ' + (u.account_switches === 1 ? 'switch' : 'switches') : '');
   $('kCacheSub').textContent = fmtHit(u) + ' hit rate' +
     (u.cache_write_tokens ? ' · ' + fmtNum(u.cache_write_tokens) + ' written' : '') +
+    swSub +
     ' · 24h: ' + fmtNum(u.tokens_24h);
   const fmtCost = c => {
     const n = Number(c || 0);
@@ -574,7 +578,12 @@ function render() {
     const ok = r.status >= 200 && r.status < 400;
     const t = new Date(r.time).toLocaleTimeString();
     const tps = (r.completion_tokens > 0 && r.duration_ms > 0) ? (r.completion_tokens * 1000 / r.duration_ms) : 0;
-    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td>' + tokenCells(r, r.estimated) + '<td class="num">' + fmtTpsCell(tps) + '</td><td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
+    const swDrop = r.account_switched && (r.prompt_tokens || 0) >= 8000 && !(r.cache_read_tokens || 0);
+    const swTitle = r.prev_account ? 'Switched from ' + r.prev_account : 'Account switched';
+    const swBadge = r.account_switched
+      ? ' <span class="badge ' + (swDrop ? 'b-warn' : 'b-muted') + '" title="' + esc(swTitle) + '">' + (swDrop ? 'switch drop' : 'switched') + '</span>'
+      : '';
+    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + swBadge + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + r.status + '</span></td>' + tokenCells(r, r.estimated) + '<td class="num">' + fmtTpsCell(tps) + '</td><td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
   });
   renderTable('recent', 'recentBody', recentRows, '<tr><td colspan="11" class="muted">Waiting for traffic...</td></tr>');
 }

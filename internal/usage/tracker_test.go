@@ -200,3 +200,61 @@ func TestTokPerSecAggregation(t *testing.T) {
 		t.Errorf("FormatTokPerSec(142.4) = %q, want 142/s", got)
 	}
 }
+
+func TestAccountSwitchCacheDropMetrics(t *testing.T) {
+	dir := t.TempDir()
+	trk := New(dir)
+	defer trk.Close()
+
+	now := time.Now()
+	// 1. Unswitched large prompt with 0 cache reads: neither switch nor drop.
+	trk.Record(Record{
+		Time: now.Add(-4 * time.Minute), Account: "agy/a", Backend: "agy", Model: "claude-sonnet-5-5",
+		Status: 200, PromptTokens: 12000, CompletionTokens: 100, CacheReadTokens: 0,
+	})
+	// 2. Switched below 8000 prompt token threshold: switch only, not a cache drop.
+	trk.Record(Record{
+		Time: now.Add(-3 * time.Minute), Account: "agy/b", Backend: "agy", Model: "claude-sonnet-5-5",
+		Status: 200, PromptTokens: 7999, CompletionTokens: 100, CacheReadTokens: 0,
+		AccountSwitched: true, PrevAccount: "agy/a",
+	})
+	// 3. Switched >= 8000 prompt tokens but with cache hit: switch only, not a cache drop.
+	trk.Record(Record{
+		Time: now.Add(-2 * time.Minute), Account: "agy/b", Backend: "agy", Model: "claude-sonnet-5-5",
+		Status: 200, PromptTokens: 10000, CompletionTokens: 100, CacheReadTokens: 500,
+		AccountSwitched: true, PrevAccount: "agy/a",
+	})
+	// 4. Switched >= 8000 prompt tokens and 0 cache reads: switch AND cache drop.
+	trk.Record(Record{
+		Time: now.Add(-1 * time.Minute), Account: "agy/b", Backend: "agy", Model: "claude-sonnet-5-5",
+		Status: 200, PromptTokens: 8000, CompletionTokens: 200, CacheReadTokens: 0,
+		AccountSwitched: true, PrevAccount: "agy/a",
+	})
+
+	// Reload from disk to verify JSONL persistence of the new fields.
+	reloaded := New(dir)
+	defer reloaded.Close()
+
+	sum := reloaded.SummaryAt(now)
+	if sum.AccountSwitches != 3 {
+		t.Errorf("Summary.AccountSwitches = %d, want 3", sum.AccountSwitches)
+	}
+	if sum.SwitchCacheDrops != 1 {
+		t.Errorf("Summary.SwitchCacheDrops = %d, want 1", sum.SwitchCacheDrops)
+	}
+	if len(sum.ByModel) != 1 || sum.ByModel[0].AccountSwitches != 3 || sum.ByModel[0].SwitchCacheDrops != 1 {
+		t.Errorf("ByModel switch metrics = %+v, want switches=3 drops=1", sum.ByModel)
+	}
+	var acctB *AccountUsage
+	for i := range sum.ByAccount {
+		if sum.ByAccount[i].Account == "agy/b" {
+			acctB = &sum.ByAccount[i]
+		}
+	}
+	if acctB == nil || acctB.AccountSwitches != 3 || acctB.SwitchCacheDrops != 1 {
+		t.Errorf("ByAccount[agy/b] = %+v, want switches=3 drops=1", acctB)
+	}
+	if len(sum.Recent) == 0 || !sum.Recent[0].AccountSwitched || sum.Recent[0].PrevAccount != "agy/a" {
+		t.Errorf("Recent[0] = %+v, want AccountSwitched=true PrevAccount=agy/a", sum.Recent)
+	}
+}

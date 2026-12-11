@@ -124,7 +124,7 @@ func (s *Server) askWriter(ctx context.Context, writerPlan *router.Plan, req bac
 
 	// Run the writer directly, without model fallback, so only the verified
 	// API-key/local accounts above serve it.
-	resp, _, _, err := s.executeNonStream(ctx, writerPlan, writerReq)
+	resp, _, _, _, err := s.executeNonStream(ctx, writerPlan, writerReq)
 	if err != nil {
 		return writerOutcome{}, err
 	}

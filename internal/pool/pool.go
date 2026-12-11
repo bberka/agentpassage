@@ -336,6 +336,24 @@ func (m *Manager) pinnedLocked(sessionKey string, candidateIDs []string, now tim
 	return ""
 }
 
+// PinnedAccountName returns the "backend/name" label of the candidate account
+// currently pinned for sessionKey, or "" if none is pinned.
+func (m *Manager) PinnedAccountName(sessionKey string, candidateIDs []string) string {
+	if sessionKey == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pinnedID := m.pinnedLocked(sessionKey, candidateIDs, m.now())
+	if pinnedID == "" {
+		return ""
+	}
+	if a, ok := m.accounts[pinnedID]; ok {
+		return a.Backend + "/" + a.Name
+	}
+	return pinnedID
+}
+
 // quotaBlockLocked reports whether the account is out of quota for the request
 // (live quota used up, or a rate-limit cooldown) and when that ends.
 func (m *Manager) quotaBlockLocked(id string, req SelectRequest, now time.Time) (bool, time.Time) {
@@ -371,8 +389,9 @@ func sessionWaitError(name string, until, now time.Time) error {
 }
 
 type Lease struct {
-	Account config.AccountConfig
-	release func()
+	Account     config.AccountConfig
+	PrevAccount string // "backend/name" of the previously pinned session account when switched
+	release     func()
 }
 
 func (l *Lease) Release() {
@@ -436,10 +455,19 @@ func (m *Manager) Acquire(req SelectRequest) (*Lease, error) {
 	st.requestTimestamps = append(st.requestTimestamps, now)
 
 	acctCopy := *chosen
+	prevAccount := ""
+	if pinnedID != "" && pinnedID != chosen.ID {
+		if pa, ok := m.accounts[pinnedID]; ok {
+			prevAccount = pa.Backend + "/" + pa.Name
+		} else {
+			prevAccount = pinnedID
+		}
+	}
 	id := chosen.ID
 	released := false
 	return &Lease{
-		Account: acctCopy,
+		Account:     acctCopy,
+		PrevAccount: prevAccount,
 		release: func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
