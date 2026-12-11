@@ -180,199 +180,145 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) executeAnthropicStream(w http.ResponseWriter, r *http.Request, primaryPlan *router.Plan, project string, principal *authPrincipal, req backend.ChatRequest, privSess *privacy.Session, start time.Time) {
-	chain := s.buildModelChain(primaryPlan, project, principal)
-	var lastErr error
-	var lastAcct string
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "streaming unsupported")
 		return
 	}
 
-	for planIdx, plan := range chain {
-		if planIdx > 0 {
-			if loopErr := checkLoopGuard(r, plan); loopErr != nil {
-				continue
-			}
+	headersSent := false
+	var msgID string
+	stopReason := "end_turn"
+	var outputTokens int
+	// Tool calls are sent whole after the text, since each content
+	// block must close before the next opens.
+	var calls []backend.ToolCall
+
+	sendStart := func(attempt streamAttempt, toolsIgnored bool, sessionID string) {
+		if headersSent {
+			return
 		}
-		tried := make(map[string]bool)
-		var planErr error
+		headersSent = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		setRouteHeaders(w, attempt.AccountName, attempt.UsedModel, attempt.FallbackFrom, project, toolsIgnored, sessionID)
+		s.recordPrivacyHeader(w, privSess, attempt.UsedModel)
+		w.WriteHeader(http.StatusOK)
+		writeAnthropicEvent(w, "message_start", map[string]any{
+			"type": "message_start",
+			"message": map[string]any{
+				"id":      msgID,
+				"type":    "message",
+				"role":    "assistant",
+				"model":   attempt.UsedModel,
+				"content": []any{},
+				"usage":   map[string]any{"input_tokens": 0, "output_tokens": 0},
+			},
+		})
+		writeAnthropicEvent(w, "content_block_start", map[string]any{
+			"type":          "content_block_start",
+			"index":         0,
+			"content_block": map[string]any{"type": "text", "text": ""},
+		})
+		flusher.Flush()
+	}
 
-		for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(r.Context(), plan, req.SessionKey, tried))
-			if err != nil {
-				if planErr == nil {
-					planErr = err
-				}
-				break
+	res, err := s.executeStream(r.Context(), streamTurnOptions{
+		PrimaryPlan: primaryPlan,
+		Project:     project,
+		Principal:   principal,
+		Req:         req,
+		PrivSess:    privSess,
+		CheckPlan:   func(plan *router.Plan) error { return checkLoopGuard(r, plan) },
+		Committed:   func() bool { return headersSent },
+		OnAttempt: func(_ streamAttempt) {
+			if !headersSent {
+				msgID = fmt.Sprintf("msg_%d", time.Now().UnixNano())
+				stopReason = "end_turn"
+				outputTokens = 0
+				calls = nil
 			}
-
-			acct := lease.Account
-			acctName := acct.Backend + "/" + acct.Name
-			lastAcct = acctName
-			tried[acct.ID] = true
-
-			headersSent := false
-			msgID := fmt.Sprintf("msg_%d", time.Now().UnixNano())
-			stopReason := "end_turn"
-			var outputTokens int
-			usedModel := plan.RequestedModel
-
-			sendStart := func(toolsIgnored bool, sessionID string) {
-				if headersSent {
-					return
-				}
-				headersSent = true
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("Connection", "keep-alive")
-				fallbackFrom := ""
-				if planIdx > 0 {
-					fallbackFrom = primaryPlan.RequestedModel
-				}
-				setRouteHeaders(w, acctName, usedModel, fallbackFrom, project, toolsIgnored, sessionID)
-				s.recordPrivacyHeader(w, privSess, usedModel)
-				w.WriteHeader(http.StatusOK)
-				writeAnthropicEvent(w, "message_start", map[string]any{
-					"type": "message_start",
-					"message": map[string]any{
-						"id":      msgID,
-						"type":    "message",
-						"role":    "assistant",
-						"model":   usedModel,
-						"content": []any{},
-						"usage":   map[string]any{"input_tokens": 0, "output_tokens": 0},
-					},
-				})
-				writeAnthropicEvent(w, "content_block_start", map[string]any{
-					"type":          "content_block_start",
-					"index":         0,
-					"content_block": map[string]any{"type": "text", "text": ""},
-				})
-				flusher.Flush()
+		},
+		OnChunk: func(attempt streamAttempt, ch backend.StreamChunk) error {
+			for _, d := range ch.ToolCalls {
+				calls = backend.MergeToolCall(calls, d)
 			}
-
-			var reported backend.Usage
-			deltaRestorer := privSess.NewStreamRestorer()
-			// Tool calls are sent whole after the text, since each content
-			// block must close before the next opens.
-			var calls []backend.ToolCall
-			cb := func(ch backend.StreamChunk) error {
-				for _, d := range ch.ToolCalls {
-					calls = backend.MergeToolCall(calls, d)
-				}
-				if ch.Delta == "" && ch.FinishReason == "" && len(ch.ToolCalls) == 0 {
-					if ch.Usage != nil && ch.Usage.CompletionTokens > 0 {
-						outputTokens = ch.Usage.CompletionTokens
-					}
-					return nil
-				}
-				sendStart(ch.ToolsIgnored, ch.SessionID)
-				restored := deltaRestorer.Push(ch.Delta)
-				if ch.FinishReason != "" {
-					restored += deltaRestorer.Flush()
-				}
-				if restored != "" {
-					writeAnthropicEvent(w, "content_block_delta", map[string]any{
-						"type":  "content_block_delta",
-						"index": 0,
-						"delta": map[string]any{"type": "text_delta", "text": restored},
-					})
-					flusher.Flush()
-				}
-				if ch.FinishReason != "" {
-					stopReason = anthropicStopReason(ch.FinishReason)
-				}
-				if ch.Usage != nil {
-					reported = *ch.Usage
-					if ch.Usage.CompletionTokens > 0 {
-						outputTokens = ch.Usage.CompletionTokens
-					}
+			if ch.Delta == "" && ch.FinishReason == "" && len(ch.ToolCalls) == 0 {
+				if ch.Usage != nil && ch.Usage.CompletionTokens > 0 {
+					outputTokens = ch.Usage.CompletionTokens
 				}
 				return nil
 			}
-
-			acctReq := applyRouteDefaults(req, plan.Rule)
-			acctReq.Model = usedModel
-			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
-
-			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-			streamErr := s.backendFor(acct.Kind).Stream(r.Context(), acct, acctReq, cb)
-			endAct()
-			lease.Release()
-
-			if streamErr == nil {
-				s.pool.RecordSuccess(acct.ID)
-				s.pool.PinSession(req.SessionKey, acct.ID)
-				sendStart(acct.Kind == config.KindACP && req.HasTools, "")
-				if tail := deltaRestorer.Flush(); tail != "" {
-					writeAnthropicEvent(w, "content_block_delta", map[string]any{
-						"type":  "content_block_delta",
-						"index": 0,
-						"delta": map[string]any{"type": "text_delta", "text": tail},
-					})
-				}
-				writeAnthropicEvent(w, "content_block_stop", map[string]any{
-					"type":  "content_block_stop",
+			sendStart(attempt, ch.ToolsIgnored, ch.SessionID)
+			if ch.Delta != "" {
+				writeAnthropicEvent(w, "content_block_delta", map[string]any{
+					"type":  "content_block_delta",
 					"index": 0,
-				})
-				for i, c := range calls {
-					writeAnthropicEvent(w, "content_block_start", map[string]any{
-						"type": "content_block_start", "index": i + 1,
-						"content_block": map[string]any{"type": "tool_use", "id": toolCallID(c.ID, i), "name": c.Name, "input": map[string]any{}},
-					})
-					writeAnthropicEvent(w, "content_block_delta", map[string]any{
-						"type": "content_block_delta", "index": i + 1,
-						"delta": map[string]any{"type": "input_json_delta", "partial_json": privSess.RestoreJSON(c.Arguments)},
-					})
-					writeAnthropicEvent(w, "content_block_stop", map[string]any{"type": "content_block_stop", "index": i + 1})
-				}
-				writeAnthropicEvent(w, "message_delta", map[string]any{
-					"type":  "message_delta",
-					"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-					"usage": map[string]any{"output_tokens": outputTokens},
-				})
-				writeAnthropicEvent(w, "message_stop", map[string]any{"type": "message_stop"})
-				flusher.Flush()
-				u := reported
-				if u.PromptTokens == 0 {
-					u.PromptTokens = estimateMessagesTokens(req.Messages)
-				}
-				u.CompletionTokens = outputTokens
-				u.TotalTokens = u.PromptTokens + u.CompletionTokens
-				s.recordUsageForRequest(r, usedModel, acctName, acct.Backend, http.StatusOK, start, u, outputTokens == 0)
-				s.logRequest(r, usedModel, acctName, http.StatusOK, start, nil)
-				return
-			}
-
-			planErr = streamErr
-			lastErr = streamErr
-			allowFailover := s.recordFailure(r.Context(), acct.ID, plan, streamErr)
-			if headersSent {
-				s.logRequest(r, usedModel, acctName, httpStatusFromError(streamErr), start, streamErr)
-				writeAnthropicEvent(w, "error", map[string]any{
-					"type":  "error",
-					"error": map[string]any{"type": "api_error", "message": streamErr.Error()},
+					"delta": map[string]any{"type": "text_delta", "text": ch.Delta},
 				})
 				flusher.Flush()
-				return
 			}
-			if !allowFailover {
-				break
+			if ch.FinishReason != "" {
+				stopReason = anthropicStopReason(ch.FinishReason)
 			}
-		}
+			if ch.Usage != nil && ch.Usage.CompletionTokens > 0 {
+				outputTokens = ch.Usage.CompletionTokens
+			}
+			return nil
+		},
+	})
 
-		if planErr != nil {
-			lastErr = planErr
+	if err == nil {
+		sendStart(res.attempt, res.attempt.Account.Kind == config.KindACP && req.HasTools, "")
+		writeAnthropicEvent(w, "content_block_stop", map[string]any{
+			"type":  "content_block_stop",
+			"index": 0,
+		})
+		for i, c := range calls {
+			writeAnthropicEvent(w, "content_block_start", map[string]any{
+				"type": "content_block_start", "index": i + 1,
+				"content_block": map[string]any{"type": "tool_use", "id": toolCallID(c.ID, i), "name": c.Name, "input": map[string]any{}},
+			})
+			writeAnthropicEvent(w, "content_block_delta", map[string]any{
+				"type": "content_block_delta", "index": i + 1,
+				"delta": map[string]any{"type": "input_json_delta", "partial_json": privSess.RestoreJSON(c.Arguments)},
+			})
+			writeAnthropicEvent(w, "content_block_stop", map[string]any{"type": "content_block_stop", "index": i + 1})
 		}
-		if r.Context().Err() != nil || !shouldFallbackModel(lastErr, primaryPlan.Rule) {
-			break
+		writeAnthropicEvent(w, "message_delta", map[string]any{
+			"type":  "message_delta",
+			"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
+			"usage": map[string]any{"output_tokens": outputTokens},
+		})
+		writeAnthropicEvent(w, "message_stop", map[string]any{"type": "message_stop"})
+		flusher.Flush()
+		var u backend.Usage
+		if res.usage != nil {
+			u = *res.usage
 		}
+		if u.PromptTokens == 0 {
+			u.PromptTokens = estimateMessagesTokens(req.Messages)
+		}
+		u.CompletionTokens = outputTokens
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
+		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, u, outputTokens == 0)
+		s.logRequest(r, res.model, res.account, http.StatusOK, start, nil)
+		return
 	}
 
-	status, failure := finalFailure(lastErr)
-	s.logRequest(r, req.Model, lastAcct, status, start, failure)
+	if headersSent {
+		s.logRequest(r, res.model, res.account, httpStatusFromError(err), start, err)
+		writeAnthropicEvent(w, "error", map[string]any{
+			"type":  "error",
+			"error": map[string]any{"type": "api_error", "message": err.Error()},
+		})
+		flusher.Flush()
+		return
+	}
+
+	status, failure := finalFailure(err)
+	s.logRequest(r, req.Model, res.account, status, start, failure)
 	writeAnthropicError(w, status, "api_error", failure.Error())
 }
 
