@@ -18,13 +18,16 @@ func presetByID(t *testing.T, id string) ProviderPreset {
 	return ProviderPreset{}
 }
 
-// Only providers whose own pages confirmed a free tier are marked; Google alone trains on free-tier prompts.
+// Only providers whose own pages confirmed a free tier are marked.
 func TestFreeTierMarksAndTrainingWarning(t *testing.T) {
 	want := map[string]bool{ // id -> trains on prompts
 		"openrouter-free": false,
+		"kilo-free":       true,
 		"google":          true,
 		"groq":            false,
 		"cloudflare":      false,
+		"nvidia":          false,
+		"sambanova":       false,
 	}
 	for _, p := range BuiltInPresets() {
 		trains, isFree := want[p.ID]
@@ -57,6 +60,39 @@ func TestOpenRouterFreePresetRoutesToOpenRouterAndOnlyFreeModels(t *testing.T) {
 	}
 	if presetByID(t, "openrouter").ModelSuffix != "" {
 		t.Errorf("paid OpenRouter preset must not restrict models")
+	}
+}
+
+func TestKiloFreePresetRoutesToKiloAndOnlyFreeModels(t *testing.T) {
+	p := presetByID(t, "kilo-free")
+	if p.BackendID() != "kilo" {
+		t.Errorf("BackendID = %q, want kilo", p.BackendID())
+	}
+	if p.ModelSuffix != ":free" {
+		t.Errorf("ModelSuffix = %q, want :free", p.ModelSuffix)
+	}
+	if p.BaseURL != presetByID(t, "kilo").BaseURL {
+		t.Errorf("base URL differs from the Kilo Gateway preset")
+	}
+	if presetByID(t, "kilo").ModelSuffix != "" {
+		t.Errorf("paid Kilo Gateway preset must not restrict models")
+	}
+}
+
+func TestNvidiaAndSambaNovaPresets(t *testing.T) {
+	nv := presetByID(t, "nvidia")
+	if nv.BaseURL != "https://integrate.api.nvidia.com/v1" || nv.AuthStyle != config.AuthBearer || nv.KeyOptional {
+		t.Errorf("nvidia preset = %+v", nv)
+	}
+	if len(nv.DefaultModels) == 0 {
+		t.Errorf("nvidia DefaultModels is empty")
+	}
+	sb := presetByID(t, "sambanova")
+	if sb.BaseURL != "https://api.sambanova.ai/v1" || sb.AuthStyle != config.AuthBearer || sb.KeyOptional {
+		t.Errorf("sambanova preset = %+v", sb)
+	}
+	if len(sb.DefaultModels) == 0 {
+		t.Errorf("sambanova DefaultModels is empty")
 	}
 }
 
