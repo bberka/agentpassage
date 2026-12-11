@@ -119,6 +119,10 @@ type Usage struct {
 	// from or written to the provider's prompt cache.
 	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	// CacheMissTokens is the part of PromptTokens a provider reports as not
+	// served from its cache (DeepSeek's prompt_cache_miss_tokens). Providers
+	// that omit it leave it 0.
+	CacheMissTokens int `json:"cache_miss_tokens,omitempty"`
 }
 
 // UnmarshalJSON also reads the cache fields OpenAI-compatible providers send.
@@ -129,7 +133,8 @@ func (u *Usage) UnmarshalJSON(b []byte) error {
 		Details struct {
 			Cached int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
-		DeepSeekHit int `json:"prompt_cache_hit_tokens"`
+		DeepSeekHit  int `json:"prompt_cache_hit_tokens"`
+		DeepSeekMiss int `json:"prompt_cache_miss_tokens"`
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
@@ -137,6 +142,9 @@ func (u *Usage) UnmarshalJSON(b []byte) error {
 	*u = Usage(v.plain)
 	if u.CacheReadTokens == 0 {
 		u.CacheReadTokens = max(v.Details.Cached, v.DeepSeekHit)
+	}
+	if u.CacheMissTokens == 0 {
+		u.CacheMissTokens = v.DeepSeekMiss
 	}
 	return nil
 }

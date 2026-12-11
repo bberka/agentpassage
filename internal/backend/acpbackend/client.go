@@ -236,6 +236,7 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 	var sb strings.Builder
 	var sessionID string
 	var finishReason string
+	var used *backend.Usage
 	err := m.Stream(ctx, acct, req, func(ch backend.StreamChunk) error {
 		if ch.Delta != "" {
 			sb.WriteString(ch.Delta)
@@ -246,6 +247,9 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 		if ch.FinishReason != "" {
 			finishReason = ch.FinishReason
 		}
+		if ch.Usage != nil {
+			used = ch.Usage
+		}
 		return nil
 	})
 	if err != nil {
@@ -254,14 +258,18 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 	if finishReason == "" {
 		finishReason = "stop"
 	}
-	return &backend.ChatResponse{
+	resp := &backend.ChatResponse{
 		ID:           "acp_" + fmt.Sprintf("%d", time.Now().UnixNano()),
 		Model:        req.Model,
 		Content:      sb.String(),
 		FinishReason: finishReason,
 		ToolsIgnored: req.HasTools,
 		SessionID:    sessionID,
-	}, nil
+	}
+	if used != nil {
+		resp.Usage = *used
+	}
+	return resp, nil
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
