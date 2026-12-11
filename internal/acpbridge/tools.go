@@ -37,6 +37,7 @@ type notifyFunc func(method string, params any)
 type toolRuntime struct {
 	sessionID   string
 	cwd         string
+	dataDir     string
 	caps        clientCaps
 	callHost    hostCallFunc
 	notify      notifyFunc
@@ -50,7 +51,7 @@ type toolRuntime struct {
 
 func newToolRuntime(
 	ctx context.Context,
-	sessionID, cwd string,
+	sessionID, cwd, dataDir string,
 	caps clientCaps,
 	callHost hostCallFunc,
 	notify notifyFunc,
@@ -65,6 +66,7 @@ func newToolRuntime(
 	rt := &toolRuntime{
 		sessionID:   sessionID,
 		cwd:         cwd,
+		dataDir:     dataDir,
 		caps:        caps,
 		callHost:    callHost,
 		notify:      notify,
@@ -244,7 +246,9 @@ func (rt *toolRuntime) describeCall(tc backend.ToolCall) (kind, title string) {
 
 func (rt *toolRuntime) authorize(ctx context.Context, tc backend.ToolCall, kind, title string) bool {
 	if kind == "read" || kind == "search" {
-		return true
+		// Reads stay open in ask and auto modes so normal workspace use works.
+		// An explicit deny still blocks them; sensitive paths are checked in resolvePath.
+		return rt.permMode != config.PermDeny
 	}
 	switch rt.permMode {
 	case config.PermAutoApprove:
@@ -277,11 +281,24 @@ func (rt *toolRuntime) authorize(ctx context.Context, tc backend.ToolCall, kind,
 	return dec.Approved
 }
 
+// resolvePath turns a tool path into an absolute path and rejects paths that
+// point into apx data or credential directories, including through symlinks.
 func (rt *toolRuntime) resolvePath(p string) (string, error) {
+	abs, err := rt.joinPath(p)
+	if err != nil {
+		return "", err
+	}
+	if err := checkSensitivePath(abs, rt.dataDir); err != nil {
+		return "", err
+	}
+	return abs, nil
+}
+
+func (rt *toolRuntime) joinPath(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		if rt.cwd != "" {
-			return rt.cwd, nil
+			return filepath.Clean(rt.cwd), nil
 		}
 		return os.Getwd()
 	}
@@ -498,6 +515,13 @@ func (rt *toolRuntime) searchFiles(pattern, path string) (string, error) {
 	var matches []string
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			return nil
+		}
+		// Skip protected trees and symlinks that resolve into them.
+		if checkSensitivePath(p, rt.dataDir) != nil {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if d.IsDir() {
