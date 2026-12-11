@@ -219,6 +219,30 @@ func TestGroqFreeCatchStatesPublishedLimits(t *testing.T) {
 	}
 }
 
+// Catch lines show whole on one row at a 110-column terminal: the free-source
+// list leaves 40 columns for the catch, and the account picker leaves 43, less
+// "Warning: " when prompts train.
+func TestFreeCatchesFitTheirRows(t *testing.T) {
+	const sourceW, pickerW, warnW = 40, 43, len("Warning: ")
+	for _, src := range freeSources {
+		if n := len(src.Catch); n > sourceW {
+			t.Errorf("free source %s: catch %q is %d chars, want at most %d", src.ID, src.Catch, n, sourceW)
+		}
+	}
+	for _, p := range BuiltInPresets() {
+		if p.FreeTier == nil {
+			continue
+		}
+		w := pickerW
+		if p.FreeTier.TrainsOnPrompts {
+			w -= warnW
+		}
+		if n := len(p.FreeTier.Catch); n > w {
+			t.Errorf("preset %s: catch %q is %d chars, want at most %d", p.ID, p.FreeTier.Catch, n, w)
+		}
+	}
+}
+
 // The free-source list and the account picker describe the same free tier, so
 // their catch lines must not drift apart.
 func TestFreeSourceAndPresetCatchesAgree(t *testing.T) {

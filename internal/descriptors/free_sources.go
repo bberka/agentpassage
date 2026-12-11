@@ -63,7 +63,7 @@ var freeSources = []FreeSource{
 		Name:  "OpenCode free models (Zen)",
 		Kind:  FreeKindAgent,
 		Ref:   "opencode",
-		Catch: "limited-time free; some models cap daily",
+		Catch: "limited-time free; some daily caps",
 		URL:   "https://opencode.ai/docs/zen",
 	},
 	{
@@ -71,7 +71,7 @@ var freeSources = []FreeSource{
 		Name:  "OpenCode Go free models",
 		Kind:  FreeKindAPI,
 		Ref:   "opencode-go",
-		Catch: "usage cap; one model trains on requests unless opted in",
+		Catch: "usage cap; one model may train",
 		URL:   "https://opencode.ai/docs/console/go/",
 	},
 	{
@@ -111,7 +111,7 @@ var freeSources = []FreeSource{
 		Name:  "Antigravity CLI (free Google account)",
 		Kind:  FreeKindAgent,
 		Ref:   "agy",
-		Catch: "weekly quota; prompts may train unless opted out",
+		Catch: "weekly quota; may train unless opted out",
 		URL:   "https://antigravity.google/docs/plans",
 	},
 	{
@@ -119,7 +119,7 @@ var freeSources = []FreeSource{
 		Name:  "Google AI Studio (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "google",
-		Catch: "free tier trains on prompts; reviewers may read",
+		Catch: "trains on prompts; humans may read",
 		URL:   "https://ai.google.dev/gemini-api/docs/pricing",
 	},
 	{
@@ -127,7 +127,7 @@ var freeSources = []FreeSource{
 		Name:  "Groq (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "groq",
-		Catch: "free: 30 RPM, 1K req/day, 200K tok/day per model",
+		Catch: "30 RPM, 1K req/day, 200K tok/day/model",
 		URL:   "https://console.groq.com/docs/rate-limits",
 	},
 	{
@@ -135,7 +135,7 @@ var freeSources = []FreeSource{
 		Name:  "Cloudflare Workers AI (free tier)",
 		Kind:  FreeKindAPI,
 		Ref:   "cloudflare",
-		Catch: "10k Neurons/day free; resets 00:00 UTC",
+		Catch: "10k Neurons/day free, resets daily",
 		URL:   "https://developers.cloudflare.com/workers-ai/platform/pricing/",
 	},
 }
