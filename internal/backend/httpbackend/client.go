@@ -440,6 +440,46 @@ func presetEfforts(p descriptors.ProviderPreset, id string) []string {
 	return slices.Clone(p.ModelEfforts["*"])
 }
 
+// AsBackend returns a backend.Backend adapter backed by c that resolves each
+// account's API key via lookupKey.
+func (c *Client) AsBackend(lookupKey func(accountID string) string) backend.Backend {
+	return &backendAdapter{client: c, lookupKey: lookupKey}
+}
+
+type backendAdapter struct {
+	client    *Client
+	lookupKey func(accountID string) string
+}
+
+var _ backend.Backend = (*backendAdapter)(nil)
+
+func (a *backendAdapter) keyFor(accountID string) string {
+	if a.lookupKey == nil {
+		return ""
+	}
+	return a.lookupKey(accountID)
+}
+
+func (a *backendAdapter) Discover(ctx context.Context, acct config.AccountConfig, opts backend.DiscoverOptions) (backend.DiscoveryResult, error) {
+	key := opts.APIKey
+	if key == "" {
+		key = a.keyFor(acct.ID)
+	}
+	return a.client.DiscoverAccount(ctx, acct, key)
+}
+
+func (a *backendAdapter) Test(ctx context.Context, acct config.AccountConfig) ([]string, error) {
+	return a.client.TestAccount(ctx, acct, a.keyFor(acct.ID))
+}
+
+func (a *backendAdapter) Complete(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error) {
+	return a.client.Complete(ctx, acct, a.keyFor(acct.ID), req)
+}
+
+func (a *backendAdapter) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) error {
+	return a.client.Stream(ctx, acct, a.keyFor(acct.ID), req, cb)
+}
+
 // TestAccount checks that the endpoint and API key work with a single request.
 func (c *Client) TestAccount(ctx context.Context, acct config.AccountConfig, apiKey string) ([]string, error) {
 	res, err := c.DiscoverAccount(ctx, acct, apiKey)

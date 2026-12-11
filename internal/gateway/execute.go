@@ -260,16 +260,7 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 
 			callStart := time.Now()
 			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-			var streamErr error
-			switch acct.Kind {
-			case config.KindACP:
-				streamErr = s.acpBE.Stream(ctx, acct, acctReq, wrapped)
-			case config.KindCLI:
-				streamErr = s.cliBE.Stream(ctx, acct, acctReq, wrapped)
-			default:
-				apiKey, _ := s.secrets.Get(acct.ID)
-				streamErr = s.httpBE.Stream(ctx, acct, apiKey, acctReq, wrapped)
-			}
+			streamErr := s.backendFor(acct.Kind).Stream(ctx, acct, acctReq, wrapped)
 			endAct()
 			lease.Release()
 

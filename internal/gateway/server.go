@@ -68,6 +68,7 @@ type Server struct {
 	httpBE   *httpbackend.Client
 	acpBE    *acpbackend.Manager
 	cliBE    *clibackend.Manager
+	backends map[string]backend.Backend
 	logs     *logbuf.Buffer
 	usage    *usage.Tracker
 	health   *health.Checker
@@ -130,6 +131,17 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		privacy:         privacy.NewFilter(cfg.Privacy),
 		alerts:          alerts.New(cfg.Alerts),
 		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
+	}
+	s.backends = map[string]backend.Backend{
+		config.KindACP: acpMgr,
+		config.KindCLI: cliMgr,
+		config.KindAPIKey: s.httpBE.AsBackend(func(accountID string) string {
+			if s.secrets == nil {
+				return ""
+			}
+			k, _ := s.secrets.Get(accountID)
+			return k
+		}),
 	}
 	// Records the tools an existing setup already shares, once.
 	if home, err := os.UserHomeDir(); err == nil {
@@ -931,25 +943,23 @@ func (s *Server) TestAccountDiscovery(ctx context.Context, acct config.AccountCo
 	return res.Models, res.Labels, res.Efforts, err
 }
 
+func (s *Server) backendFor(kind string) backend.Backend {
+	if be, ok := s.backends[kind]; ok {
+		return be
+	}
+	return s.backends[config.KindAPIKey]
+}
+
 // DiscoverAccount runs a live connectivity test and returns discovered model IDs,
 // upstream display names, and ACP-discovered thought_level/effort options.
 // When shouldProbe is nil, ACP accounts always probe all models; otherwise
 // shouldProbe decides whether to run per-model effort switches.
 func (s *Server) DiscoverAccount(ctx context.Context, acct config.AccountConfig, shouldProbe func(models []string) bool) (backend.DiscoveryResult, error) {
-	switch acct.Kind {
-	case config.KindACP:
-		res, err := s.acpBE.DiscoverAccount(ctx, acct, shouldProbe)
-		if err == nil && shouldProbe == nil && res.EffortsComplete {
-			s.recordEffortProbe(acct.ID)
-		}
-		return res, err
-	case config.KindCLI:
-		models, err := s.cliBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	default:
-		key, _ := s.secrets.Get(acct.ID)
-		return s.httpBE.DiscoverAccount(ctx, acct, key)
+	res, err := s.backendFor(acct.Kind).Discover(ctx, acct, backend.DiscoverOptions{ShouldProbe: shouldProbe})
+	if err == nil && shouldProbe == nil && res.EffortsComplete {
+		s.recordEffortProbe(acct.ID)
 	}
+	return res, err
 }
 
 func (s *Server) shouldProbeACPEfforts(acct config.AccountConfig, discoveredModels []string) bool {
@@ -1112,22 +1122,9 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 }
 
 // DiscoverAccountWithKey is DiscoverAccount for a draft account whose key is
-// not stored yet. It lists models only; agent accounts keep the old no-probe
-// path.
+// not stored yet.
 func (s *Server) DiscoverAccountWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
-	switch acct.Kind {
-	case config.KindACP:
-		models, err := s.acpBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	case config.KindCLI:
-		models, err := s.cliBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	default:
-		if apiKey == "" {
-			apiKey, _ = s.secrets.Get(acct.ID)
-		}
-		return s.httpBE.DiscoverAccount(ctx, acct, apiKey)
-	}
+	return s.backendFor(acct.Kind).Discover(ctx, acct, backend.DiscoverOptions{APIKey: apiKey})
 }
 
 type authCtxKey struct{}
@@ -1700,17 +1697,7 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 
 		callStart := time.Now()
 		endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-		var resp *backend.ChatResponse
-		var callErr error
-		switch acct.Kind {
-		case config.KindACP:
-			resp, callErr = s.acpBE.Complete(ctx, acct, acctReq)
-		case config.KindCLI:
-			resp, callErr = s.cliBE.Complete(ctx, acct, acctReq)
-		default:
-			apiKey, _ := s.secrets.Get(acct.ID)
-			resp, callErr = s.httpBE.Complete(ctx, acct, apiKey, acctReq)
-		}
+		resp, callErr := s.backendFor(acct.Kind).Complete(ctx, acct, acctReq)
 		endAct()
 		lease.Release()
 
@@ -1862,16 +1849,7 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
 
 			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-			var streamErr error
-			switch acct.Kind {
-			case config.KindACP:
-				streamErr = s.acpBE.Stream(r.Context(), acct, acctReq, cb)
-			case config.KindCLI:
-				streamErr = s.cliBE.Stream(r.Context(), acct, acctReq, cb)
-			default:
-				apiKey, _ := s.secrets.Get(acct.ID)
-				streamErr = s.httpBE.Stream(r.Context(), acct, apiKey, acctReq, cb)
-			}
+			streamErr := s.backendFor(acct.Kind).Stream(r.Context(), acct, acctReq, cb)
 			endAct()
 			lease.Release()
 
