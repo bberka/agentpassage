@@ -192,15 +192,9 @@ func SyncHarnessConfig(opts HarnessSyncOptions) (*Result, error) {
 	switch harness {
 	case config.APIKeyHarnessPi:
 		piModels := make([]map[string]any, 0, len(filtered))
-		for _, m := range filtered {
-			label := m.DisplayName
-			if label == "" {
-				label = m.ID
-			}
-			piModels = append(piModels, map[string]any{
-				"id":   m.ID,
-				"name": label,
-			})
+		for i := range filtered {
+			m := &filtered[i]
+			piModels = append(piModels, buildPiModelEntry(m.ID, m.DisplayName, opts.Config, m))
 		}
 		piProv := map[string]any{
 			"baseUrl": baseURL,
