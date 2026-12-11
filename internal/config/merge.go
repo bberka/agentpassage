@@ -144,7 +144,7 @@ func mergeMap(base, next, dst reflect.Value) {
 	}
 	nextKeys := map[string]reflect.Value{}
 	for _, k := range next.MapKeys() {
-		nextKeys[mapKey(k)] = k
+		nextKeys[k.String()] = k
 		nv := next.MapIndex(k)
 		bv := reflect.Value{}
 		if base.IsValid() && !base.IsNil() {
@@ -169,14 +169,10 @@ func mergeMap(base, next, dst reflect.Value) {
 		return
 	}
 	for _, k := range base.MapKeys() {
-		if _, ok := nextKeys[mapKey(k)]; !ok {
+		if _, ok := nextKeys[k.String()]; !ok {
 			dst.SetMapIndex(k, reflect.Value{})
 		}
 	}
-}
-
-func mapKey(k reflect.Value) string {
-	return k.String()
 }
 
 func idSlice(v reflect.Value) bool {
