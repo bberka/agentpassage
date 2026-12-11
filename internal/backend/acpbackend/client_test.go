@@ -115,6 +115,28 @@ func TestHelperACPProcess(t *testing.T) {
 			if strings.Contains(text, "SILENT_STUCK") {
 				continue
 			}
+			if strings.Contains(text, "HOLD_FOR_CANCEL") {
+				held, _ := json.Marshal(map[string]any{
+					"sessionId": p.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "holding"},
+					},
+				})
+				writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: held})
+				for scanner.Scan() {
+					var cancelMsg rpcMessage
+					if json.Unmarshal(scanner.Bytes(), &cancelMsg) != nil {
+						continue
+					}
+					if cancelMsg.Method == "session/cancel" {
+						done, _ := json.Marshal(sessionPromptResult{StopReason: "cancelled"})
+						writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: done})
+						break
+					}
+				}
+				continue
+			}
 			if strings.Contains(text, "CHUNK_FOREVER") {
 				for i := 0; i < 100; i++ {
 					upd, _ := json.Marshal(map[string]any{
