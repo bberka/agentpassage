@@ -27,6 +27,7 @@ import (
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/mcpserver"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/sandbox"
@@ -346,7 +347,7 @@ func watchForNewBinary(logs *logbuf.Buffer) <-chan struct{} {
 			// Only restart into a binary that starts, so a bad deploy leaves the
 			// working gateway running.
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := exec.CommandContext(ctx, exe, "version").Run()
+			err := procutil.HideWindow(exec.CommandContext(ctx, exe, "version")).Run()
 			cancel()
 			if err != nil {
 				if !warned {

@@ -22,6 +22,7 @@ import (
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/bberka/agentpassage/internal/plugins"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/sharing"
 	"github.com/bberka/agentpassage/internal/skills"
 )
@@ -168,7 +169,7 @@ func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([
 		if err != nil {
 			return nil, err
 		}
-		cmd := exec.CommandContext(tctx, argv[0], argv[1:]...)
+		cmd := procutil.HideWindow(exec.CommandContext(tctx, argv[0], argv[1:]...))
 		cmd.Env = backend.SanitizeChildEnv(os.Environ(), append(extraEnv, sandboxEnv...), acct)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -196,7 +197,7 @@ func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(tctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(tctx, argv[0], argv[1:]...))
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), append(extraEnv, sandboxEnv...), acct)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%s --version failed: %s (%w)", bin, strings.TrimSpace(string(out)), err)
@@ -568,7 +569,7 @@ func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, p
 	}
 	extraEnv = append(extraEnv, sandboxEnv...)
 
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, argv[0], argv[1:]...))
 	cmd.Dir = cwd
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 // GrokBillingURL is the Grok CLI's billing endpoint. It reports the plan's
@@ -107,7 +108,7 @@ func refreshGrokLogin(ctx context.Context, acct config.AccountConfig, dataDir, h
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	cmd := exec.CommandContext(rctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(rctx, argv[0], argv[1:]...))
 	cmd.Env = env
 	_ = cmd.Run()
 	return readGrokToken(home)

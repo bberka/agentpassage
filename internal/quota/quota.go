@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/usage"
 )
@@ -740,7 +741,7 @@ func fetchCodexQuota(ctx context.Context, acct config.AccountConfig, dataDir str
 	if err != nil {
 		return AccountQuota{}, err
 	}
-	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
@@ -831,7 +832,7 @@ func fetchGrokQuota(ctx context.Context, acct config.AccountConfig, dataDir stri
 	if err != nil {
 		return AccountQuota{}, billErr
 	}
-	cmd := exec.CommandContext(qctx, argv[0], argv[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

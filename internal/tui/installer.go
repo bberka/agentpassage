@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 type installEventMsg struct {
@@ -104,7 +105,7 @@ func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.AC
 			line:    fmt.Sprintf("→ [%d/%d] Installing %s: %s", idx+1, len(tools), d.Name, cmdStr),
 		}
 
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd := procutil.HideWindow(exec.CommandContext(ctx, argv[0], argv[1:]...))
 		pr, pw := io.Pipe()
 		cmd.Stdout = pw
 		cmd.Stderr = pw

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 const (
@@ -184,13 +186,13 @@ func Install(dataDir string, autoStart bool) (string, error) {
 
 	case "windows":
 		tr := WindowsTaskCommand(bin)
-		if out, err := exec.Command("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", winTaskName, "/TR", tr).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", winTaskName, "/TR", tr)).CombinedOutput(); err != nil {
 			return winTaskName, fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		if !autoStart {
-			_ = exec.Command("schtasks", "/Change", "/TN", winTaskName, "/DISABLE").Run()
+			_ = procutil.HideWindow(exec.Command("schtasks", "/Change", "/TN", winTaskName, "/DISABLE")).Run()
 		}
-		_ = exec.Command("schtasks", "/Run", "/TN", winTaskName).Run()
+		_ = procutil.HideWindow(exec.Command("schtasks", "/Run", "/TN", winTaskName)).Run()
 		return winTaskName, nil
 
 	default:
@@ -244,7 +246,7 @@ func SetAutoStart(dataDir string, enable bool) error {
 		if enable {
 			flag = "/ENABLE"
 		}
-		if out, err := exec.Command("schtasks", "/Change", "/TN", winTaskName, flag).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Change", "/TN", winTaskName, flag)).CombinedOutput(); err != nil {
 			return fmt.Errorf("schtasks %s failed: %s (%w)", flag, strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -276,9 +278,9 @@ func Uninstall() error {
 		return nil
 
 	case "windows":
-		_ = exec.Command("schtasks", "/End", "/TN", winTaskName).Run()
-		_ = exec.Command("schtasks", "/Delete", "/F", "/TN", winRestartTaskName).Run()
-		if out, err := exec.Command("schtasks", "/Delete", "/F", "/TN", winTaskName).CombinedOutput(); err != nil {
+		_ = procutil.HideWindow(exec.Command("schtasks", "/End", "/TN", winTaskName)).Run()
+		_ = procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winRestartTaskName)).Run()
+		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winTaskName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("schtasks delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -305,7 +307,7 @@ func Start() error {
 		}
 		return nil
 	case "windows":
-		if out, err := exec.Command("schtasks", "/Run", "/TN", winTaskName).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Run", "/TN", winTaskName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -332,7 +334,7 @@ func Stop() error {
 		return nil
 	case "windows":
 		// /End stops conhost.exe, not the gateway it started.
-		out, err := exec.Command("schtasks", "/End", "/TN", winTaskName).CombinedOutput()
+		out, err := procutil.HideWindow(exec.Command("schtasks", "/End", "/TN", winTaskName)).CombinedOutput()
 		stopWindowsGateway()
 		if err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
@@ -398,7 +400,7 @@ func Status() StatusInfo {
 		}
 	case "windows":
 		info.Manager = "schtasks"
-		out, err := exec.Command("schtasks", "/Query", "/TN", winTaskName).CombinedOutput()
+		out, err := procutil.HideWindow(exec.Command("schtasks", "/Query", "/TN", winTaskName)).CombinedOutput()
 		if err == nil {
 			info.Installed = true
 			s := string(out)
@@ -464,7 +466,7 @@ func stopWindowsGateway() {
 	base := strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin))
 	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -like '%s*.exe' -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
 		strings.ReplaceAll(base, "'", "''"), strings.ReplaceAll(filepath.Dir(bin), "'", "''"))
-	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Run()
+	_ = procutil.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)).Run()
 }
 
 // RestartExitCode is the exit status of a gateway that stops so the service
@@ -496,10 +498,10 @@ func ScheduleRestart(dataDir string) error {
 		return err
 	}
 	tr := fmt.Sprintf(`conhost.exe --headless cmd /c "%s"`, script)
-	if out, err := exec.Command("schtasks", "/Create", "/F", "/SC", "ONCE", "/ST", "23:59", "/TN", winRestartTaskName, "/TR", tr).CombinedOutput(); err != nil {
+	if out, err := procutil.HideWindow(exec.Command("schtasks", "/Create", "/F", "/SC", "ONCE", "/ST", "23:59", "/TN", winRestartTaskName, "/TR", tr)).CombinedOutput(); err != nil {
 		return fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
-	if out, err := exec.Command("schtasks", "/Run", "/TN", winRestartTaskName).CombinedOutput(); err != nil {
+	if out, err := procutil.HideWindow(exec.Command("schtasks", "/Run", "/TN", winRestartTaskName)).CombinedOutput(); err != nil {
 		return fmt.Errorf("schtasks run failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
