@@ -24,6 +24,25 @@ func withBarePaths(next http.Handler) http.Handler {
 	})
 }
 
+// corsExposedHeaders lists the response headers that browser clients on /v1/*
+// are allowed to read, rather than exposing every header via "*".
+var corsExposedHeaders = []string{
+	"Retry-After",
+	"X-Request-Id",
+	"X-Apx-Account",
+	"X-Apx-Cache",
+	"X-Apx-Decision-Model",
+	"X-Apx-Decision-Reason",
+	"X-Apx-Fallback-From",
+	"X-Apx-Model",
+	"X-Apx-Project",
+	"X-Apx-Redacted",
+	"X-Apx-Session-Id",
+	"X-Apx-Tools-Ignored",
+}
+
+var corsExposedHeadersValue = strings.Join(corsExposedHeaders, ", ")
+
 // withCORS lets web apps on any origin call the API under /v1/. Requests are
 // authorized only by a key the app sends itself, never by a cookie, so another
 // site gains nothing without one. Admin, usage and management paths stay closed
@@ -33,7 +52,7 @@ func withCORS(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", "*")
-			h.Set("Access-Control-Expose-Headers", "*")
+			h.Set("Access-Control-Expose-Headers", corsExposedHeadersValue)
 			// The preflight carries no key, so it is answered before auth.
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

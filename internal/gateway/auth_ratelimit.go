@@ -145,9 +145,30 @@ func (l *authLimiter) makeRoom(now time.Time) {
 	}
 }
 
-// clientIP returns the address a request came from. A loopback peer is a
-// local proxy (cloudflared, Tailscale), so its forwarded headers name the real
-// client. Any other peer is the client itself and its headers are ignored.
+// isForwardableClientIP reports whether ip is a valid, non-loopback,
+// non-private client address that a local reverse proxy may forward.
+// Rejecting loopback, private, link-local, and unspecified addresses prevents
+// spoofed headers from downgrading a request to loopback or picking an internal
+// proxy hop out of an X-Forwarded-For chain.
+func isForwardableClientIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return !ip.IsLoopback() &&
+		!ip.IsPrivate() &&
+		!ip.IsLinkLocalUnicast() &&
+		!ip.IsLinkLocalMulticast() &&
+		!ip.IsUnspecified()
+}
+
+// clientIP returns the address a request came from. A loopback peer may be a
+// local reverse proxy (cloudflared, Tailscale, nginx), so its forwarded
+// headers are inspected for a non-loopback, non-private client IP:
+// CF-Connecting-IP first, then the rightmost eligible entry across
+// X-Forwarded-For headers (so client-supplied leftmost entries cannot spoof
+// loopback or rotate IPs). If no forwarded header yields a usable client IP,
+// clientIP falls back to the peer address. Any non-loopback peer is the client
+// itself and its forwarded headers are always ignored.
 func clientIP(r *http.Request) string {
 	host := r.RemoteAddr
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -155,20 +176,24 @@ func clientIP(r *http.Request) string {
 	}
 	ip := net.ParseIP(strings.TrimSpace(host))
 	if ip == nil {
-		return host
+		return strings.TrimSpace(host)
 	}
 	if !ip.IsLoopback() {
 		return ip.String()
 	}
 	if v := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); v != "" {
-		if pip := net.ParseIP(v); pip != nil {
+		if pip := net.ParseIP(v); isForwardableClientIP(pip) {
 			return pip.String()
 		}
 	}
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		first := strings.TrimSpace(strings.Split(v, ",")[0])
-		if pip := net.ParseIP(first); pip != nil {
-			return pip.String()
+	if xffs := r.Header.Values("X-Forwarded-For"); len(xffs) > 0 {
+		for j := len(xffs) - 1; j >= 0; j-- {
+			parts := strings.Split(xffs[j], ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if pip := net.ParseIP(strings.TrimSpace(parts[i])); isForwardableClientIP(pip) {
+					return pip.String()
+				}
+			}
 		}
 	}
 	return ip.String()

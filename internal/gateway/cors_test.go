@@ -3,6 +3,8 @@ package gateway
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +60,70 @@ func TestBaseURLWithoutV1ReachesTheAPI(t *testing.T) {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, sent, nil))
 		if path != want {
 			t.Errorf("%s served as %s, want %s", sent, path, want)
+		}
+	}
+}
+
+func TestCORSExposesExplicitHeadersOnV1(t *testing.T) {
+	h := withCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	wantHeaders := []string{
+		"Retry-After",
+		"X-Request-Id",
+		"X-Apx-Account",
+		"X-Apx-Cache",
+		"X-Apx-Decision-Model",
+		"X-Apx-Decision-Reason",
+		"X-Apx-Fallback-From",
+		"X-Apx-Model",
+		"X-Apx-Project",
+		"X-Apx-Redacted",
+		"X-Apx-Session-Id",
+		"X-Apx-Tools-Ignored",
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodOptions, "/v1/chat/completions"},
+		{http.MethodGet, "/v1/models"},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set("Origin", "https://app.example")
+		if tc.method == http.MethodOptions {
+			r.Header.Set("Access-Control-Request-Method", "POST")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+
+		raw := w.Header().Get("Access-Control-Expose-Headers")
+		if raw == "" || raw == "*" {
+			t.Fatalf("%s %s: Access-Control-Expose-Headers = %q, want explicit list", tc.method, tc.path, raw)
+		}
+		var exposed []string
+		for part := range strings.SplitSeq(raw, ",") {
+			tok := strings.TrimSpace(part)
+			if tok == "*" {
+				t.Fatalf("%s %s: Access-Control-Expose-Headers contains wildcard: %q", tc.method, tc.path, raw)
+			}
+			exposed = append(exposed, tok)
+		}
+		for _, want := range wantHeaders {
+			if !slices.Contains(exposed, want) {
+				t.Errorf("%s %s: Access-Control-Expose-Headers %q missing %q", tc.method, tc.path, raw, want)
+			}
+		}
+	}
+
+	for _, path := range []string{"/admin/state", "/healthz"} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if got := w.Header().Get("Access-Control-Expose-Headers"); got != "" {
+			t.Errorf("GET %s: Access-Control-Expose-Headers = %q, want empty", path, got)
 		}
 	}
 }
