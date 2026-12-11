@@ -214,7 +214,7 @@ func presetList() []ProviderPreset {
 				"gemini-3.5-flash-lite",
 				"gemini-3.1-flash-lite",
 			},
-			FreeTier:     &FreeTier{Catch: "trains on prompts", TrainsOnPrompts: true},
+			FreeTier:     &FreeTier{Catch: "trains on prompts; humans may read", TrainsOnPrompts: true},
 			ModelEfforts: map[string][]string{"gemini-2.5*": {"low", "medium", "high"}, "gemini-3*": {"low", "medium", "high"}},
 		},
 		{
@@ -227,7 +227,7 @@ func presetList() []ProviderPreset {
 				"openai/gpt-oss-20b",
 				"qwen/qwen3.8-27b",
 			},
-			FreeTier:     &FreeTier{Catch: "per-model daily caps"},
+			FreeTier:     &FreeTier{Catch: "30 RPM, 1K req/day, 200K tok/day/model"},
 			ModelEfforts: map[string][]string{"openai/gpt-oss-*": {"low", "medium", "high"}},
 		},
 		{
@@ -238,7 +238,7 @@ func presetList() []ProviderPreset {
 			DefaultModels: []string{
 				"@cf/meta/llama-3.1-8b-instruct",
 			},
-			FreeTier: &FreeTier{Catch: "10k Neurons/day, then paid"},
+			FreeTier: &FreeTier{Catch: "10k Neurons/day free, resets daily"},
 		},
 		{
 			ID:        "nvidia",

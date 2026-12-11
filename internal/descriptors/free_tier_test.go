@@ -203,3 +203,60 @@ func TestOpenRouterFreeCatchStatesPublishedCaps(t *testing.T) {
 		t.Errorf("openrouter-free catch = %+v, want the 50/day and 1000/day caps", p.FreeTier)
 	}
 }
+
+// Groq publishes its free tier per model (rate-limits page, read 2026-12-11):
+// 30 requests a minute, 1,000 a day, 200,000 tokens a day. The catch must state
+// them, not a vague cap.
+func TestGroqFreeCatchStatesPublishedLimits(t *testing.T) {
+	p := presetByID(t, "groq")
+	if p.FreeTier == nil {
+		t.Fatalf("groq has no free tier")
+	}
+	for _, want := range []string{"30 RPM", "1K req/day", "200K tok/day"} {
+		if !strings.Contains(p.FreeTier.Catch, want) {
+			t.Errorf("groq catch = %q, want %q", p.FreeTier.Catch, want)
+		}
+	}
+}
+
+// Catch lines show whole on one row at a 110-column terminal: the free-source
+// list leaves 40 columns for the catch, and the account picker leaves 43, less
+// "Warning: " when prompts train.
+func TestFreeCatchesFitTheirRows(t *testing.T) {
+	const sourceW, pickerW, warnW = 40, 43, len("Warning: ")
+	for _, src := range freeSources {
+		if n := len(src.Catch); n > sourceW {
+			t.Errorf("free source %s: catch %q is %d chars, want at most %d", src.ID, src.Catch, n, sourceW)
+		}
+	}
+	for _, p := range BuiltInPresets() {
+		if p.FreeTier == nil {
+			continue
+		}
+		w := pickerW
+		if p.FreeTier.TrainsOnPrompts {
+			w -= warnW
+		}
+		if n := len(p.FreeTier.Catch); n > w {
+			t.Errorf("preset %s: catch %q is %d chars, want at most %d", p.ID, p.FreeTier.Catch, n, w)
+		}
+	}
+}
+
+// The free-source list and the account picker describe the same free tier, so
+// their catch lines must not drift apart.
+func TestFreeSourceAndPresetCatchesAgree(t *testing.T) {
+	for _, src := range freeSources {
+		if src.Kind != FreeKindAPI {
+			continue
+		}
+		for _, p := range BuiltInPresets() {
+			if p.ID != src.Ref || p.FreeTier == nil {
+				continue
+			}
+			if p.FreeTier.Catch != src.Catch {
+				t.Errorf("%s: preset catch %q, free source catch %q", src.ID, p.FreeTier.Catch, src.Catch)
+			}
+		}
+	}
+}
