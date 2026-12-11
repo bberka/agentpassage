@@ -255,3 +255,43 @@ func TestCustomEffortsSetAndFallBackToWildcard(t *testing.T) {
 		t.Fatalf("not cleared: %v", a.CustomEfforts)
 	}
 }
+
+func TestCascadeExhaustedQuotaDefaultAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	if !cfg.UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("CascadeExhaustedQuota must default to true when unset")
+	}
+
+	off := false
+	cfg.UI.CascadeExhaustedQuota = &off
+	if cfg.UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("EffectiveCascadeExhaustedQuota should be false when explicitly disabled")
+	}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.UI.CascadeExhaustedQuota == nil || *loaded.UI.CascadeExhaustedQuota {
+		t.Fatalf("loaded CascadeExhaustedQuota = %v, want false", loaded.UI.CascadeExhaustedQuota)
+	}
+	if loaded.UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("loaded EffectiveCascadeExhaustedQuota should be false")
+	}
+
+	on := true
+	loaded.UI.CascadeExhaustedQuota = &on
+	if err := Save(dir, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("reloaded EffectiveCascadeExhaustedQuota should be true")
+	}
+}

@@ -277,6 +277,19 @@ type UIConfig struct {
 	Theme                   string `toml:"theme"`
 	OnboardingComplete      bool   `toml:"onboarding_complete"`
 	HostAuthPromptDismissed bool   `toml:"host_auth_prompt_dismissed,omitempty"`
+	// CascadeExhaustedQuota clamps shorter quota windows (such as 5h or Weekly)
+	// to 0% left when an enclosing longer window in the same scope is exhausted
+	// (0% left). Defaults to true when unset.
+	CascadeExhaustedQuota *bool `toml:"cascade_exhausted_quota,omitempty" json:"cascade_exhausted_quota,omitempty"`
+}
+
+// EffectiveCascadeExhaustedQuota reports whether exhausted longer windows should
+// cascade 0% remaining down to shorter windows in the same scope (default true).
+func (u UIConfig) EffectiveCascadeExhaustedQuota() bool {
+	if u.CascadeExhaustedQuota == nil {
+		return true
+	}
+	return *u.CascadeExhaustedQuota
 }
 
 type ACPConfig struct {

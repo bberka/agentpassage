@@ -1,6 +1,10 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -213,5 +217,104 @@ func TestManagementUsageOmitsDisabledModels(t *testing.T) {
 	sumOff := buildAntigravityQuotaSummaryPayload(nil, agyAllOff, agyQuota)
 	if len(sumOff["groups"].([]map[string]any)) != 0 || len(sumOff["buckets"].([]map[string]any)) != 0 {
 		t.Fatalf("expected empty summary when all AGY models disabled, got %v", sumOff)
+	}
+}
+
+func TestCLIProxyAndAdminQuotaCascadeSetting(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+
+	cfgOn := config.Default()
+	off := false
+	cfgOff := config.Default()
+	cfgOff.UI.CascadeExhaustedQuota = &off
+
+	// 1. Antigravity: Gemini Weekly exhausted cascades Gemini 5h to 0, leaving Claude & GPT untouched.
+	agyAcct := config.AccountConfig{ID: "agy-1", Name: "1", Backend: "agy", Enabled: true}
+	agyQuota := quota.AccountQuota{
+		AccountID: agyAcct.ID,
+		Backend:   "agy",
+		Groups: []quota.QuotaGroup{
+			{ID: quota.GroupGemini, Name: "Gemini Models",
+				Primary:   &quota.Window{Label: "5h", UsedPercent: 0, LeftPercent: 100, WindowMins: 300},
+				Secondary: &quota.Window{Label: "Weekly", UsedPercent: 100, LeftPercent: 0, WindowMins: 10080, ResetsAt: &reset}},
+			{ID: quota.GroupClaudeGPT, Name: "Claude & GPT",
+				Primary:   &quota.Window{Label: "5h", UsedPercent: 16, LeftPercent: 84, WindowMins: 300},
+				Secondary: &quota.Window{Label: "Weekly", UsedPercent: 51, LeftPercent: 49, WindowMins: 10080}},
+		},
+	}
+
+	_, bodyOn := synthesizeCLIProxyUpstreamResponse(cfgOn, agyAcct, agyQuota, "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary", now)
+	gotOn := map[string]float64{}
+	for _, b := range bodyOn.(map[string]any)["buckets"].([]map[string]any) {
+		gotOn[b["bucketId"].(string)] = b["remainingFraction"].(float64)
+	}
+	if gotOn["gemini-5h"] != 0 || gotOn["gemini-weekly"] != 0 || gotOn["3p-5h"] != 0.84 || gotOn["3p-weekly"] != 0.49 {
+		t.Fatalf("cascade ON agy buckets = %v, want gemini-5h=0 gemini-weekly=0 3p-5h=0.84 3p-weekly=0.49", gotOn)
+	}
+
+	_, bodyOff := synthesizeCLIProxyUpstreamResponse(cfgOff, agyAcct, agyQuota, "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary", now)
+	gotOff := map[string]float64{}
+	for _, b := range bodyOff.(map[string]any)["buckets"].([]map[string]any) {
+		gotOff[b["bucketId"].(string)] = b["remainingFraction"].(float64)
+	}
+	if gotOff["gemini-5h"] != 1 || gotOff["gemini-weekly"] != 0 {
+		t.Fatalf("cascade OFF agy buckets = %v, want gemini-5h=1 gemini-weekly=0", gotOff)
+	}
+
+	// 2. Codex wham/usage: exhausted Weekly cascades primary 5h to used_percent=100 when ON, raw 0 when OFF.
+	codexAcct := config.AccountConfig{ID: "codex-1", Name: "1", Backend: "codex", Enabled: true}
+	codexQuota := quota.AccountQuota{
+		AccountID: codexAcct.ID,
+		Backend:   "codex",
+		Primary:   &quota.Window{Label: "5h", UsedPercent: 0, LeftPercent: 100, WindowMins: 300},
+		Secondary: &quota.Window{Label: "Weekly", UsedPercent: 100, LeftPercent: 0, WindowMins: 10080, ResetsAt: &reset},
+	}
+	_, codexOn := synthesizeCLIProxyUpstreamResponse(cfgOn, codexAcct, codexQuota, "https://chatgpt.com/backend-api/wham/usage", now)
+	if used := codexOn.(map[string]any)["rate_limit"].(map[string]any)["primary_window"].(map[string]any)["used_percent"]; used != 100 {
+		t.Fatalf("cascade ON codex primary used_percent = %v, want 100", used)
+	}
+	_, codexOff := synthesizeCLIProxyUpstreamResponse(cfgOff, codexAcct, codexQuota, "https://chatgpt.com/backend-api/wham/usage", now)
+	if used := codexOff.(map[string]any)["rate_limit"].(map[string]any)["primary_window"].(map[string]any)["used_percent"]; used != 0 {
+		t.Fatalf("cascade OFF codex primary used_percent = %v, want 0", used)
+	}
+
+	// 3. Server.LiveQuota() and GET /admin/quota respect installConfig hot-toggling.
+	dir := t.TempDir()
+	srvCfg := config.Default()
+	srv := New(dir, srvCfg, nil, nil, nil)
+	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
+	srv.mu.Lock()
+	srv.attached = true
+	srv.remoteQuota = &quota.Report{Accounts: []quota.AccountQuota{codexQuota}}
+	srv.mu.Unlock()
+
+	if got := srv.LiveQuota().Accounts[0].Primary.LeftPercent; got != 0 {
+		t.Fatalf("Server.LiveQuota() cascade ON: 5h LeftPercent = %v, want 0", got)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleAdminQuota(rec, httptest.NewRequest(http.MethodGet, "/admin/quota", nil))
+	var adminOn quota.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &adminOn); err != nil {
+		t.Fatalf("decode /admin/quota ON: %v", err)
+	}
+	if adminOn.Accounts[0].Primary.LeftPercent != 0 {
+		t.Fatalf("GET /admin/quota cascade ON: 5h LeftPercent = %v, want 0", adminOn.Accounts[0].Primary.LeftPercent)
+	}
+
+	srvCfgOff := config.Clone(srvCfg)
+	srvCfgOff.UI.CascadeExhaustedQuota = &off
+	srv.installConfig(srvCfgOff)
+	if got := srv.LiveQuota().Accounts[0].Primary.LeftPercent; got != 100 {
+		t.Fatalf("Server.LiveQuota() after installConfig(off): 5h LeftPercent = %v, want 100", got)
+	}
+	recOff := httptest.NewRecorder()
+	srv.handleAdminQuota(recOff, httptest.NewRequest(http.MethodGet, "/admin/quota", nil))
+	var adminOff quota.Report
+	if err := json.Unmarshal(recOff.Body.Bytes(), &adminOff); err != nil {
+		t.Fatalf("decode /admin/quota OFF: %v", err)
+	}
+	if adminOff.Accounts[0].Primary.LeftPercent != 100 {
+		t.Fatalf("GET /admin/quota cascade OFF: 5h LeftPercent = %v, want 100", adminOff.Accounts[0].Primary.LeftPercent)
 	}
 }

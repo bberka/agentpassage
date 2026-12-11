@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -46,5 +47,60 @@ func TestQuotaViewModesSeparateAccountsAndTotals(t *testing.T) {
 	}
 	if totRows[2].name != "claude (1)" || totRows[2].Secondary.LeftPercent != 28 || totRows[2].Local5h != 2 {
 		t.Fatalf("unexpected claude total %+v", totRows[2])
+	}
+}
+
+func TestUsageQuotaCascadeInAccountAndTotalViews(t *testing.T) {
+	app := newMenuApp(t, "5", 0)
+	t.Cleanup(func() { _ = app.srv.Stop(context.Background()) })
+
+	// Account 1: Weekly exhausted (0% left), raw 5h reports 100% left.
+	// Account 2: Weekly 60% left, 5h 80% left.
+	accounts := []quota.AccountQuota{
+		{
+			AccountID:   "codex-1",
+			AccountName: "codex/1",
+			Backend:     "codex",
+			Primary:     &quota.Window{Label: "5h", UsedPercent: 0, LeftPercent: 100, WindowMins: 300},
+			Secondary:   &quota.Window{Label: "Weekly", UsedPercent: 100, LeftPercent: 0, WindowMins: 10080},
+		},
+		{
+			AccountID:   "codex-2",
+			AccountName: "codex/2",
+			Backend:     "codex",
+			Primary:     &quota.Window{Label: "5h", UsedPercent: 20, LeftPercent: 80, WindowMins: 300},
+			Secondary:   &quota.Window{Label: "Weekly", UsedPercent: 40, LeftPercent: 60, WindowMins: 10080},
+		},
+	}
+
+	// Default ON: per-account row for codex-1 shows 0% 5h, pooled average is (0 + 80)/2 = 40% (not 90%).
+	app.usageView = usageViewAccounts
+	acctRows := app.currentQuotaRows(accounts)
+	if len(acctRows) != 2 || acctRows[0].Primary.LeftPercent != 0 || acctRows[1].Primary.LeftPercent != 80 {
+		t.Fatalf("cascade ON account rows = (%v, %v), want (0, 80)", acctRows[0].Primary.LeftPercent, acctRows[1].Primary.LeftPercent)
+	}
+	app.usageView = usageViewTotal
+	totRows := app.currentQuotaRows(accounts)
+	if len(totRows) != 1 || totRows[0].Primary.LeftPercent != 40 || totRows[0].Secondary.LeftPercent != 30 {
+		t.Fatalf("cascade ON total row = 5h:%.1f%% weekly:%.1f%%, want 40%% / 30%%", totRows[0].Primary.LeftPercent, totRows[0].Secondary.LeftPercent)
+	}
+
+	// Disable cascade: raw numbers appear unchanged, pooled 5h average is (100 + 80)/2 = 90%.
+	cfg := app.srv.Config()
+	off := false
+	cfg.UI.CascadeExhaustedQuota = &off
+	if err := app.srv.ReloadConfig(cfg); err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+
+	app.usageView = usageViewAccounts
+	acctRowsOff := app.currentQuotaRows(accounts)
+	if acctRowsOff[0].Primary.LeftPercent != 100 || acctRowsOff[1].Primary.LeftPercent != 80 {
+		t.Fatalf("cascade OFF account rows = (%v, %v), want (100, 80)", acctRowsOff[0].Primary.LeftPercent, acctRowsOff[1].Primary.LeftPercent)
+	}
+	app.usageView = usageViewTotal
+	totRowsOff := app.currentQuotaRows(accounts)
+	if totRowsOff[0].Primary.LeftPercent != 90 || totRowsOff[0].Secondary.LeftPercent != 30 {
+		t.Fatalf("cascade OFF total row = 5h:%.1f%% weekly:%.1f%%, want 90%% / 30%%", totRowsOff[0].Primary.LeftPercent, totRowsOff[0].Secondary.LeftPercent)
 	}
 }

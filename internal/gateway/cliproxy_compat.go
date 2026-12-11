@@ -455,6 +455,9 @@ func (s *Server) handleCLIProxyAPICall(w http.ResponseWriter, r *http.Request) {
 }
 
 func synthesizeCLIProxyUpstreamResponse(cfg *config.Config, acct config.AccountConfig, aq quota.AccountQuota, reqURL string, now time.Time) (int, any) {
+	if cfg != nil && cfg.UI.EffectiveCascadeExhaustedQuota() {
+		aq = quota.CascadeAccountExhausted(aq)
+	}
 	lowerURL := strings.ToLower(reqURL)
 	backend := strings.ToLower(acct.Backend)
 

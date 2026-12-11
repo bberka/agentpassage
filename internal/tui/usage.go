@@ -146,6 +146,9 @@ type quotaRow struct {
 }
 
 func (a *App) currentQuotaRows(accounts []quota.AccountQuota) []quotaRow {
+	if a.srv != nil && a.srv.Config().UI.EffectiveCascadeExhaustedQuota() {
+		accounts = quota.CascadeExhausted(quota.Report{Accounts: accounts}).Accounts
+	}
 	var rows []quotaRow
 	if a.usageView == usageViewTotal {
 		rows = totalQuotaRows(accounts)
