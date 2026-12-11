@@ -1,5 +1,5 @@
-// Package mcpserver is `apx mcp`: an MCP server over stdio with one tool,
-// generate_image.
+// Package mcpserver is `apx mcp`: an MCP server over stdio and HTTP with one
+// tool, generate_image.
 package mcpserver
 
 import (
@@ -241,34 +241,15 @@ func (c *conn) handle(line inputLine) {
 
 	switch req.Method {
 	case "initialize":
-		var params struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(req.Params, &params)
-		version := fallbackVersion
-		if slices.Contains(protocolVersions, params.ProtocolVersion) {
-			version = params.ProtocolVersion
-		}
-		reply(map[string]any{
-			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "apx", "version": gateway.Version},
-		})
+		reply(c.srv.initializeResult(req.Params))
 	case "ping":
 		reply(map[string]any{})
 	case "tools/list":
 		reply(map[string]any{"tools": []any{c.srv.tool()}})
 	case "tools/call":
-		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			fail(-32602, "The tool call parameters are not valid.")
-			return
-		}
-		if params.Name != toolName {
-			fail(-32602, fmt.Sprintf("Unknown tool: %s", params.Name))
+		args, code, msg := parseToolCall(req.Params)
+		if code != 0 {
+			fail(code, msg)
 			return
 		}
 		callCtx, stop := context.WithCancel(c.ctx)
@@ -279,7 +260,7 @@ func (c *conn) handle(line inputLine) {
 		c.calls.Add(1)
 		go func() {
 			defer c.calls.Done()
-			result := c.srv.generate(callCtx, params.Arguments)
+			result := c.srv.generate(callCtx, args)
 			c.mu.Lock()
 			delete(c.running, id)
 			c.mu.Unlock()
@@ -292,6 +273,106 @@ func (c *conn) handle(line inputLine) {
 		}()
 	default:
 		fail(-32601, fmt.Sprintf("Method not found: %s", req.Method))
+	}
+}
+
+func (s *Server) initializeResult(raw json.RawMessage) map[string]any {
+	var params struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(raw, &params)
+	version := fallbackVersion
+	if slices.Contains(protocolVersions, params.ProtocolVersion) {
+		version = params.ProtocolVersion
+	}
+	return map[string]any{
+		"protocolVersion": version,
+		"capabilities":    map[string]any{"tools": map[string]any{}},
+		"serverInfo":      map[string]any{"name": "apx", "version": gateway.Version},
+	}
+}
+
+func parseToolCall(raw json.RawMessage) (json.RawMessage, int, string) {
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, -32602, "The tool call parameters are not valid."
+	}
+	if params.Name != toolName {
+		return nil, -32602, fmt.Sprintf("Unknown tool: %s", params.Name)
+	}
+	return params.Arguments, 0, ""
+}
+
+// ServeHTTP answers MCP Streamable HTTP requests (JSON-RPC 2.0 over POST) so
+// agents can call apx's built-in MCP server without spawning a child process.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusOK)
+		return
+	case http.MethodPost:
+	default:
+		w.Header().Set("Allow", "POST, DELETE")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	writeResp := func(status int, resp response) {
+		resp.JSONRPC = "2.0"
+		data, err := json.Marshal(resp)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(data)
+	}
+
+	null := json.RawMessage("null")
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxLine+1))
+	if err != nil {
+		writeResp(http.StatusBadRequest, response{ID: null, Error: &rpcError{Code: -32700, Message: "The message could not be read."}})
+		return
+	}
+	if len(body) > maxLine {
+		writeResp(http.StatusRequestEntityTooLarge, response{ID: null, Error: &rpcError{Code: -32600, Message: fmt.Sprintf("The message is longer than %d MB and was skipped.", maxLine>>20)}})
+		return
+	}
+	var req request
+	if err := json.Unmarshal(bytes.TrimSpace(body), &req); err != nil {
+		writeResp(http.StatusBadRequest, response{ID: null, Error: &rpcError{Code: -32700, Message: "The message is not valid JSON."}})
+		return
+	}
+	// Notifications have no id and expect 202 Accepted with an empty body.
+	if len(req.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	switch req.Method {
+	case "initialize":
+		writeResp(http.StatusOK, response{ID: req.ID, Result: s.initializeResult(req.Params)})
+	case "ping":
+		writeResp(http.StatusOK, response{ID: req.ID, Result: map[string]any{}})
+	case "tools/list":
+		writeResp(http.StatusOK, response{ID: req.ID, Result: map[string]any{"tools": []any{s.tool()}}})
+	case "tools/call":
+		args, code, msg := parseToolCall(req.Params)
+		if code != 0 {
+			writeResp(http.StatusOK, response{ID: req.ID, Error: &rpcError{Code: code, Message: msg}})
+			return
+		}
+		result := s.generate(r.Context(), args)
+		if r.Context().Err() != nil {
+			return
+		}
+		writeResp(http.StatusOK, response{ID: req.ID, Result: result})
+	default:
+		writeResp(http.StatusOK, response{ID: req.ID, Error: &rpcError{Code: -32601, Message: fmt.Sprintf("Method not found: %s", req.Method)}})
 	}
 }
 

@@ -41,11 +41,11 @@ func CLIConfig(agent string, servers map[string]server) ([]byte, error) {
 			headers := values(s["headers"])
 			switch agent {
 			case "claude":
-				entry["type"], entry["headers"] = s["type"], headers
+				entry["type"], entry["url"], entry["headers"] = s["type"], url, headers
 			case "codex":
-				entry["http_headers"] = headers
+				entry["url"], entry["http_headers"] = url, headers
 			case "opencode":
-				entry["type"], entry["headers"] = "remote", headers
+				entry["type"], entry["url"], entry["headers"] = "remote", url, headers
 			case "agy":
 				// Antigravity calls the streamable HTTP address serverUrl.
 				entry["serverUrl"], entry["headers"] = url, headers

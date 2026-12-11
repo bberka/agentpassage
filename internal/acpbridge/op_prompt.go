@@ -670,7 +670,8 @@ func (s *Server) apiKeyMCPServers(sent []any, cwd string) []any {
 	if err != nil {
 		return sent
 	}
-	servers = hostmcp.WithBuiltIn(servers)
+	mcpURL, mcpBearer := s.gw.BuiltInMCPTarget()
+	servers = hostmcp.WithBuiltInHTTP(servers, mcpURL, mcpBearer)
 	servers = hostmcp.Keep(servers, choices.Allows)
 	if len(servers) == 0 {
 		return sent

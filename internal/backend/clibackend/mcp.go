@@ -39,7 +39,8 @@ func (m *Manager) hostMCP(ctx context.Context, acct config.AccountConfig, profil
 		warn(err)
 		return
 	}
-	servers = hostmcp.WithBuiltIn(servers)
+	mcpURL, mcpBearer := m.builtInMCPTarget()
+	servers = hostmcp.WithBuiltInHTTP(servers, mcpURL, mcpBearer)
 	// Unreadable choices allow nothing.
 	choices, err := sharing.Load(m.dataDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

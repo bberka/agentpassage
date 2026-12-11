@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -697,5 +698,120 @@ func TestARequestWithANullIDIsAnswered(t *testing.T) {
 	}
 	if extra, err := s.close(); err != nil || len(extra) != 0 {
 		t.Errorf("Serve = %v, extra %v", err, extra)
+	}
+}
+
+func TestServeHTTPEndToEndViaGateway(t *testing.T) {
+	srv, _, dataDir, _ := newServer(t)
+	gw := srv.gw
+	gw.SetMCPHandler(srv)
+
+	ts := httptest.NewServer(gw.Handler())
+	defer ts.Close()
+	key := gw.Config().Server.LocalKey
+
+	post := func(auth, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Unauthenticated request is rejected.
+	if resp := post("", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
+	}
+
+	// Notification returns 202 Accepted with empty body.
+	resp := post(key, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("notification status = %d, want 202", resp.StatusCode)
+	}
+
+	// GET returns 405 Method Not Allowed; DELETE returns 200 OK.
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/mcp", nil)
+	getReq.Header.Set("Authorization", "Bearer "+key)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /mcp status = %d, want 405", getResp.StatusCode)
+	}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/mcp", nil)
+	delReq.Header.Set("Authorization", "Bearer "+key)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /mcp status = %d, want 200", delResp.StatusCode)
+	}
+
+	// initialize + tools/list + tools/call work over HTTP.
+	resp = post(key, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	var initBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&initBody); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initialize status = %d", resp.StatusCode)
+	}
+	resMap, _ := initBody["result"].(map[string]any)
+	if resMap["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("protocolVersion = %v, want 2025-06-18", resMap["protocolVersion"])
+	}
+
+	resp = post(key, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"generate_image","arguments":{"prompt":"a red cube","model":"comfyui/sdxl"}}}`)
+	var callBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&callBody); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	text, isErr := toolText(t, callBody)
+	if isErr {
+		t.Fatalf("tools/call failed: %s", text)
+	}
+	if !strings.HasPrefix(text, filepath.Join(dataDir, "images")) {
+		t.Fatalf("unexpected saved image path: %s", text)
+	}
+
+	// Another gateway process (like `apx acp`) discovers the running daemon's /mcp
+	// only when its LocalKey matches.
+	port := ts.Listener.Addr().(*net.TCPAddr).Port
+	cfgMatch := config.Default()
+	cfgMatch.Server.Bind = "127.0.0.1"
+	cfgMatch.Server.Port = port
+	cfgMatch.Server.LocalKey = key
+	reg, _ := descriptors.LoadRegistry(t.TempDir())
+	clientMatch := gateway.New(t.TempDir(), cfgMatch, secrets.NewFileOnly(t.TempDir()), reg, nil)
+	gotURL, gotKey := clientMatch.BuiltInMCPTarget()
+	if gotURL != ts.URL+"/mcp" || gotKey != key {
+		t.Fatalf("BuiltInMCPTarget (matching key) = (%q, %q), want (%q, %q)", gotURL, gotKey, ts.URL+"/mcp", key)
+	}
+
+	cfgWrong := config.Default()
+	cfgWrong.Server.Bind = "127.0.0.1"
+	cfgWrong.Server.Port = port
+	cfgWrong.Server.LocalKey = "wrong_key"
+	clientWrong := gateway.New(t.TempDir(), cfgWrong, secrets.NewFileOnly(t.TempDir()), reg, nil)
+	if badURL, _ := clientWrong.BuiltInMCPTarget(); badURL != "" {
+		t.Fatalf("BuiltInMCPTarget (wrong key) = %q, want empty", badURL)
 	}
 }

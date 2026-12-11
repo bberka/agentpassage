@@ -45,6 +45,7 @@ type Manager struct {
 	autoCompact  int // percent of the context window that triggers /compact, 0 = off
 	compactAt    int // context tokens that trigger /compact, 0 = off
 	permHandler  PermissionHandler
+	builtInMCP   func() (string, string)
 	silence      time.Duration
 	workers      map[string]*worker
 	starting     sync.Map // account ID -> *sync.Mutex held while its process starts
@@ -100,6 +101,25 @@ func (m *Manager) SetPermissionHandler(fn PermissionHandler) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.permHandler = fn
+}
+
+// SetBuiltInMCP sets a lookup for apx's HTTP /mcp endpoint (url, bearer).
+// When it returns a non-empty URL and the agent accepts HTTP MCP, the agent
+// talks to the gateway over HTTP instead of spawning an `apx mcp` subprocess.
+func (m *Manager) SetBuiltInMCP(fn func() (string, string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.builtInMCP = fn
+}
+
+func (m *Manager) builtInMCPTarget() (string, string) {
+	m.mu.Lock()
+	fn := m.builtInMCP
+	m.mu.Unlock()
+	if fn == nil {
+		return "", ""
+	}
+	return fn()
 }
 
 func (m *Manager) SetRegistry(reg *descriptors.Registry) {
@@ -455,7 +475,8 @@ func (m *Manager) withHostMCP(sent []any, acct config.AccountConfig, cwd string,
 	if err != nil && m.logs != nil {
 		m.logs.Warn("acp", err.Error())
 	}
-	servers = hostmcp.Keep(hostmcp.WithBuiltIn(servers), m.choices().Allows)
+	mcpURL, mcpBearer := m.builtInMCPTarget()
+	servers = hostmcp.Keep(hostmcp.WithBuiltInHTTP(servers, mcpURL, mcpBearer), m.choices().Allows)
 	if acct.Sandbox != "" {
 		servers = hostmcp.Sandboxed(servers)
 	}
