@@ -791,7 +791,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 						s.sessMu.Unlock()
 
 						rt := newToolRuntime(
-							promptCtx, bs.id, reqCwd, s.caps, callHost, notify,
+							promptCtx, bs.id, reqCwd, s.gw.DataDir(), s.caps, callHost, notify,
 							s.apiKeyPermMode(reqModel, permMode), permHandler, allowAlways,
 							s.apiKeyMCPServers(reqMCP, reqCwd),
 						)
