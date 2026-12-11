@@ -162,7 +162,7 @@ func toolReply(t *testing.T, out string) (name, args, stop string) {
 	chunks := []string{out}
 	if strings.Contains(out, "data: ") {
 		chunks = nil
-		for _, line := range strings.Split(out, "\n") {
+		for line := range strings.SplitSeq(out, "\n") {
 			if data, ok := strings.CutPrefix(line, "data: "); ok && data != "[DONE]" {
 				chunks = append(chunks, data)
 			}

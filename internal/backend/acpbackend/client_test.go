@@ -138,7 +138,7 @@ func TestHelperACPProcess(t *testing.T) {
 				continue
 			}
 			if strings.Contains(text, "CHUNK_FOREVER") {
-				for i := 0; i < 100; i++ {
+				for range 100 {
 					upd, _ := json.Marshal(map[string]any{
 						"sessionId": p.SessionID,
 						"update": map[string]any{

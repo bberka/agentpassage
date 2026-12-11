@@ -81,7 +81,7 @@ func TestUsageKeyViewListsPerKeyTotals(t *testing.T) {
 
 	view := stripANSI(app.View())
 	var row string
-	for _, line := range strings.Split(view, "\n") {
+	for line := range strings.SplitSeq(view, "\n") {
 		if strings.Contains(line, "team-alpha") {
 			row = line
 		}

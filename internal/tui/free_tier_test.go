@@ -53,7 +53,7 @@ func presetIndex(t *testing.T, app *App, id string) int {
 // "OpenRouter" does not match "OpenRouter (free only)".
 func findRow(view, name string) string {
 	pad := fmt.Sprintf("%-22s", truncate(name, 22))
-	for _, line := range strings.Split(view, "\n") {
+	for line := range strings.SplitSeq(view, "\n") {
 		if strings.Contains(line, "> "+pad) || strings.Contains(line, "  "+pad) {
 			return line
 		}

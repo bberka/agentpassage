@@ -269,7 +269,7 @@ func TestFlatRateAPIKeyAccountsNeedOptInToSpread(t *testing.T) {
 		{ID: "go-a", Name: "a", Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, MaxConcurrency: 4},
 		{ID: "go-b", Name: "b", Kind: config.KindAPIKey, Backend: "opencode-go", Enabled: true, MaxConcurrency: 4},
 	})
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		l, err := m.Acquire(SelectRequest{CandidateIDs: ids})
 		if err != nil {
 			t.Fatal(err)

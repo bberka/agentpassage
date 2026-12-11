@@ -31,7 +31,7 @@ func TestSecondAcquireIsBusyUntilReleased(t *testing.T) {
 // shifts the overlapped pointer out of place and crashes Windows with 0xc0000005.
 func TestReleaseThenReacquireInSequence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "seq.lock")
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		release, err := Acquire(path, time.Second)
 		if err != nil {
 			t.Fatalf("acquire %d: %v", i, err)
