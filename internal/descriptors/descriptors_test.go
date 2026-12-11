@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -111,4 +112,33 @@ func TestAgyProfilesKeepTheirLoginInTheirOwnFile(t *testing.T) {
 		}
 	}
 	t.Fatal("no agy ACP descriptor")
+}
+
+// Windows reads the home from USERPROFILE, so an isolated direct-CLI agy profile
+// has to move that too, or every account would run as the host's .gemini login.
+func TestAgyCLIProfileKeepsItsHomeOutOfTheHost(t *testing.T) {
+	var agy *CLIDescriptor
+	for _, d := range BuiltInCLI() {
+		if d.ID == "agy" {
+			d := d
+			agy = &d
+		}
+	}
+	if agy == nil {
+		t.Fatal("no agy CLI descriptor")
+	}
+	profile := t.TempDir()
+	env := map[string]string{}
+	for _, kv := range agy.ExpandEnv(profile, "bb", nil) {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		if env[key] != profile {
+			t.Errorf("%s = %q, want the profile %q", key, env[key], profile)
+		}
+	}
+	if env["AGY_ACP_FORCE_FILE_STORAGE"] != "1" || env["SSH_CONNECTION"] == "" {
+		t.Errorf("agy CLI would use the shared keyring entry: %v", env)
+	}
 }

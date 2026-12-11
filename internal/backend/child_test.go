@@ -142,6 +142,33 @@ func TestSanitizeChildEnvPreservesHostGitConfigGlobal(t *testing.T) {
 	}
 }
 
+// An isolated CLI profile on Windows moves the agent's home with USERPROFILE,
+// and the host's git config still has to stay reachable.
+func TestSanitizeChildEnvPreservesHostGitConfigWhenWindowsHomeIsIsolated(t *testing.T) {
+	hostProfile := t.TempDir()
+	profile := t.TempDir()
+	gitCfg := filepath.Join(hostProfile, ".gitconfig")
+	if err := os.WriteFile(gitCfg, []byte("[user]\n\tname = Test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acct := config.AccountConfig{ID: "agy-cli", Backend: "agy"}
+
+	got := SanitizeChildEnv(
+		[]string{"USERPROFILE=" + hostProfile, "APPDATA=" + filepath.Join(hostProfile, "AppData")},
+		[]string{"USERPROFILE=" + profile},
+		acct,
+	)
+	if val, _ := envLookup(got, "USERPROFILE"); val != profile {
+		t.Fatalf("USERPROFILE = %q, want the profile %q", val, profile)
+	}
+	if val, ok := envLookup(got, "GIT_CONFIG_GLOBAL"); !ok || val != gitCfg {
+		t.Fatalf("GIT_CONFIG_GLOBAL = %q (present=%v), want %q", val, ok, gitCfg)
+	}
+	if gh, ok := envLookup(got, "GH_CONFIG_DIR"); ok && strings.HasPrefix(gh, profile) {
+		t.Fatalf("GH_CONFIG_DIR points into the profile: %q", gh)
+	}
+}
+
 func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell shim not used on Windows")

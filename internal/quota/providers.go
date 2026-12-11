@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -896,6 +897,22 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 // agyUsageTimeout bounds one `agy /usage` run.
 var agyUsageTimeout = 12 * time.Second
 
+// agyLoginOS is the system apx runs on. A Windows profile needs its own token
+// file, because agy.exe otherwise reads the host's shared Credential Manager
+// entry and reports the host session. Tests replace it.
+var agyLoginOS = runtime.GOOS
+
+// agyProfileHasOwnLogin reports whether a profile holds agy's own token file.
+func agyProfileHasOwnLogin(profileDir string) bool {
+	for _, name := range []string{"antigravity-oauth-token", "oauth_creds.json"} {
+		path := filepath.Join(profileDir, ".gemini", "antigravity-cli", name)
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // runAgyUsage runs `agy /usage` once. timedOut reports that the run was killed
 // at its deadline without printing anything.
 func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dataDir string) (q AccountQuota, timedOut bool, err error) {
@@ -908,6 +925,12 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
 			return AccountQuota{}, false, err
+		}
+		if agyLoginOS == "windows" && !agyProfileHasOwnLogin(pdir) {
+			// agy.exe reads the host's Credential Manager entry when the profile
+			// has no token file, which would report the host session for every
+			// account instead of saying this one needs a sign-in.
+			return AccountQuota{}, false, errors.New("agy profile has no login; sign in to this account")
 		}
 		env = setEnvVar(env, "HOME", pdir)
 		// Windows reads the home from USERPROFILE, and agy keeps the sign-in in the

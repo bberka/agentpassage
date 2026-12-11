@@ -117,16 +117,17 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 }
 
 // preserveHostCLIConfig keeps GitHub CLI auth and global Git config reachable
-// when apx isolates an unsandboxed account via HOME or XDG_CONFIG_HOME. Any
-// GH_CONFIG_DIR or GIT_CONFIG_GLOBAL already set in baseEnv or overrides is
-// left untouched.
+// when apx isolates an unsandboxed account via HOME, USERPROFILE or
+// XDG_CONFIG_HOME. Any GH_CONFIG_DIR or GIT_CONFIG_GLOBAL already set in baseEnv
+// or overrides is left untouched.
 func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 	_, overridesHome := overrides["HOME"]
+	_, overridesProfile := overrides["USERPROFILE"]
 	_, overridesXDG := overrides["XDG_CONFIG_HOME"]
-	if !overridesHome && !overridesXDG {
+	if !overridesHome && !overridesProfile && !overridesXDG {
 		return
 	}
-	var hostHome, hostXDG string
+	var hostHome, hostProfile, hostXDG string
 	var hasGH, hasGit bool
 	_, hasGH = overrides["GH_CONFIG_DIR"]
 	_, hasGit = overrides["GIT_CONFIG_GLOBAL"]
@@ -148,9 +149,18 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 			hostXDG = strings.TrimSpace(v)
 		case "HOME":
 			hostHome = strings.TrimSpace(v)
+		case "USERPROFILE":
+			hostProfile = strings.TrimSpace(v)
 		}
 	}
+	// Windows has no HOME: the account's own home is the host's USERPROFILE.
+	home := hostHome
+	if home == "" {
+		home = hostProfile
+	}
 	if !hasGH {
+		// Windows keeps gh's config under %AppData%, which apx leaves alone, so gh
+		// still finds the host login when only USERPROFILE moved.
 		switch {
 		case hostXDG != "":
 			overrides["GH_CONFIG_DIR"] = filepath.Join(hostXDG, "gh")
@@ -160,14 +170,14 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 	}
 	if !hasGit {
 		candidates := make([]string, 0, 3)
-		if hostHome != "" {
-			candidates = append(candidates, filepath.Join(hostHome, ".gitconfig"))
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, ".gitconfig"))
 		}
 		if hostXDG != "" {
 			candidates = append(candidates, filepath.Join(hostXDG, "git", "config"))
 		}
-		if hostHome != "" {
-			candidates = append(candidates, filepath.Join(hostHome, ".config", "git", "config"))
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, ".config", "git", "config"))
 		}
 		for _, p := range candidates {
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
