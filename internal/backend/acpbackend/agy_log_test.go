@@ -20,8 +20,9 @@ func TestAgyQuotaRetryLine(t *testing.T) {
 		`I1210 18:34:01.068822 432 machine_generate.go:597] Run: attempt 1 failed (request failed: NON_RETRYABLE_QUOTA_EXCEEDED), retrying in 4s`:                                                                                                                                 true,
 		`I1210 18:33:59.381760 1432 machine_generate.go:597] Run: attempt 1 failed (request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host), retrying in 4s`: false,
 		`I1210 18:33:59.381760 1432 machine_generate.go:597] Run: attempt 1 failed (request failed: write tcp 192.168.0.13:57261: wsasend: An existing connection was forcibly closed by the remote host.), retrying in 4s`:                                                       false,
-		`I1211 13:37:41.110965 69 server.go:227] ACP Request received: session/prompt`:                                                       false,
-		`E1210 01:18:18.130504 57712 errorreport.go:282] agent executor error: transport error (ResourceExhausted, HTTP 429): quota reached`: false,
+		`I1211 13:37:41.110965 69 server.go:227] ACP Request received: session/prompt`:                                                                                                false,
+		`E1210 01:18:18.130504 57712 errorreport.go:282] agent executor error: transport error (ResourceExhausted, HTTP 429): quota reached`:                                          false,
+		`I1210 18:33:59.381760 429 machine_generate.go:597] Run: attempt 1 failed (request failed: dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host), retrying in 4s`: false,
 	} {
 		if got := agyQuotaRetryLine(line); got != want {
 			t.Errorf("agyQuotaRetryLine(%q) = %v, want %v", line, got, want)

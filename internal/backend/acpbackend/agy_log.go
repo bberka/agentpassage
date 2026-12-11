@@ -29,6 +29,11 @@ var (
 // attempts. agy keeps quota 429s off stderr, so its own ACP log is the only
 // place a retry is visible while the turn is still running.
 func agyQuotaRetryLine(line string) bool {
+	// Skip the glog header ("I1210 18:34:01.068822 429 file.go:597] "): its
+	// thread ID could read as a 429 on a network retry.
+	if i := strings.Index(line, "] "); i >= 0 {
+		line = line[i+2:]
+	}
 	return agyAttemptRe.MatchString(line) && agyQuotaRe.MatchString(line)
 }
 
