@@ -384,10 +384,7 @@ func renderShareBar(count, total, width int) string {
 	}
 	filled := 0
 	if total > 0 && count > 0 {
-		filled = max((count*width)/total, 1)
-	}
-	if filled > width {
-		filled = width
+		filled = clamp((count*width)/total, 1, width)
 	}
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
 }
@@ -406,10 +403,7 @@ func (a *App) renderQuotaWindowInline(w *quota.Window, now time.Time, width int)
 	if w == nil {
 		return a.styles.Muted.Render("—")
 	}
-	left := max(int(w.LeftPercent+0.5), 0)
-	if left > 100 {
-		left = 100
-	}
+	left := clamp(int(w.LeftPercent+0.5), 0, 100)
 	barW := clamp(width-15, 6, 8)
 	metaW := max(width-barW-1, 4)
 	bar := renderShareBar(left, 100, barW)

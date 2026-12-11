@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -240,9 +241,7 @@ func resumeBridgeAccount(id, capMode string, extraEnv map[string]string) config.
 		"APX_TEST_BRIDGE_CAP":          capMode,
 		"APX_TEST_BRIDGE_TAG":          id,
 	}
-	for k, v := range extraEnv {
-		env[k] = v
-	}
+	maps.Copy(env, extraEnv)
 	return config.AccountConfig{
 		ID:             id,
 		Name:           id,
@@ -514,7 +513,7 @@ func agentCalls(t *testing.T, logFile, prefix string) []string {
 		t.Fatal(err)
 	}
 	var calls []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.HasPrefix(line, prefix) {
 			calls = append(calls, line)
 		}

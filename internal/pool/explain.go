@@ -1,7 +1,5 @@
 package pool
 
-import "github.com/bberka/agentpassage/internal/config"
-
 // CandidateExplanation describes how one candidate account was judged.
 type CandidateExplanation struct {
 	AccountID    string   `json:"account_id"`
@@ -26,9 +24,10 @@ type Explanation struct {
 // Explain runs the same selection as Acquire without reserving a slot or
 // changing round-robin, sticky, or session state.
 func (m *Manager) Explain(req SelectRequest) Explanation {
+	req, now := m.prepareSelect(req)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
+
 	strategy := normalizeStrategy(req.Strategy)
 	ex := Explanation{Strategy: strategy, QuotaGroup: req.QuotaGroup}
 
@@ -54,52 +53,25 @@ func (m *Manager) Explain(req SelectRequest) Explanation {
 		}
 	}
 
-	if err := m.optInCheckLocked(strategy, req); err != nil {
-		ex.Error = err.Error()
+	out := m.selectLocked(req, now, false, note)
+	if out.pinnedID != "" {
+		ex.PinnedTo = label(out.pinnedID)
+	}
+	if out.err != nil {
+		ex.Error = out.err.Error()
 		return ex
 	}
 
-	pinnedID := m.pinnedLocked(req.SessionKey, req.CandidateIDs, now)
-	if pinnedID != "" {
-		ex.PinnedTo = label(pinnedID)
-		if req.WaitForResetWhenExhausted {
-			if blocked, until := m.quotaBlockLocked(pinnedID, req, now); blocked {
-				ex.Error = sessionWaitError(label(pinnedID), until, now).Error()
-				_, _ = m.eligibleLocked(req, pinnedID, now, note)
-				return ex
-			}
-		}
-	}
-
-	eligible, err := m.eligibleLocked(req, pinnedID, now, note)
-	if err != nil {
-		ex.Error = err.Error()
-		return ex
-	}
-	allExhausted := true
-	for _, a := range eligible {
-		if _, out := req.QuotaExhausted[a.ID]; !out {
-			allExhausted = false
-			break
-		}
-	}
-
-	for _, a := range eligible {
-		if a.ID == pinnedID && strategy != config.StrategyManual {
-			ex.Chosen, ex.ChosenID = label(a.ID), a.ID
-			ex.Why = "this conversation already runs on it"
-			return ex
-		}
-	}
-	chosen := m.pickLocked(strategy, req, eligible, false)
-	ex.Chosen, ex.ChosenID = label(chosen.ID), chosen.ID
+	ex.Chosen, ex.ChosenID = label(out.chosen.ID), out.chosen.ID
 	switch {
-	case allExhausted:
+	case out.usedPinned:
+		ex.Why = "this conversation already runs on it"
+	case out.allExhausted:
 		ex.Why = "every account looks out of quota, so apx tries them anyway (quota data can be a few minutes old)"
-	case len(eligible) == 1:
+	case len(out.eligible) == 1:
 		ex.Why = "only eligible account"
 	default:
-		ex.Why = "picked by the " + strategy + " strategy"
+		ex.Why = "picked by the " + out.strategy + " strategy"
 	}
 	return ex
 }

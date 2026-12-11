@@ -387,10 +387,7 @@ func paceShare(usedPercent, spentToday float64, resets, now time.Time) (share fl
 	}
 	day := 24 * time.Hour
 	days = max(int((resets.Sub(now)+day-1)/day), 1)
-	start := max(100-usedPercent, 0) + max(spentToday, 0)
-	if start > 100 {
-		start = 100
-	}
+	start := min(max(100-usedPercent, 0)+max(spentToday, 0), 100)
 	return start / float64(days), days, true
 }
 

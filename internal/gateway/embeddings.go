@@ -10,7 +10,6 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
-	"github.com/bberka/agentpassage/internal/pool"
 )
 
 func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
@@ -93,14 +92,7 @@ func (s *Server) handleHTTPProxyEndpoint(w http.ResponseWriter, r *http.Request,
 		var planErr error
 
 		for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-			lease, err := s.pool.Acquire(pool.SelectRequest{
-				RuleKey:                  plan.Rule.Pattern,
-				Strategy:                 plan.Rule.Strategy,
-				CandidateIDs:             s.allowedCandidates(principal, plan.CandidateIDs),
-				SessionKey:               sessionScope(principal, sessionKey),
-				SubscriptionWarningAcked: plan.Rule.SubscriptionWarningAcked,
-				ExcludeIDs:               tried,
-			})
+			lease, err := s.pool.Acquire(s.poolSelectRequest(r.Context(), plan, sessionScope(principal, sessionKey), tried))
 			if err != nil {
 				if planErr == nil {
 					planErr = err

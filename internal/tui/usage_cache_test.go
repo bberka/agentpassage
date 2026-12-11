@@ -24,7 +24,7 @@ func seedCacheUsage(t *testing.T, app *App) {
 
 // rowWith returns the first rendered line containing want.
 func rowWith(view, want string) string {
-	for _, line := range strings.Split(view, "\n") {
+	for line := range strings.SplitSeq(view, "\n") {
 		if strings.Contains(line, want) {
 			return line
 		}

@@ -63,7 +63,7 @@ func TestTUIFullScreenScreensAndModals(t *testing.T) {
 		t.Fatalf("expected ACP Registry modal from menu")
 	}
 	baseH := strings.Count(app.viewWelcomeModal(), "\n")
-	for step := 0; step < 12; step++ {
+	for step := range 12 {
 		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 		if gotH := strings.Count(app.viewWelcomeModal(), "\n"); gotH != baseH {
 			t.Fatalf("welcome modal height changed at row %d: got %d lines, want %d (row wrapped!)", step+1, gotH, baseH)
@@ -360,7 +360,7 @@ func TestUsageScreenShowsAllAndScrolls(t *testing.T) {
 
 	// Short terminal should allow scrolling down to reveal the last account
 	app.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	}
 	scrolled := app.View()

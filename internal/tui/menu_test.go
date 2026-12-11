@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -430,12 +431,7 @@ func TestEveryMenuItemHasACase(t *testing.T) {
 
 func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 	has := func(labels []string, want string) bool {
-		for _, l := range labels {
-			if l == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(labels, want)
 	}
 
 	// An API-key account has no login, permissions, host profile or sandbox,
@@ -841,7 +837,7 @@ func TestMenuTruncatesALongLabelBeforeItsKey(t *testing.T) {
 		name := fmt.Sprintf("%dx%d", size.width, size.height)
 
 		var longLines, shortLines []string
-		for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+		for line := range strings.SplitSeq(stripANSI(app.viewMenu()), "\n") {
 			if w := lipgloss.Width(line); w > size.width {
 				t.Errorf("%s: line is %d cells wide: %q", name, w, line)
 			}
@@ -965,12 +961,7 @@ func TestSandboxMenuSaysLinuxOnly(t *testing.T) {
 // provider refuses that login.
 func TestSignInLabelFollowsTheLogin(t *testing.T) {
 	has := func(app *App, want string) bool {
-		for _, l := range menuLabels(app) {
-			if l == want {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(menuLabels(app), want)
 	}
 	app := newMenuApp(t, "2", 0)
 	app.Update(enterKey)
@@ -1018,7 +1009,7 @@ func TestSignInLabelFollowsTheLogin(t *testing.T) {
 func TestMenuSectionRule(t *testing.T) {
 	rules := func(app *App) []string {
 		var out []string
-		for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+		for line := range strings.SplitSeq(stripANSI(app.viewMenu()), "\n") {
 			if body := strings.Trim(line, " │"); strings.HasPrefix(body, "── ") {
 				out = append(out, body)
 			}
@@ -1099,11 +1090,11 @@ func TestMenuRowsKeepSurfaceBackground(t *testing.T) {
 	row := app.menuRow(menuItem{label: "Alias", value: "none"}, false, 14, 5, 48)
 	// After the value's reset (\x1b[0m), the trailing padding must not be raw
 	// unstyled spaces without a background escape.
-	idx := strings.Index(row, "none")
-	if idx < 0 {
+	_, after0, ok := strings.Cut(row, "none")
+	if !ok {
 		t.Fatalf("row missing value: %q", row)
 	}
-	after := row[idx+len("none"):]
+	after := after0
 	if strings.Contains(after, "\x1b[0m   ") {
 		t.Errorf("menuRow has unstyled spaces after ANSI reset (transparent hole): %q", after)
 	}
@@ -1170,7 +1161,7 @@ func TestMenuMarksSubmenusAndScroll(t *testing.T) {
 		"Configure sandbox bwrap · proxy " + subMark: false,
 		"Environment none " + subMark:                false,
 	}
-	for _, line := range strings.Split(stripANSI(app.viewMenu()), "\n") {
+	for line := range strings.SplitSeq(stripANSI(app.viewMenu()), "\n") {
 		body := menuBody(line)
 		if strings.HasSuffix(body, subMark) {
 			got := strings.Join(strings.Fields(body), " ")

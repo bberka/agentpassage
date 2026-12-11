@@ -37,7 +37,7 @@ func TestHelperProbeGateACPProcess(t *testing.T) {
 	readModels := func() []string {
 		b, _ := os.ReadFile(modelListFile)
 		var out []string
-		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 			if line = strings.TrimSpace(line); line != "" {
 				out = append(out, line)
 			}

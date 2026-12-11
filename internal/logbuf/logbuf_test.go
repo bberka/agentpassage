@@ -23,7 +23,7 @@ func TestAddWhileSubscribersLeave(t *testing.T) {
 			}
 		}
 	}()
-	for i := 0; i < 500; i++ {
+	for range 500 {
 		id, ch := b.Subscribe()
 		select {
 		case <-ch:

@@ -278,9 +278,10 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 	isAPIKey := ed.kind == config.KindAPIKey
 	a.acctEditor = nil
 	a.modal = modalNone
-	if isAPIKey && strings.HasPrefix(strings.ToLower(selectedHarness), "system:") {
-		h := strings.TrimPrefix(strings.ToLower(selectedHarness), "system:")
-		a.promptInstallHarnessConfig(h, connect.HarnessSystemConfigPath(h))
+	if isAPIKey {
+		if h, ok := strings.CutPrefix(strings.ToLower(selectedHarness), "system:"); ok {
+			a.promptInstallHarnessConfig(h, connect.HarnessSystemConfigPath(h))
+		}
 	}
 	return a, postCmd
 }

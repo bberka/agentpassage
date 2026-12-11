@@ -323,7 +323,7 @@ func TestTwoProcessesCreatingConfigKeepTheFirstDefaults(t *testing.T) {
 func parseCreateOutput(out string) (string, int) {
 	var key string
 	var port int
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if rest, ok := strings.CutPrefix(line, "key "); ok {
 			key = rest
 		}

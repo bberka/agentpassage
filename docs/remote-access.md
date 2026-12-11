@@ -125,7 +125,7 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 ## Failed-key rate limiting
 
-With a local proxy in front (`cloudflared`, Tailscale Serve), `apx` reads `CF-Connecting-IP` first, then the first address in `X-Forwarded-For`, and only trusts those headers when the request arrives from loopback. Direct remote clients are keyed by their real socket address, so spoofed headers do not change the limit.
+With a local proxy in front (`cloudflared`, Tailscale Serve), `apx` reads `CF-Connecting-IP` first, then the rightmost non-private address in `X-Forwarded-For`, and only trusts those headers when the request arrives from loopback. Direct remote clients are keyed by their real socket address, so spoofed headers do not change the limit.
 
 Ten failed API key attempts from one IP within 5 minutes block that IP for 15 minutes. A blocked request gets `429 Too Many Requests` with a `Retry-After` header. One successful key use clears that IP's count. If you lock yourself out, wait for the block to expire or connect from another address.
 

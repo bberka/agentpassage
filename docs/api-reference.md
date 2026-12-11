@@ -54,7 +54,7 @@ The server is in the shared MCP list as `apx` and is off. Turn it on with `apx t
 
 ### Tool calls
 
-`/v1/chat/completions` and `/v1/messages` pass tool definitions, tool choice, tool calls and tool results between the client and API-key or local accounts, converting between the two formats when needed. The client runs the tools. `/v1/responses` returns text only. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).
+`/v1/chat/completions`, `/v1/responses`, and `/v1/messages` pass tool definitions, tool choice, tool calls, and tool results between the client and API-key or local accounts, converting between formats when needed. The client runs the tools. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).
 
 ### `POST /v1/embeddings`
 OpenAI-compatible embeddings endpoint routed to HTTP API-key providers:

@@ -11,7 +11,6 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/pool"
 	"github.com/bberka/agentpassage/internal/privacy"
-	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/usage"
 )
@@ -39,39 +38,46 @@ func applyRouteDefaults(req backend.ChatRequest, rule config.RoutingRule) backen
 	return req
 }
 
-// buildPoolSelectRequest builds a pool.SelectRequest enriched with live quota percentages
-// and USD spend budget checks for the candidate accounts.
-func (s *Server) buildPoolSelectRequest(ctx context.Context, plan *router.Plan, sessionKey string, exclude map[string]bool) pool.SelectRequest {
-	qGroup := quota.GroupForModel(plan.Backend, plan.UpstreamModel)
-	req := pool.SelectRequest{
+// poolSelectRequest turns a resolved routing plan into a pool.SelectRequest.
+// Live quota, usage limit, USD budget, and session wait context are attached
+// by pool.Manager's SelectEnricher (enrichPoolSelectRequest) across Acquire,
+// Preview, and Explain.
+func (s *Server) poolSelectRequest(ctx context.Context, plan *router.Plan, sessionKey string, exclude map[string]bool) pool.SelectRequest {
+	return pool.SelectRequest{
 		RuleKey:                  plan.Rule.Pattern,
 		Strategy:                 plan.Rule.Strategy,
+		Backend:                  plan.Backend,
+		UpstreamModel:            plan.UpstreamModel,
 		CandidateIDs:             s.allowedCandidates(principalFromContext(ctx), plan.CandidateIDs),
 		SessionKey:               sessionKey,
 		SubscriptionWarningAcked: plan.Rule.SubscriptionWarningAcked,
 		ExcludeIDs:               exclude,
-		QuotaGroup:               qGroup,
 		QuotaThresholdPct:        plan.Rule.QuotaThresholdPct,
 	}
+}
 
-	s.mu.RLock()
-	cfg := s.cfg
-	s.mu.RUnlock()
+// enrichPoolSelectRequest is registered on pool.Manager via SetSelectEnricher
+// so Acquire, Preview, and Explain all evaluate the same live quota, usage
+// limit, 24h/30d USD budget, and session wait context.
+func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time) {
+	cfg := s.Config()
+	if cfg == nil {
+		return
+	}
 	req.WaitForResetWhenExhausted = cfg.Sessions.WaitForResetWhenExhausted
 
-	if s.quota != nil {
-		candidate := make(map[string]bool, len(plan.CandidateIDs))
-		for _, id := range plan.CandidateIDs {
+	if s.quota != nil && req.UpstreamModel != "" {
+		candidate := make(map[string]bool, len(req.CandidateIDs))
+		for _, id := range req.CandidateIDs {
 			candidate[id] = true
 		}
-		now := time.Now()
-		used := make(map[string]float64, len(plan.CandidateIDs))
+		used := make(map[string]float64, len(req.CandidateIDs))
 		var out map[string]time.Time
 		for _, aq := range s.routingQuotaReport().Accounts {
 			if !candidate[aq.AccountID] {
 				continue
 			}
-			u := aq.UsageForModel(plan.UpstreamModel, now)
+			u := aq.UsageForModel(req.UpstreamModel, now)
 			if u.HasData {
 				used[aq.AccountID] = u.UsedPct
 			}
@@ -84,12 +90,14 @@ func (s *Server) buildPoolSelectRequest(ctx context.Context, plan *router.Plan, 
 		}
 		req.QuotaUsedPct = used
 		req.QuotaExhausted = out
-		req.LimitReached = s.limitBlocks(cfg, plan, now)
+		if s.limits != nil {
+			req.LimitReached = s.limitBlocks(cfg, req.CandidateIDs, req.UpstreamModel, now)
+		}
 	}
 
 	if s.usage != nil {
 		needDay, needMonth := false, false
-		for _, id := range plan.CandidateIDs {
+		for _, id := range req.CandidateIDs {
 			if acct := cfg.FindAccount(id); acct != nil {
 				if acct.DailyBudgetUSD > 0 {
 					needDay = true
@@ -113,7 +121,7 @@ func (s *Server) buildPoolSelectRequest(ctx context.Context, plan *router.Plan, 
 				}
 			}
 			exceeded := make(map[string]bool)
-			for _, id := range plan.CandidateIDs {
+			for _, id := range req.CandidateIDs {
 				acct := cfg.FindAccount(id)
 				if acct == nil {
 					continue
@@ -131,8 +139,6 @@ func (s *Server) buildPoolSelectRequest(ctx context.Context, plan *router.Plan, 
 			}
 		}
 	}
-
-	return req
 }
 
 // StreamDirect executes a chat completion directly through the router, pool, and backend
@@ -273,7 +279,7 @@ func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (str
 		var planErr error
 
 		for attemptIdx := 0; attemptIdx < max(len(plan.CandidateIDs), 1); attemptIdx++ {
-			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, opts.Req.SessionKey, tried))
+			lease, err := s.pool.Acquire(s.poolSelectRequest(ctx, plan, opts.Req.SessionKey, tried))
 			if err != nil {
 				if pinnedPrev == "" && opts.Req.SessionKey != "" {
 					pinnedPrev = s.pool.PinnedAccountName(opts.Req.SessionKey, plan.CandidateIDs)
