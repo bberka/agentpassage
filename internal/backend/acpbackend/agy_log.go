@@ -92,7 +92,18 @@ func (w *worker) watchAgyLog(dir string, pid int, since time.Time) {
 				}
 				continue
 			}
-			f, offset, partial = opened, 0, nil
+			if st, err := opened.Stat(); err == nil && st.Size() >= offset {
+				if offset > 0 {
+					if _, err := opened.Seek(offset, io.SeekStart); err != nil {
+						_ = opened.Close()
+						continue
+					}
+				}
+			} else {
+				offset = 0
+				partial = nil
+			}
+			f = opened
 		}
 		for {
 			n, err := f.Read(buf)
