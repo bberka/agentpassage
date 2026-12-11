@@ -23,9 +23,10 @@ type fakeBackendCall struct {
 }
 
 type fakeBackend struct {
-	mu       sync.Mutex
-	calls    []fakeBackendCall
-	onStream func(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) error
+	mu         sync.Mutex
+	calls      []fakeBackendCall
+	onComplete func(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error)
+	onStream   func(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) error
 }
 
 var _ backend.Backend = (*fakeBackend)(nil)
@@ -38,7 +39,14 @@ func (f *fakeBackend) Test(_ context.Context, acct config.AccountConfig) ([]stri
 	return acct.Models, nil
 }
 
-func (f *fakeBackend) Complete(_ context.Context, _ config.AccountConfig, _ backend.ChatRequest) (*backend.ChatResponse, error) {
+func (f *fakeBackend) Complete(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest) (*backend.ChatResponse, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, fakeBackendCall{Account: acct, Req: req})
+	fn := f.onComplete
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, acct, req)
+	}
 	return &backend.ChatResponse{Content: "ok", FinishReason: "stop"}, nil
 }
 

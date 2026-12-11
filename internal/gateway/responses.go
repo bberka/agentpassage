@@ -466,7 +466,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = req.Model
 	}
-	s.recordUsageForRequest(r, model, res.account, res.backendID, status, start, u, estimated)
+	s.recordUsageForRequest(r, model, res.account, res.backendID, status, start, u, estimated, res.accountSwitch)
 	entry := logbuf.Entry{
 		Level:      logbuf.LevelInfo,
 		Kind:       "request",

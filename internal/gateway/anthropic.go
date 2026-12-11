@@ -162,7 +162,7 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 
 	msgID := fmt.Sprintf("msg_%d", time.Now().UnixNano())
-	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, resp.Usage, resp.Usage.TotalTokens == 0)
+	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, resp.Usage, resp.Usage.TotalTokens == 0, res.AccountSwitch)
 	s.logRequest(r, req.Model, acctName, http.StatusOK, start, nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":            msgID,
@@ -302,7 +302,7 @@ func (s *Server) executeAnthropicStream(w http.ResponseWriter, r *http.Request, 
 		}
 		u.CompletionTokens = outputTokens
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
-		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, u, outputTokens == 0)
+		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, u, outputTokens == 0, res.accountSwitch)
 		s.logRequest(r, res.model, res.account, http.StatusOK, start, nil)
 		return
 	}
