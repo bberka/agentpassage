@@ -10,6 +10,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/pool"
+	"github.com/bberka/agentpassage/internal/privacy"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/usage"
@@ -159,8 +160,34 @@ func (s *Server) StreamDirect(ctx context.Context, req backend.ChatRequest, cb b
 	return res.account, err
 }
 
+// streamAttempt carries the resolved route and account metadata for one
+// upstream streaming attempt.
+type streamAttempt struct {
+	Account      config.AccountConfig
+	AccountName  string
+	UsedModel    string
+	FallbackFrom string
+}
+
+// streamTurnOptions configures executeStream for a wire-format edge (ACP stdio,
+// OpenAI SSE, Anthropic SSE, or /v1/responses).
+type streamTurnOptions struct {
+	PrimaryPlan          *router.Plan
+	Project              string
+	Principal            *authPrincipal // optional; defaults to principalFromContext(ctx)
+	Req                  backend.ChatRequest
+	PrivSess             *privacy.Session // already applied to Req
+	AllowMidTurnContinue bool
+	LogFallback          bool
+	CheckPlan            func(plan *router.Plan) error // optional loop guard for fallback plans
+	Committed            func() bool                   // optional; defaults to reply text emitted
+	OnAttempt            func(attempt streamAttempt)   // optional; called before each attempt starts
+	OnChunk              func(attempt streamAttempt, ch backend.StreamChunk) error
+}
+
 // streamResult says which account and model served a turn.
 type streamResult struct {
+	attempt   streamAttempt
 	account   string
 	backendID string
 	model     string
@@ -173,11 +200,36 @@ type streamResult struct {
 // models. The caller records usage. The key in ctx, if any, limits the
 // accounts and fallback models.
 func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, project string, req backend.ChatRequest, cb backend.StreamCallback) (streamResult, error) {
-	principal := principalFromContext(ctx)
 	privSess := s.newPrivacySession()
 	req = applyPrivacyToRequest(privSess, req)
 
-	chain := s.buildModelChain(primaryPlan, project, principal)
+	res, err := s.executeStream(ctx, streamTurnOptions{
+		PrimaryPlan:          primaryPlan,
+		Project:              project,
+		Req:                  req,
+		PrivSess:             privSess,
+		AllowMidTurnContinue: true,
+		OnChunk: func(_ streamAttempt, ch backend.StreamChunk) error {
+			return cb(ch)
+		},
+	})
+	if err == nil {
+		s.recordPrivacyHeader(nil, privSess, res.model)
+	}
+	return res, err
+}
+
+// executeStream runs one streaming turn across the model fallback chain and
+// per-plan account pool, handling privacy stream restoration, mid-turn
+// continuation stitching, and pool/limit bookkeeping. Wire-format edges
+// (OpenAI SSE, Anthropic SSE, ACP stdio, /v1/responses) supply OnChunk and
+// optional lifecycle hooks.
+func (s *Server) executeStream(ctx context.Context, opts streamTurnOptions) (streamResult, error) {
+	principal := opts.Principal
+	if principal == nil {
+		principal = principalFromContext(ctx)
+	}
+	chain := s.buildModelChain(opts.PrimaryPlan, opts.Project, principal)
 	var lastErr error
 	var last streamResult
 	var emittedAny bool
@@ -186,12 +238,22 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 	var totalReplyLen int
 	var partialRaw strings.Builder
 
-	for _, plan := range chain {
+	for planIdx, plan := range chain {
+		if planIdx > 0 && opts.CheckPlan != nil {
+			if err := opts.CheckPlan(plan); err != nil {
+				continue
+			}
+		}
+		fallbackFrom := ""
+		if planIdx > 0 {
+			fallbackFrom = opts.PrimaryPlan.RequestedModel
+		}
+
 		tried := make(map[string]bool)
 		var planErr error
 
-		for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, req.SessionKey, tried))
+		for attemptIdx := 0; attemptIdx < max(len(plan.CandidateIDs), 1); attemptIdx++ {
+			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, opts.Req.SessionKey, tried))
 			if err != nil {
 				if planErr == nil {
 					planErr = err
@@ -201,13 +263,28 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 
 			acct := lease.Account
 			acctName := acct.Backend + "/" + acct.Name
-			last = streamResult{account: acctName, backendID: acct.Backend, model: plan.RequestedModel}
+			attempt := streamAttempt{
+				Account:      acct,
+				AccountName:  acctName,
+				UsedModel:    plan.RequestedModel,
+				FallbackFrom: fallbackFrom,
+			}
+			last = streamResult{
+				attempt:   attempt,
+				account:   acctName,
+				backendID: acct.Backend,
+				model:     plan.RequestedModel,
+			}
 			tried[acct.ID] = true
+
+			if opts.OnAttempt != nil {
+				opts.OnAttempt(attempt)
+			}
 
 			emittedToolCalls := false
 			var reported *backend.Usage
-			deltaRestorer := privSess.NewStreamRestorer()
-			reasonRestorer := privSess.NewStreamRestorer()
+			deltaRestorer := opts.PrivSess.NewStreamRestorer()
+			reasonRestorer := opts.PrivSess.NewStreamRestorer()
 			wrapped := func(ch backend.StreamChunk) error {
 				rawDelta := ch.Delta
 				ch.Delta = deltaRestorer.Push(ch.Delta)
@@ -234,18 +311,19 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 					totalReplyLen += len(ch.Delta)
 				}
 				if ch.Usage != nil {
-					reported = ch.Usage
+					u := *ch.Usage
+					reported = &u
 				}
 				if ch.Delta == "" && ch.Reasoning == "" && len(ch.RawACPUpdate) == 0 && len(ch.ToolCalls) == 0 && ch.FinishReason == "" && ch.Usage == nil {
 					return nil
 				}
-				return cb(ch)
+				return opts.OnChunk(attempt, ch)
 			}
 
-			acctReq := applyRouteDefaults(req, plan.Rule)
+			acctReq := applyRouteDefaults(opts.Req, plan.Rule)
 			acctReq.Model = plan.RequestedModel
 			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
-			if partialRaw.Len() > 0 {
+			if opts.AllowMidTurnContinue && partialRaw.Len() > 0 {
 				acctReq.PartialReply = partialRaw.String()
 				if acct.Kind != config.KindACP && acct.Kind != config.KindCLI {
 					msgs := make([]backend.Message, 0, len(acctReq.Messages)+2)
@@ -260,16 +338,7 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 
 			callStart := time.Now()
 			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-			var streamErr error
-			switch acct.Kind {
-			case config.KindACP:
-				streamErr = s.acpBE.Stream(ctx, acct, acctReq, wrapped)
-			case config.KindCLI:
-				streamErr = s.cliBE.Stream(ctx, acct, acctReq, wrapped)
-			default:
-				apiKey, _ := s.secrets.Get(acct.ID)
-				streamErr = s.httpBE.Stream(ctx, acct, apiKey, acctReq, wrapped)
-			}
+			streamErr := s.backendFor(acct.Kind).Stream(ctx, acct, acctReq, wrapped)
 			endAct()
 			lease.Release()
 
@@ -284,12 +353,11 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 						emittedAny = true
 						totalReplyLen += len(td)
 					}
-					_ = cb(backend.StreamChunk{Delta: td, Reasoning: tr})
+					_ = opts.OnChunk(attempt, backend.StreamChunk{Delta: td, Reasoning: tr})
 				}
 				s.pool.RecordSuccess(acct.ID)
-				s.pool.PinSession(req.SessionKey, acct.ID)
+				s.pool.PinSession(opts.Req.SessionKey, acct.ID)
 				s.pool.RecordLatency(acct.ID, time.Since(callStart).Milliseconds())
-				s.recordPrivacyHeader(nil, privSess, plan.RequestedModel)
 				last.usage, last.replyLen, last.emitted = reported, totalReplyLen, emittedAny
 				return last, nil
 			}
@@ -297,9 +365,13 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 			planErr = streamErr
 			lastErr = streamErr
 			allowFailover := s.recordFailure(ctx, acct.ID, plan, streamErr)
-			canMidTurnContinue := allowFailover && !emittedToolCalls && isRateLimitError(streamErr)
-			if emittedAny && !canMidTurnContinue {
-				last.usage, last.replyLen, last.emitted = reported, totalReplyLen, true
+			committed := emittedAny
+			if opts.Committed != nil {
+				committed = opts.Committed()
+			}
+			canMidTurnContinue := opts.AllowMidTurnContinue && allowFailover && !emittedToolCalls && isRateLimitError(streamErr)
+			if committed && !canMidTurnContinue {
+				last.usage, last.replyLen, last.emitted = reported, totalReplyLen, emittedAny
 				return last, streamErr
 			}
 			if !allowFailover {
@@ -309,20 +381,25 @@ func (s *Server) streamPlan(ctx context.Context, primaryPlan *router.Plan, proje
 				if td := deltaRestorer.Flush(); td != "" {
 					endedWithNewline = strings.HasSuffix(td, "\n")
 					totalReplyLen += len(td)
-					_ = cb(backend.StreamChunk{Delta: td})
+					_ = opts.OnChunk(attempt, backend.StreamChunk{Delta: td})
 				}
 				needSep = true
 				if s.logs != nil {
 					s.logs.Info("router", fmt.Sprintf("mid-turn quota limit on %s (%s); continuing on next account", acctName, plan.RequestedModel))
 				}
+			} else {
+				partialRaw.Reset()
 			}
 		}
 
 		if planErr != nil {
 			lastErr = planErr
 		}
-		if ctx.Err() != nil || !shouldFallbackModel(lastErr, primaryPlan.Rule) {
+		if ctx.Err() != nil || !shouldFallbackModel(lastErr, opts.PrimaryPlan.Rule) {
 			break
+		}
+		if opts.LogFallback && planIdx+1 < len(chain) && s.logs != nil {
+			s.logs.Warn("fallback", fmt.Sprintf("stream model %s failed (%s); falling back to %s", plan.RequestedModel, classifyFallbackKind(lastErr), chain[planIdx+1].RequestedModel))
 		}
 	}
 

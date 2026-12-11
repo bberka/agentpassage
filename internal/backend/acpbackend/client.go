@@ -164,6 +164,18 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 	return cmd, profileDir, nil
 }
 
+var _ backend.Backend = (*Manager)(nil)
+
+// Discover implements backend.Backend.
+func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, opts backend.DiscoverOptions) (backend.DiscoveryResult, error) {
+	return m.DiscoverAccount(ctx, acct, opts.ShouldProbe)
+}
+
+// Test implements backend.Backend.
+func (m *Manager) Test(ctx context.Context, acct config.AccountConfig) ([]string, error) {
+	return m.TestAccount(ctx, acct)
+}
+
 // TestAccount launches the ACP worker, runs initialize + session/new, and returns discovered models.
 func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([]string, error) {
 	models, _, err := m.TestAccountWithLabels(ctx, acct)

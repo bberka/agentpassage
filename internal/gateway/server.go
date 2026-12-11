@@ -68,6 +68,7 @@ type Server struct {
 	httpBE   *httpbackend.Client
 	acpBE    *acpbackend.Manager
 	cliBE    *clibackend.Manager
+	backends map[string]backend.Backend
 	logs     *logbuf.Buffer
 	usage    *usage.Tracker
 	health   *health.Checker
@@ -130,6 +131,17 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		privacy:         privacy.NewFilter(cfg.Privacy),
 		alerts:          alerts.New(cfg.Alerts),
 		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
+	}
+	s.backends = map[string]backend.Backend{
+		config.KindACP: acpMgr,
+		config.KindCLI: cliMgr,
+		config.KindAPIKey: s.httpBE.AsBackend(func(accountID string) string {
+			if s.secrets == nil {
+				return ""
+			}
+			k, _ := s.secrets.Get(accountID)
+			return k
+		}),
 	}
 	// Records the tools an existing setup already shares, once.
 	if home, err := os.UserHomeDir(); err == nil {
@@ -931,25 +943,23 @@ func (s *Server) TestAccountDiscovery(ctx context.Context, acct config.AccountCo
 	return res.Models, res.Labels, res.Efforts, err
 }
 
+func (s *Server) backendFor(kind string) backend.Backend {
+	if be, ok := s.backends[kind]; ok {
+		return be
+	}
+	return s.backends[config.KindAPIKey]
+}
+
 // DiscoverAccount runs a live connectivity test and returns discovered model IDs,
 // upstream display names, and ACP-discovered thought_level/effort options.
 // When shouldProbe is nil, ACP accounts always probe all models; otherwise
 // shouldProbe decides whether to run per-model effort switches.
 func (s *Server) DiscoverAccount(ctx context.Context, acct config.AccountConfig, shouldProbe func(models []string) bool) (backend.DiscoveryResult, error) {
-	switch acct.Kind {
-	case config.KindACP:
-		res, err := s.acpBE.DiscoverAccount(ctx, acct, shouldProbe)
-		if err == nil && shouldProbe == nil && res.EffortsComplete {
-			s.recordEffortProbe(acct.ID)
-		}
-		return res, err
-	case config.KindCLI:
-		models, err := s.cliBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	default:
-		key, _ := s.secrets.Get(acct.ID)
-		return s.httpBE.DiscoverAccount(ctx, acct, key)
+	res, err := s.backendFor(acct.Kind).Discover(ctx, acct, backend.DiscoverOptions{ShouldProbe: shouldProbe})
+	if err == nil && shouldProbe == nil && res.EffortsComplete {
+		s.recordEffortProbe(acct.ID)
 	}
+	return res, err
 }
 
 func (s *Server) shouldProbeACPEfforts(acct config.AccountConfig, discoveredModels []string) bool {
@@ -1112,22 +1122,9 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 }
 
 // DiscoverAccountWithKey is DiscoverAccount for a draft account whose key is
-// not stored yet. It lists models only; agent accounts keep the old no-probe
-// path.
+// not stored yet.
 func (s *Server) DiscoverAccountWithKey(ctx context.Context, acct config.AccountConfig, apiKey string) (backend.DiscoveryResult, error) {
-	switch acct.Kind {
-	case config.KindACP:
-		models, err := s.acpBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	case config.KindCLI:
-		models, err := s.cliBE.TestAccount(ctx, acct)
-		return backend.DiscoveryResult{Models: models}, err
-	default:
-		if apiKey == "" {
-			apiKey, _ = s.secrets.Get(acct.ID)
-		}
-		return s.httpBE.DiscoverAccount(ctx, acct, apiKey)
-	}
+	return s.backendFor(acct.Kind).Discover(ctx, acct, backend.DiscoverOptions{APIKey: apiKey})
 }
 
 type authCtxKey struct{}
@@ -1720,17 +1717,7 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 
 		callStart := time.Now()
 		endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-		var resp *backend.ChatResponse
-		var callErr error
-		switch acct.Kind {
-		case config.KindACP:
-			resp, callErr = s.acpBE.Complete(ctx, acct, acctReq)
-		case config.KindCLI:
-			resp, callErr = s.cliBE.Complete(ctx, acct, acctReq)
-		default:
-			apiKey, _ := s.secrets.Get(acct.ID)
-			resp, callErr = s.httpBE.Complete(ctx, acct, apiKey, acctReq)
-		}
+		resp, callErr := s.backendFor(acct.Kind).Complete(ctx, acct, acctReq)
 		endAct()
 		lease.Release()
 
@@ -1754,227 +1741,148 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 }
 
 func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, primaryPlan *router.Plan, project string, principal *authPrincipal, req backend.ChatRequest, privSess *privacy.Session, start time.Time) {
-	chain := s.buildModelChain(primaryPlan, project, principal)
-	var lastErr error
-	var lastAcct string
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeOpenAIError(w, http.StatusInternalServerError, "streaming_unsupported", "streaming unsupported")
 		return
 	}
 
-	for planIdx, plan := range chain {
-		if planIdx > 0 {
-			if loopErr := checkLoopGuard(r, plan); loopErr != nil {
-				continue
-			}
+	headersSent := false
+	var compID string
+	var created int64
+	var finishedSent bool
+	var toolCalls *toolStream
+
+	sendHeaders := func(attempt streamAttempt, toolsIgnored bool, sessionID string) {
+		if headersSent {
+			return
 		}
-		tried := make(map[string]bool)
-		var planErr error
-
-		for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-			lease, err := s.pool.Acquire(s.buildPoolSelectRequest(r.Context(), plan, req.SessionKey, tried))
-			if err != nil {
-				if planErr == nil {
-					planErr = err
-				}
-				break
-			}
-
-			acct := lease.Account
-			acctName := acct.Backend + "/" + acct.Name
-			lastAcct = acctName
-			tried[acct.ID] = true
-
-			headersSent := false
-			compID := fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
-			created := time.Now().Unix()
-			usedModel := plan.RequestedModel
-
-			sendHeaders := func(toolsIgnored bool, sessionID string) {
-				if headersSent {
-					return
-				}
-				headersSent = true
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("Connection", "keep-alive")
-				fallbackFrom := ""
-				if planIdx > 0 {
-					fallbackFrom = primaryPlan.RequestedModel
-				}
-				setRouteHeaders(w, acctName, usedModel, fallbackFrom, project, toolsIgnored, sessionID)
-				s.recordPrivacyHeader(w, privSess, usedModel)
-				w.WriteHeader(http.StatusOK)
-				writeSSE(w, map[string]any{
-					"id":      compID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   usedModel,
-					"choices": []map[string]any{
-						{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil},
-					},
-				})
-				flusher.Flush()
-			}
-
-			var finishedSent bool
-			var streamUsage backend.Usage
-			var outTextLen int
-			deltaRestorer := privSess.NewStreamRestorer()
-			reasonRestorer := privSess.NewStreamRestorer()
-			toolCalls := &toolStream{priv: privSess}
-			cb := func(ch backend.StreamChunk) error {
-				if ch.Delta == "" && ch.Reasoning == "" && ch.FinishReason == "" && ch.Usage == nil && len(ch.ToolCalls) == 0 {
-					return nil
-				}
-				sendHeaders(ch.ToolsIgnored, ch.SessionID)
-				restoredDelta := deltaRestorer.Push(ch.Delta)
-				restoredReason := reasonRestorer.Push(ch.Reasoning)
-				if ch.FinishReason != "" {
-					restoredDelta += deltaRestorer.Flush()
-					restoredReason += reasonRestorer.Flush()
-				}
-				delta := map[string]any{}
-				calls := toolCalls.push(ch.ToolCalls)
-				if ch.FinishReason != "" {
-					calls = append(calls, toolCalls.flush()...)
-				}
-				if len(calls) > 0 {
-					delta["tool_calls"] = calls
-				}
-				if restoredDelta != "" {
-					delta["content"] = restoredDelta
-					outTextLen += len(restoredDelta)
-				}
-				if restoredReason != "" {
-					delta["reasoning_content"] = restoredReason
-				}
-				if len(delta) == 0 && ch.FinishReason == "" && ch.Usage == nil {
-					return nil
-				}
-				var fr any = nil
-				if ch.FinishReason != "" {
-					fr = ch.FinishReason
-					finishedSent = true
-				}
-				payload := map[string]any{
-					"id":      compID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   usedModel,
-					"choices": []map[string]any{
-						{"index": 0, "delta": delta, "finish_reason": fr},
-					},
-				}
-				if ch.Usage != nil {
-					payload["usage"] = ch.Usage
-					streamUsage = *ch.Usage
-				}
-				writeSSE(w, payload)
-				flusher.Flush()
-				return nil
-			}
-
-			acctReq := applyRouteDefaults(req, plan.Rule)
-			acctReq.Model = usedModel
-			acctReq.UpstreamModel = router.ResolveAccountEffortModel(acct, plan.UpstreamModel, acctReq.ReasoningEffort)
-
-			endAct := s.beginLimitActivity(acct.ID, acctReq.UpstreamModel)
-			var streamErr error
-			switch acct.Kind {
-			case config.KindACP:
-				streamErr = s.acpBE.Stream(r.Context(), acct, acctReq, cb)
-			case config.KindCLI:
-				streamErr = s.cliBE.Stream(r.Context(), acct, acctReq, cb)
-			default:
-				apiKey, _ := s.secrets.Get(acct.ID)
-				streamErr = s.httpBE.Stream(r.Context(), acct, apiKey, acctReq, cb)
-			}
-			endAct()
-			lease.Release()
-
-			if streamErr == nil {
-				s.pool.RecordSuccess(acct.ID)
-				s.pool.PinSession(req.SessionKey, acct.ID)
-				sendHeaders(acct.Kind == config.KindACP && req.HasTools, "")
-				if tailDelta, tailReason := deltaRestorer.Flush(), reasonRestorer.Flush(); tailDelta != "" || tailReason != "" {
-					delta := map[string]any{}
-					if tailDelta != "" {
-						delta["content"] = tailDelta
-						outTextLen += len(tailDelta)
-					}
-					if tailReason != "" {
-						delta["reasoning_content"] = tailReason
-					}
-					writeSSE(w, map[string]any{
-						"id":      compID,
-						"object":  "chat.completion.chunk",
-						"created": created,
-						"model":   usedModel,
-						"choices": []map[string]any{
-							{"index": 0, "delta": delta, "finish_reason": nil},
-						},
-					})
-				}
-				if !finishedSent {
-					writeSSE(w, map[string]any{
-						"id":      compID,
-						"object":  "chat.completion.chunk",
-						"created": created,
-						"model":   usedModel,
-						"choices": []map[string]any{
-							{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},
-						},
-					})
-				}
-				_, _ = io.WriteString(w, "data: [DONE]\n\n")
-				flusher.Flush()
-				est := false
-				if streamUsage.TotalTokens == 0 {
-					streamUsage.PromptTokens = estimateMessagesTokens(req.Messages)
-					streamUsage.CompletionTokens = (outTextLen + 3) / 4
-					streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens
-					est = true
-				}
-				s.recordUsageForRequest(r, usedModel, acctName, acct.Backend, http.StatusOK, start, streamUsage, est)
-				s.logRequest(r, usedModel, acctName, http.StatusOK, start, nil)
-				return
-			}
-
-			planErr = streamErr
-			lastErr = streamErr
-			allowFailover := s.recordFailure(r.Context(), acct.ID, plan, streamErr)
-			if headersSent {
-				// Cannot retry after streaming started; report the error and close.
-				s.logRequest(r, usedModel, acctName, httpStatusFromError(streamErr), start, streamErr)
-				writeSSE(w, map[string]any{
-					"error": map[string]any{"type": "upstream_error", "message": streamErr.Error()},
-				})
-				_, _ = io.WriteString(w, "data: [DONE]\n\n")
-				flusher.Flush()
-				return
-			}
-			if !allowFailover {
-				break
-			}
-		}
-
-		if planErr != nil {
-			lastErr = planErr
-		}
-		if r.Context().Err() != nil || !shouldFallbackModel(lastErr, primaryPlan.Rule) {
-			break
-		}
-		if planIdx+1 < len(chain) && s.logs != nil {
-			s.logs.Warn("fallback", fmt.Sprintf("stream model %s failed (%s); falling back to %s", plan.RequestedModel, classifyFallbackKind(lastErr), chain[planIdx+1].RequestedModel))
-		}
+		headersSent = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		setRouteHeaders(w, attempt.AccountName, attempt.UsedModel, attempt.FallbackFrom, project, toolsIgnored, sessionID)
+		s.recordPrivacyHeader(w, privSess, attempt.UsedModel)
+		w.WriteHeader(http.StatusOK)
+		writeSSE(w, map[string]any{
+			"id":      compID,
+			"object":  "chat.completion.chunk",
+			"created": created,
+			"model":   attempt.UsedModel,
+			"choices": []map[string]any{
+				{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil},
+			},
+		})
+		flusher.Flush()
 	}
 
-	status, lastErr := finalFailure(lastErr)
-	s.logRequest(r, req.Model, lastAcct, status, start, lastErr)
-	writeOpenAIError(w, status, "backend_error", lastErr.Error())
+	res, err := s.executeStream(r.Context(), streamTurnOptions{
+		PrimaryPlan: primaryPlan,
+		Project:     project,
+		Principal:   principal,
+		Req:         req,
+		PrivSess:    privSess,
+		LogFallback: true,
+		CheckPlan:   func(plan *router.Plan) error { return checkLoopGuard(r, plan) },
+		Committed:   func() bool { return headersSent },
+		OnAttempt: func(_ streamAttempt) {
+			if !headersSent {
+				compID = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
+				created = time.Now().Unix()
+				finishedSent = false
+				toolCalls = &toolStream{priv: privSess}
+			}
+		},
+		OnChunk: func(attempt streamAttempt, ch backend.StreamChunk) error {
+			if ch.Delta == "" && ch.Reasoning == "" && ch.FinishReason == "" && ch.Usage == nil && len(ch.ToolCalls) == 0 {
+				return nil
+			}
+			sendHeaders(attempt, ch.ToolsIgnored, ch.SessionID)
+			delta := map[string]any{}
+			calls := toolCalls.push(ch.ToolCalls)
+			if ch.FinishReason != "" {
+				calls = append(calls, toolCalls.flush()...)
+			}
+			if len(calls) > 0 {
+				delta["tool_calls"] = calls
+			}
+			if ch.Delta != "" {
+				delta["content"] = ch.Delta
+			}
+			if ch.Reasoning != "" {
+				delta["reasoning_content"] = ch.Reasoning
+			}
+			if len(delta) == 0 && ch.FinishReason == "" && ch.Usage == nil {
+				return nil
+			}
+			var fr any = nil
+			if ch.FinishReason != "" {
+				fr = ch.FinishReason
+				finishedSent = true
+			}
+			payload := map[string]any{
+				"id":      compID,
+				"object":  "chat.completion.chunk",
+				"created": created,
+				"model":   attempt.UsedModel,
+				"choices": []map[string]any{
+					{"index": 0, "delta": delta, "finish_reason": fr},
+				},
+			}
+			if ch.Usage != nil {
+				payload["usage"] = ch.Usage
+			}
+			writeSSE(w, payload)
+			flusher.Flush()
+			return nil
+		},
+	})
+
+	if err == nil {
+		sendHeaders(res.attempt, res.attempt.Account.Kind == config.KindACP && req.HasTools, "")
+		if !finishedSent {
+			writeSSE(w, map[string]any{
+				"id":      compID,
+				"object":  "chat.completion.chunk",
+				"created": created,
+				"model":   res.model,
+				"choices": []map[string]any{
+					{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},
+				},
+			})
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		flusher.Flush()
+		var streamUsage backend.Usage
+		if res.usage != nil {
+			streamUsage = *res.usage
+		}
+		est := false
+		if streamUsage.TotalTokens == 0 {
+			streamUsage.PromptTokens = estimateMessagesTokens(req.Messages)
+			streamUsage.CompletionTokens = (res.replyLen + 3) / 4
+			streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens
+			est = true
+		}
+		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, streamUsage, est)
+		s.logRequest(r, res.model, res.account, http.StatusOK, start, nil)
+		return
+	}
+
+	if headersSent {
+		// Cannot retry after streaming started; report the error and close.
+		s.logRequest(r, res.model, res.account, httpStatusFromError(err), start, err)
+		writeSSE(w, map[string]any{
+			"error": map[string]any{"type": "upstream_error", "message": err.Error()},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		flusher.Flush()
+		return
+	}
+
+	status, failure := finalFailure(err)
+	s.logRequest(r, req.Model, res.account, status, start, failure)
+	writeOpenAIError(w, status, "backend_error", failure.Error())
 }
 
 func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID string, status int, start time.Time, u backend.Usage, estimated bool) {

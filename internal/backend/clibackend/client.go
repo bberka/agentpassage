@@ -116,6 +116,19 @@ func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, er
 	return cmd, profileDir, nil
 }
 
+var _ backend.Backend = (*Manager)(nil)
+
+// Discover implements backend.Backend.
+func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ backend.DiscoverOptions) (backend.DiscoveryResult, error) {
+	models, err := m.TestAccount(ctx, acct)
+	return backend.DiscoveryResult{Models: models}, err
+}
+
+// Test implements backend.Backend.
+func (m *Manager) Test(ctx context.Context, acct config.AccountConfig) ([]string, error) {
+	return m.TestAccount(ctx, acct)
+}
+
 // TestAccount verifies the CLI binary exists and fetches live models when supported (e.g. `agy models`, `opencode models`).
 func (m *Manager) TestAccount(ctx context.Context, acct config.AccountConfig) ([]string, error) {
 	desc, ok := m.registry.GetCLI(acct.Backend)
