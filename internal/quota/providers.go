@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bberka/agentpassage/internal/agylogin"
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/procutil"
@@ -902,15 +903,11 @@ var agyUsageTimeout = 12 * time.Second
 // entry and reports the host session. Tests replace it.
 var agyLoginOS = runtime.GOOS
 
-// agyProfileHasOwnLogin reports whether a profile holds agy's own token file.
+// agyProfileHasOwnLogin reports whether a profile holds a usable agy token
+// file. It is the same check that marks an account "not signed in", so an empty
+// or broken file can't let agy.exe fall back to the host's login.
 func agyProfileHasOwnLogin(profileDir string) bool {
-	for _, name := range []string{"antigravity-oauth-token", "oauth_creds.json"} {
-		path := filepath.Join(profileDir, ".gemini", "antigravity-cli", name)
-		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
-			return true
-		}
-	}
-	return false
+	return agylogin.Email(profileDir) != ""
 }
 
 // runAgyUsage runs `agy /usage` once. timedOut reports that the run was killed

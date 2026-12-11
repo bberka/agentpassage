@@ -49,6 +49,19 @@ func TestAgyUsageReportsAProfileWithoutItsOwnLoginOnWindows(t *testing.T) {
 		t.Fatalf("runAgyUsage error = %v, want a sign-in report", err)
 	}
 
+	// A token file without a usable token is no login either: agy.exe would
+	// still fall back to the host's Credential Manager entry.
+	broken := filepath.Join(pdir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := os.MkdirAll(filepath.Dir(broken), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, []byte(`{"token":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgyUsage(context.Background(), missing, acct, dataDir); err == nil || !strings.Contains(err.Error(), "no login") {
+		t.Fatalf("runAgyUsage error = %v with an empty token file, want a sign-in report", err)
+	}
+
 	writeAgyLogin(t, pdir)
 	if _, _, err := runAgyUsage(context.Background(), missing, acct, dataDir); err == nil || strings.Contains(err.Error(), "no login") {
 		t.Fatalf("runAgyUsage error = %v, want the poll to reach agy once the profile holds its own login", err)
