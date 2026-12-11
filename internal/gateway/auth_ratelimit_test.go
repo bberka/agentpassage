@@ -37,7 +37,7 @@ func authCall(s *Server, wrap func(http.HandlerFunc) http.HandlerFunc, remote, k
 func TestAuthLimiterBlocksRepeatedBadKeys(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "wrong"); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d = %d, want 401", i+1, rec.Code)
 		}
@@ -58,7 +58,7 @@ func TestAuthLimiterBlocksRepeatedBadKeys(t *testing.T) {
 func TestAuthLimiterReleasesAfterBlock(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
-	for i := 0; i < authMaxFailures; i++ {
+	for range authMaxFailures {
 		authCall(s, s.withAuth, "203.0.113.9:5000", "wrong")
 	}
 	clock = clock.Add(authBlockFor + time.Second)
@@ -70,13 +70,13 @@ func TestAuthLimiterReleasesAfterBlock(t *testing.T) {
 func TestAuthLimiterValidKeyClearsFailures(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
-	for i := 0; i < authMaxFailures-1; i++ {
+	for range authMaxFailures - 1 {
 		authCall(s, s.withAuth, "203.0.113.9:5000", "wrong")
 	}
 	if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusOK {
 		t.Fatalf("valid key = %d, want 200", rec.Code)
 	}
-	for i := 0; i < authMaxFailures-1; i++ {
+	for i := range authMaxFailures - 1 {
 		if rec := authCall(s, s.withAuth, "203.0.113.9:5000", "wrong"); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d after clear = %d, want 401", i+1, rec.Code)
 		}
@@ -86,7 +86,7 @@ func TestAuthLimiterValidKeyClearsFailures(t *testing.T) {
 func TestAdminAuthFailuresCount(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		if rec := authCall(s, s.withAdminAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusForbidden {
 			t.Fatalf("attempt %d = %d, want 403", i+1, rec.Code)
 		}
@@ -128,7 +128,7 @@ func TestAuthLimiterMapIsBounded(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	l := newAuthLimiter(func() time.Time { return clock })
 	l.maxEntries = 32
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		l.recordFailure("198.51.100." + strconv.Itoa(i))
 	}
 	l.mu.Lock()
@@ -142,7 +142,7 @@ func TestAuthLimiterMapIsBounded(t *testing.T) {
 func TestDashboardReadAuthFailuresCount(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		if rec := authCall(s, s.withDashboardReadAuth, "203.0.113.9:5000", "client-key"); rec.Code != http.StatusForbidden {
 			t.Fatalf("attempt %d = %d, want 403", i+1, rec.Code)
 		}
@@ -162,7 +162,7 @@ func TestAuthLimiterExemptsDirectLoopbackButStillBlocksProxiedClients(t *testing
 	// Direct IPv4 and IPv6 loopback should never be locked out, even after
 	// more than authMaxFailures bad attempts.
 	for _, remote := range []string{"127.0.0.1:5000", "[::1]:5000"} {
-		for i := 0; i < authMaxFailures+3; i++ {
+		for i := range authMaxFailures + 3 {
 			if rec := authCall(s, s.withDashboardReadAuth, remote, "wrong"); rec.Code != http.StatusUnauthorized {
 				t.Fatalf("%s attempt %d = %d, want 401", remote, i+1, rec.Code)
 			}
@@ -184,7 +184,7 @@ func TestAuthLimiterExemptsDirectLoopbackButStillBlocksProxiedClients(t *testing
 		h(rec, req)
 		return rec
 	}
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		if rec := callProxied("wrong"); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("proxied attempt %d = %d, want 401", i+1, rec.Code)
 		}
@@ -234,7 +234,7 @@ func TestAuthRateLimitRejectsSpoofedForwardedHeaders(t *testing.T) {
 	clock := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	s := authTestServer(&clock)
 	h := s.withAuth(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		req.RemoteAddr = "198.51.100.20:5000"
 		req.Header.Set("X-Forwarded-For", "127.0.0.1")
@@ -258,7 +258,7 @@ func TestAuthRateLimitRejectsSpoofedForwardedHeaders(t *testing.T) {
 
 	// End-to-end: a proxied client rotating leftmost XFF values is still blocked
 	// under its rightmost real IP appended by the proxy.
-	for i := 0; i < authMaxFailures; i++ {
+	for i := range authMaxFailures {
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		req.RemoteAddr = "127.0.0.1:5000"
 		req.Header.Set("X-Forwarded-For", "198.51.100."+strconv.Itoa(i+1)+", 203.0.113.77")

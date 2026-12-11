@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -376,9 +377,7 @@ func newResumeManager(t *testing.T, dataDir, capMode string, extraEnv map[string
 		"APX_TEST_RESUME_HELPER": "1",
 		"APX_TEST_RESUME_CAP":    capMode,
 	}
-	for k, v := range extraEnv {
-		env[k] = v
-	}
+	maps.Copy(env, extraEnv)
 	return mgr, config.AccountConfig{
 		ID:             "acct",
 		Name:           "acct",
@@ -540,7 +539,7 @@ func waitAgentLog(t *testing.T, logFile, prefix string) string {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		raw, _ := os.ReadFile(logFile)
-		for _, line := range strings.Split(string(raw), "\n") {
+		for line := range strings.SplitSeq(string(raw), "\n") {
 			if rest, ok := strings.CutPrefix(line, prefix); ok {
 				return strings.TrimSpace(rest)
 			}

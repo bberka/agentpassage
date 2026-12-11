@@ -102,7 +102,7 @@ func parseResponsesEvents(t *testing.T, out string) []responsesEvent {
 	t.Helper()
 	var events []responsesEvent
 	name := ""
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if n, ok := strings.CutPrefix(line, "event: "); ok {
 			name = n
 			continue

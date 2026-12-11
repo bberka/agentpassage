@@ -642,9 +642,9 @@ func parseClaudeResetTime(raw string, now time.Time) *time.Time {
 		}
 		loc = time.FixedZone("GMT"+m[1]+m[2], off)
 		s = strings.TrimSpace(s[:len(s)-len(m[0])])
-	} else if strings.HasSuffix(s, " UTC") {
+	} else if trimmed, ok := strings.CutSuffix(s, " UTC"); ok {
 		loc = time.UTC
-		s = strings.TrimSpace(strings.TrimSuffix(s, " UTC"))
+		s = strings.TrimSpace(trimmed)
 	}
 
 	layoutsWithDate := []string{

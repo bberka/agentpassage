@@ -1434,8 +1434,7 @@ func (a *App) submitAddAccount() (tea.Model, tea.Cmd) {
 		a.modelPicker = nil
 		a.modal = modalNone
 		a.setStatus(fmt.Sprintf("Added %s/%s (%d enabled / %d total models)", acct.Backend, acct.Name, len(acct.Models), len(acct.AvailableModels)), false)
-		if strings.HasPrefix(strings.ToLower(acct.ACPHarness), "system:") {
-			h := strings.TrimPrefix(strings.ToLower(acct.ACPHarness), "system:")
+		if h, ok := strings.CutPrefix(strings.ToLower(acct.ACPHarness), "system:"); ok {
 			a.promptInstallHarnessConfig(h, connect.HarnessSystemConfigPath(h))
 		}
 		return a, nil
