@@ -212,6 +212,19 @@ func TestNewGlobalSettingsInTUI(t *testing.T) {
 	if app.srv.Config().Images.PromptWriter != "" {
 		t.Fatal("Images.PromptWriter was not cleared")
 	}
+
+	// Cascade Exhausted Quota toggle (defaults to ON, toggles off and back on)
+	if !app.srv.Config().UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("CascadeExhaustedQuota should default to true")
+	}
+	app.runSetting(33)
+	if app.srv.Config().UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("CascadeExhaustedQuota did not toggle off")
+	}
+	app.runSetting(33)
+	if !app.srv.Config().UI.EffectiveCascadeExhaustedQuota() {
+		t.Fatal("CascadeExhaustedQuota did not toggle back on")
+	}
 }
 
 func TestNewAccountSettingsInTUI(t *testing.T) {

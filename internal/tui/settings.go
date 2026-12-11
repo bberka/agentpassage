@@ -15,7 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 33
+const settingsCount = 34
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -753,6 +753,15 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			}
 			return nil
 		})
+	case 33: // Toggle Cascade Exhausted Quota
+		next := !cfg.UI.EffectiveCascadeExhaustedQuota()
+		cfg.UI.CascadeExhaustedQuota = &next
+		_ = a.srv.ReloadConfig(cfg)
+		if next {
+			a.setStatus("Cascade exhausted quota: ON (shorter windows show 0% when longer window is exhausted)", false)
+		} else {
+			a.setStatus("Cascade exhausted quota: off (raw provider numbers)", false)
+		}
 	}
 	return nil
 }
@@ -872,6 +881,10 @@ func (a *App) settingsRows() []settingRow {
 	if cfg.ACP.APIKeyHarnessCommand != "" {
 		harnessCmdVal = cfg.ACP.APIKeyHarnessCommand
 	}
+	cascadeQuotaVal := "ON (zero shorter windows when exhausted)"
+	if !cfg.UI.EffectiveCascadeExhaustedQuota() {
+		cascadeQuotaVal = "off (show raw provider numbers)"
+	}
 
 	rows := []settingRow{
 		{"Port", strconv.Itoa(cfg.Server.Port), 0},
@@ -907,6 +920,7 @@ func (a *App) settingsRows() []settingRow {
 		{"API-Key Harness Account", harnessAcctVal, 30},
 		{"API-Key Harness Dir", harnessDirVal, 31},
 		{"API-Key Harness Command", harnessCmdVal, 32},
+		{"Cascade Exhausted Quota", cascadeQuotaVal, 33},
 	}
 	return rows
 }

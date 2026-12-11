@@ -87,6 +87,8 @@ type Server struct {
 	authLimiter *authLimiter
 	// lastEffortProbe tracks when each ACP account last completed an effort probe (guarded by s.mu).
 	lastEffortProbe map[string]time.Time
+	// cascadeExhaustedQuota clamps shorter quota windows to 0% left when an enclosing longer window is exhausted (guarded by s.mu).
+	cascadeExhaustedQuota bool
 
 	srv          *http.Server
 	listener     net.Listener
@@ -113,24 +115,25 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	cliMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
-		dataDir:         dataDir,
-		cfg:             cfg,
-		base:            config.Clone(cfg),
-		secrets:         sec,
-		registry:        reg,
-		router:          rtr,
-		pool:            pm,
-		httpBE:          httpbackend.New(),
-		acpBE:           acpMgr,
-		cliBE:           cliMgr,
-		logs:            logs,
-		usage:           usageTrk,
-		now:             time.Now,
-		authLimiter:     newAuthLimiter(time.Now),
-		lastEffortProbe: make(map[string]time.Time),
-		privacy:         privacy.NewFilter(cfg.Privacy),
-		alerts:          alerts.New(cfg.Alerts),
-		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
+		dataDir:               dataDir,
+		cfg:                   cfg,
+		base:                  config.Clone(cfg),
+		secrets:               sec,
+		registry:              reg,
+		router:                rtr,
+		pool:                  pm,
+		httpBE:                httpbackend.New(),
+		acpBE:                 acpMgr,
+		cliBE:                 cliMgr,
+		logs:                  logs,
+		usage:                 usageTrk,
+		now:                   time.Now,
+		authLimiter:           newAuthLimiter(time.Now),
+		lastEffortProbe:       make(map[string]time.Time),
+		cascadeExhaustedQuota: cfg.UI.EffectiveCascadeExhaustedQuota(),
+		privacy:               privacy.NewFilter(cfg.Privacy),
+		alerts:                alerts.New(cfg.Alerts),
+		cache:                 cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
 	}
 	s.backends = map[string]backend.Backend{
 		config.KindACP: acpMgr,
@@ -378,6 +381,7 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.mu.Lock()
 	s.cfg = fresh
 	s.base = config.Clone(fresh)
+	s.cascadeExhaustedQuota = fresh.UI.EffectiveCascadeExhaustedQuota()
 	// An account with no stored efforts is probed again. Both ReloadConfig and
 	// ApplyLoadedConfig come through here, including the apx acp bridge watcher.
 	for _, a := range fresh.Accounts {
@@ -618,6 +622,16 @@ func postDaemon[T any](ctx context.Context, url, key string) (out T, err error) 
 	return out, err
 }
 
+func (s *Server) applyQuotaCascade(rep quota.Report) quota.Report {
+	s.mu.RLock()
+	cascade := s.cascadeExhaustedQuota
+	s.mu.RUnlock()
+	if !cascade {
+		return rep
+	}
+	return quota.CascadeExhausted(rep)
+}
+
 // LiveQuota returns the latest subscription quota & rolling usage report.
 func (s *Server) LiveQuota() quota.Report {
 	s.mu.RLock()
@@ -625,12 +639,12 @@ func (s *Server) LiveQuota() quota.Report {
 	rq := s.remoteQuota
 	s.mu.RUnlock()
 	if attached && rq != nil {
-		return *rq
+		return s.applyQuotaCascade(*rq)
 	}
 	if s.quota == nil {
 		return quota.Report{}
 	}
-	return s.quota.Report()
+	return s.applyQuotaCascade(s.quota.Report())
 }
 
 // RefreshQuotaNow fetches fresh subscription limits (via daemon if attached, or locally).
@@ -653,7 +667,7 @@ func (s *Server) RefreshQuotaNow(ctx context.Context, accountID string) (quota.R
 		s.mu.Lock()
 		s.remoteQuota = &rep
 		s.mu.Unlock()
-		return rep, nil
+		return s.applyQuotaCascade(rep), nil
 	}
 
 	if accountID != "" {
@@ -661,10 +675,10 @@ func (s *Server) RefreshQuotaNow(ctx context.Context, accountID string) (quota.R
 			if acct.Enabled {
 				s.quota.RefreshOne(ctx, *acct)
 			}
-			return s.quota.Report(), nil
+			return s.applyQuotaCascade(s.quota.Report()), nil
 		}
 	}
-	return s.quota.RefreshAll(ctx), nil
+	return s.applyQuotaCascade(s.quota.RefreshAll(ctx)), nil
 }
 
 // LiveHealth returns the latest health check report (from daemon when attached, or local checker).
