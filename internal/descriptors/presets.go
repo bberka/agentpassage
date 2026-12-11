@@ -148,7 +148,7 @@ func presetList() []ProviderPreset {
 		},
 		{
 			ID:          "kilo-free",
-			Name:        "Kilo Gateway (free only)",
+			Name:        "Kilo (free only)",
 			BaseURL:     "https://api.kilo.ai/api/gateway",
 			AuthStyle:   config.AuthBearer,
 			Backend:     "kilo",
@@ -158,7 +158,7 @@ func presetList() []ProviderPreset {
 				"meta/muse-ember-1.1:free",
 				"nvidia/nemotron-3.5-super-vl:free",
 			},
-			FreeTier: &FreeTier{Catch: "free models may log/train; rate-limited", TrainsOnPrompts: true},
+			FreeTier: &FreeTier{Catch: "rate-limited; may train", TrainsOnPrompts: true},
 		},
 		{
 			// Checked against opencode.ai/docs/go and the public model list on 2026-11-29.

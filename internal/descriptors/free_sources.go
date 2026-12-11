@@ -74,7 +74,7 @@ var freeSources = []FreeSource{
 		Name:  "Kilo Gateway free models",
 		Kind:  FreeKindAPI,
 		Ref:   "kilo-free",
-		Catch: "free models may log/train; rate-limited",
+		Catch: "rate-limited; may train",
 		URL:   "https://kilo.ai/docs/gateway",
 	},
 	{
