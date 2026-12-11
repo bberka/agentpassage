@@ -576,7 +576,7 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 	}
 	extraEnv = append(extraEnv, sandboxEnv...)
 
-	w, err := startWorker(ctx, acct, argv, extraEnv, m)
+	w, err := startWorker(ctx, acct, argv, extraEnv, agyLogDir(acct, profileDir), m)
 	if err != nil {
 		return nil, err
 	}
@@ -661,6 +661,10 @@ type worker struct {
 	silenceMu sync.Mutex
 	silence   map[string]*backend.SilenceWatch // upstream sessionId -> active turn watch
 
+	turnMu    sync.Mutex
+	turns     map[string]context.CancelCauseFunc // upstream sessionId -> running turn
+	quotaDone map[string]bool                    // upstream sessionId -> quota retry already cancelled it
+
 	sessMu          sync.Mutex
 	sessions        map[string]*acpSession
 	permByID        map[string]string            // upstream ACP sessionId -> per-request permissionMode override
@@ -687,7 +691,7 @@ type worker struct {
 	doneCh chan struct{}
 }
 
-func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, extraEnv []string, mgr *Manager) (*worker, error) {
+func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, extraEnv []string, logDir string, mgr *Manager) (*worker, error) {
 	cmd := procutil.HideWindow(exec.Command(argv[0], argv[1:]...))
 	cmd.Env = backend.SanitizeChildEnv(os.Environ(), extraEnv, acct)
 
@@ -712,6 +716,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		}
 	}
 
+	started := time.Now()
 	w := &worker{
 		mgr:             mgr,
 		acct:            acct,
@@ -722,6 +727,8 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		streams:         make(map[string]func(json.RawMessage)),
 		replaying:       make(map[string]bool),
 		silence:         make(map[string]*backend.SilenceWatch),
+		turns:           make(map[string]context.CancelCauseFunc),
+		quotaDone:       make(map[string]bool),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
 		permHandlerByID: make(map[string]PermissionHandler),
@@ -734,6 +741,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 
 	go w.readStdout(stdout)
 	go w.readStderr(stderr)
+	go w.watchAgyLog(logDir, cmd.Process.Pid, started)
 	go func() {
 		_ = cmd.Wait()
 		w.markClosed()
@@ -930,10 +938,11 @@ var cancelWait = 5 * time.Second
 // for the agent to end the turn; cancelled says the agent ended it with stop
 // reason "cancelled", which leaves the session usable.
 func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res json.RawMessage, cancelled bool, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	w.beginTurn(params.SessionID, cancel)
+	defer w.endTurn(params.SessionID)
 	if limit := w.mgr.silenceTimeout(); limit > 0 {
-		var cancel context.CancelCauseFunc
-		ctx, cancel = context.WithCancelCause(ctx)
-		defer cancel(nil)
 		watch := backend.NewSilenceWatch(limit, func() {
 			cancel(backend.SilenceLimitError(limit))
 		})
@@ -994,6 +1003,13 @@ func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res js
 	case <-w.doneCh:
 	case <-timer.C:
 		w.abandon(id)
+	}
+	var quotaRetry *agyQuotaRetryError
+	if errors.As(cause, &quotaRetry) {
+		// The agent stopped the turn before it finished, so the session is
+		// not reusable. apx replays the history into a fresh one on the next
+		// account.
+		cancelled = false
 	}
 	return nil, cancelled, cause
 }
