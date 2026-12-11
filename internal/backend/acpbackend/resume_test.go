@@ -26,6 +26,8 @@ import (
 //   - APX_TEST_RESUME_CAP: "resume", "load" or "none"
 //   - APX_TEST_RESUME_FAIL_FILE: session/resume and session/load fail while this file exists
 //   - APX_TEST_REPLAY_ON_LOAD=1: replay old updates during session/load
+//   - APX_TEST_REPLAY_AFTER_LOAD=1: reply to session/load first, then replay
+//     the old updates
 //   - APX_TEST_RESUME_BARE=1: answer session/resume with {} and no model state
 //   - APX_TEST_RESUME_CLOSE=1: advertise session/close; a closed session cannot be resumed
 //   - APX_TEST_RESUME_HOLD_METHOD, APX_TEST_RESUME_HOLD_FILE: answer that method only once the file exists
@@ -41,6 +43,7 @@ func TestHelperResumeACPProcess(t *testing.T) {
 	failFile := os.Getenv("APX_TEST_RESUME_FAIL_FILE")
 	bare := os.Getenv("APX_TEST_RESUME_BARE") == "1"
 	replayOnLoad := os.Getenv("APX_TEST_REPLAY_ON_LOAD") == "1"
+	replayAfterLoad := os.Getenv("APX_TEST_REPLAY_AFTER_LOAD") == "1"
 	canClose := os.Getenv("APX_TEST_RESUME_CLOSE") == "1"
 	holdMethod, holdFile := os.Getenv("APX_TEST_RESUME_HOLD_METHOD"), os.Getenv("APX_TEST_RESUME_HOLD_FILE")
 	logFile := os.Getenv("APX_TEST_RESUME_LOG")
@@ -60,6 +63,40 @@ func TestHelperResumeACPProcess(t *testing.T) {
 			"update":    u,
 		})
 		writeMsg(rpcMessage{JSONRPC: "2.0", Method: "session/update", Params: params})
+	}
+
+	// replayHistory is the conversation an agent reopens with session/load.
+	// The command list comes last, so seeing it means the whole batch was read.
+	replayHistory := func(sid string) {
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate": "user_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "REPLAYED_USER"},
+		})
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "REPLAYED_AGENT"},
+		})
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "tc-old",
+			"title":         "REPLAYED_TOOL",
+		})
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate": "usage_update",
+			"used":          99999,
+			"size":          200000,
+		})
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configOptions": []map[string]any{{
+				"id":           "model",
+				"currentValue": "default",
+			}},
+		})
+		sendUpdate(sid, map[string]any{
+			"sessionUpdate":     "available_commands_update",
+			"availableCommands": []map[string]any{{"name": "compact", "description": "Compact"}},
+		})
 	}
 
 	var logMu sync.Mutex
@@ -186,24 +223,7 @@ func TestHelperResumeACPProcess(t *testing.T) {
 			mu.Unlock()
 
 			if msg.Method == "session/load" && replayOnLoad {
-				sendUpdate(p.SessionID, map[string]any{
-					"sessionUpdate": "user_message_chunk",
-					"content":       map[string]any{"type": "text", "text": "REPLAYED_USER"},
-				})
-				sendUpdate(p.SessionID, map[string]any{
-					"sessionUpdate": "agent_message_chunk",
-					"content":       map[string]any{"type": "text", "text": "REPLAYED_AGENT"},
-				})
-				sendUpdate(p.SessionID, map[string]any{
-					"sessionUpdate": "tool_call",
-					"toolCallId":    "tc-old",
-					"title":         "REPLAYED_TOOL",
-				})
-				sendUpdate(p.SessionID, map[string]any{
-					"sessionUpdate": "usage_update",
-					"used":          99999,
-					"size":          200000,
-				})
+				replayHistory(p.SessionID)
 			}
 
 			if bare {
@@ -226,6 +246,9 @@ func TestHelperResumeACPProcess(t *testing.T) {
 				},
 			})
 			answer(msg.Method, p.SessionID, rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
+			if msg.Method == "session/load" && replayAfterLoad {
+				replayHistory(p.SessionID)
+			}
 
 		case "session/set_model":
 			var p setModelParams
@@ -720,6 +743,115 @@ func TestRestartLoadDropsReplayBeforeReply(t *testing.T) {
 	if len(usage) != 1 || usage[0].PromptTokens != 10 || usage[0].CompletionTokens != 5 {
 		t.Fatalf("usage = %+v, want the new turn's only", usage)
 	}
+}
+
+// A session reopened with session/load may replay history after its reply. A
+// stream is registered before its prompt, as a turn's is, so without a window
+// that replay would be fed to the turn. Content is dropped until the prompt
+// starts; metadata still lands.
+func TestLateLoadReplayDroppedUntilPrompt(t *testing.T) {
+	mgr, acct := newResumeManager(t, t.TempDir(), "load", map[string]string{"APX_TEST_REPLAY_AFTER_LOAD": "1"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w, err := mgr.getOrStartWorker(ctx, acct, false)
+	if err != nil {
+		t.Fatalf("start the agent: %v", err)
+	}
+	cwd := t.TempDir()
+	sess, err := w.newSession(ctx, cwd, nil)
+	if err != nil {
+		t.Fatalf("open a session: %v", err)
+	}
+	defer w.closeSession(sess)
+
+	var mu sync.Mutex
+	var updates []string
+	unregister := w.registerStream(sess.id, func(raw json.RawMessage) {
+		mu.Lock()
+		updates = append(updates, string(raw))
+		mu.Unlock()
+	})
+	defer unregister()
+
+	if _, err := w.resumeSession(ctx, sess.id, cwd, nil); err != nil {
+		t.Fatalf("session/load: %v", err)
+	}
+	// The agent writes the batch after its reply, command list last.
+	waitUntil(t, "the replayed command list", func() bool {
+		w.cmdMu.Lock()
+		defer w.cmdMu.Unlock()
+		return len(w.commands[sess.id]) > 0
+	})
+
+	mu.Lock()
+	replayed := append([]string(nil), updates...)
+	mu.Unlock()
+	if len(replayed) == 0 {
+		t.Fatal("the agent's replayed metadata never reached the stream")
+	}
+	for _, raw := range replayed {
+		var u struct {
+			SessionUpdate string `json:"sessionUpdate"`
+		}
+		_ = json.Unmarshal([]byte(raw), &u)
+		switch u.SessionUpdate {
+		case "available_commands_update", "config_option_update", "current_mode_update", "usage_update":
+		default:
+			t.Fatalf("replayed content %q reached the stream before a prompt", raw)
+		}
+	}
+
+	// The first prompt closes the window, and its live output flows.
+	if _, _, err := w.prompt(ctx, sessionPromptParams{
+		SessionID: sess.id,
+		Prompt:    []promptBlock{{Type: "text", Text: "second"}},
+	}); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	waitUntil(t, "the live reply", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, raw := range updates {
+			if strings.Contains(raw, "agent_message_chunk") && strings.Contains(raw, "prompt=second") {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// The drop list is turn content only: a session/load replay may carry metadata
+// that apx has to keep taking.
+func TestTurnContentUpdate(t *testing.T) {
+	for _, kind := range []string{"agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update", "plan"} {
+		if !turnContentUpdate(json.RawMessage(`{"sessionUpdate":"` + kind + `"}`)) {
+			t.Errorf("%s is turn content, want it dropped during a replay", kind)
+		}
+	}
+	for _, kind := range []string{"available_commands_update", "config_option_update", "current_mode_update", "usage_update"} {
+		if turnContentUpdate(json.RawMessage(`{"sessionUpdate":"` + kind + `"}`)) {
+			t.Errorf("%s is metadata, want it kept during a replay", kind)
+		}
+	}
+	if !turnContentUpdate(json.RawMessage(`{"kind":"agent_message_chunk"}`)) {
+		t.Error("the kind field names an update too")
+	}
+	if turnContentUpdate(json.RawMessage(`not json`)) {
+		t.Error("an undecodable update is not turn content")
+	}
+}
+
+// waitUntil fails the test unless cond holds within ten seconds.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
 }
 
 func TestRestartWithoutCapabilityPastesHistory(t *testing.T) {

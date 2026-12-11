@@ -692,7 +692,7 @@ func TestBridgeRestartAfterCancelResumes(t *testing.T) {
 }
 
 // The agent here replays before it answers session/load, as the protocol says.
-// A replay sent after that answer is not told apart from the new turn's output.
+// A replay sent after that answer is dropped until the session takes a prompt.
 func TestBridgeRestartLoadDropsReplayBeforeReply(t *testing.T) {
 	accounts := []config.AccountConfig{resumeBridgeAccount("a1", "load", map[string]string{"APX_TEST_BRIDGE_REPLAY": "1"})}
 	firstTurnThenRestart(t, accounts, func(h *bridgeHost, agentSID string) {
