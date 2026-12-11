@@ -462,23 +462,20 @@ func (r *Router) resolveForProjectLocked(requested, project string) (*Plan, erro
 			continue
 		}
 		pref := a.EffectivePrefix()
-		if pref != "" && strings.HasPrefix(canonical, pref) {
-			upstream := strings.TrimPrefix(canonical, pref)
-			if upstream != "" {
-				return &Plan{
-					RequestedModel: requested,
-					CanonicalModel: canonical,
-					UpstreamModel:  upstream,
-					Backend:        a.Backend,
-					Rule: config.RoutingRule{
-						Pattern:  canonical,
-						Accounts: []string{a.ID},
-						Strategy: config.StrategyManual,
-					},
-					CandidateIDs: []string{a.ID},
-					IsManual:     true,
-				}, nil
-			}
+		if upstream, ok := strings.CutPrefix(canonical, pref); pref != "" && ok && upstream != "" {
+			return &Plan{
+				RequestedModel: requested,
+				CanonicalModel: canonical,
+				UpstreamModel:  upstream,
+				Backend:        a.Backend,
+				Rule: config.RoutingRule{
+					Pattern:  canonical,
+					Accounts: []string{a.ID},
+					Strategy: config.StrategyManual,
+				},
+				CandidateIDs: []string{a.ID},
+				IsManual:     true,
+			}, nil
 		}
 	}
 

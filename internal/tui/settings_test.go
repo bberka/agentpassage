@@ -333,19 +333,19 @@ func TestAllConfigSettingsCoveredByTUI(t *testing.T) {
 	}
 
 	typesToCheck := []reflect.Type{
-		reflect.TypeOf(config.ServerConfig{}),
-		reflect.TypeOf(config.UIConfig{}),
-		reflect.TypeOf(config.ACPConfig{}),
-		reflect.TypeOf(config.CatalogConfig{}),
-		reflect.TypeOf(config.HealthConfig{}),
-		reflect.TypeOf(config.PrivacyConfig{}),
-		reflect.TypeOf(config.AlertsConfig{}),
-		reflect.TypeOf(config.CacheConfig{}),
-		reflect.TypeOf(config.DecisionConfig{}),
-		reflect.TypeOf(config.SessionsConfig{}),
-		reflect.TypeOf(config.LimitsConfig{}),
-		reflect.TypeOf(config.ImagesConfig{}),
-		reflect.TypeOf(config.AccountConfig{}),
+		reflect.TypeFor[config.ServerConfig](),
+		reflect.TypeFor[config.UIConfig](),
+		reflect.TypeFor[config.ACPConfig](),
+		reflect.TypeFor[config.CatalogConfig](),
+		reflect.TypeFor[config.HealthConfig](),
+		reflect.TypeFor[config.PrivacyConfig](),
+		reflect.TypeFor[config.AlertsConfig](),
+		reflect.TypeFor[config.CacheConfig](),
+		reflect.TypeFor[config.DecisionConfig](),
+		reflect.TypeFor[config.SessionsConfig](),
+		reflect.TypeFor[config.LimitsConfig](),
+		reflect.TypeFor[config.ImagesConfig](),
+		reflect.TypeFor[config.AccountConfig](),
 	}
 
 	for _, typ := range typesToCheck {

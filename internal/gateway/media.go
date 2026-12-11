@@ -229,7 +229,7 @@ func (s *Server) executeMedia(ctx context.Context, plan *router.Plan, upstreamSu
 	client := &http.Client{Timeout: mediaTimeout(upstreamSuffix)}
 
 	for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-		lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, "", tried))
+		lease, err := s.pool.Acquire(s.poolSelectRequest(ctx, plan, "", tried))
 		if err != nil {
 			if lastErr == nil {
 				lastErr = err

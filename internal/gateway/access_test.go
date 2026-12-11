@@ -116,7 +116,7 @@ func TestResponsesStreamEvents(t *testing.T) {
 	body := `{"model":"deepseek/chat","stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]},{"role":"user","content":"hi"}]}`
 	status, out := call(t, "POST", url+"/v1/responses", "admin-key", body)
 	var events []string
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if name, ok := strings.CutPrefix(line, "event: "); ok {
 			events = append(events, name)
 		}

@@ -29,6 +29,19 @@ type Record struct {
 	CacheWriteTokens int       `json:"cache_write_tokens,omitempty"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd,omitempty"`
 	Estimated        bool      `json:"estimated,omitempty"`
+	AccountSwitched  bool      `json:"account_switched,omitempty"`
+	PrevAccount      string    `json:"prev_account,omitempty"`
+}
+
+// SwitchCacheDropMinPromptTokens is the minimum prompt token count on a
+// switched request with zero cache-read tokens to count as a switch-induced
+// prompt-cache drop.
+const SwitchCacheDropMinPromptTokens = 8000
+
+// IsSwitchCacheDrop reports whether this record represents a likely
+// account-switch-induced prompt-cache drop.
+func (r Record) IsSwitchCacheDrop() bool {
+	return r.AccountSwitched && r.PromptTokens >= SwitchCacheDropMinPromptTokens && r.CacheReadTokens == 0
 }
 
 type Bucket struct {
@@ -59,6 +72,8 @@ type AccountUsage struct {
 	CacheReadTokens  int       `json:"cache_read_tokens"`
 	CacheWriteTokens int       `json:"cache_write_tokens"`
 	CacheHitRate     float64   `json:"cache_hit_rate"`
+	AccountSwitches  int       `json:"account_switches,omitempty"`
+	SwitchCacheDrops int       `json:"switch_cache_drops,omitempty"`
 	TotalTokens      int       `json:"total_tokens"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64     `json:"avg_latency_ms"`
@@ -75,6 +90,8 @@ type ModelUsage struct {
 	CacheReadTokens  int     `json:"cache_read_tokens"`
 	CacheWriteTokens int     `json:"cache_write_tokens"`
 	CacheHitRate     float64 `json:"cache_hit_rate"`
+	AccountSwitches  int     `json:"account_switches,omitempty"`
+	SwitchCacheDrops int     `json:"switch_cache_drops,omitempty"`
 	TotalTokens      int     `json:"total_tokens"`
 	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 	AvgLatencyMs     int64   `json:"avg_latency_ms"`
@@ -125,6 +142,8 @@ type Summary struct {
 	CacheReadTokens  int       `json:"cache_read_tokens"`
 	CacheWriteTokens int       `json:"cache_write_tokens"`
 	CacheHitRate     float64   `json:"cache_hit_rate"`
+	AccountSwitches  int       `json:"account_switches,omitempty"`
+	SwitchCacheDrops int       `json:"switch_cache_drops,omitempty"`
 	TotalTokens      int       `json:"total_tokens"`
 	Tokens24h        int       `json:"tokens_24h"`
 	EstimatedCostUSD float64   `json:"estimated_cost_usd"`
@@ -547,6 +566,13 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		s.CompletionTokens += r.CompletionTokens
 		s.CacheReadTokens += r.CacheReadTokens
 		s.CacheWriteTokens += r.CacheWriteTokens
+		switchCacheDrop := r.IsSwitchCacheDrop()
+		if r.AccountSwitched {
+			s.AccountSwitches++
+			if switchCacheDrop {
+				s.SwitchCacheDrops++
+			}
+		}
 		s.TotalTokens += r.TotalTokens
 		s.EstimatedCostUSD += cost
 		totalLatMs += r.DurationMs
@@ -580,6 +606,12 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		aa.u.CompletionTokens += r.CompletionTokens
 		aa.u.CacheReadTokens += r.CacheReadTokens
 		aa.u.CacheWriteTokens += r.CacheWriteTokens
+		if r.AccountSwitched {
+			aa.u.AccountSwitches++
+			if switchCacheDrop {
+				aa.u.SwitchCacheDrops++
+			}
+		}
 		aa.u.TotalTokens += r.TotalTokens
 		aa.u.EstimatedCostUSD += cost
 		aa.latSumMs += r.DurationMs
@@ -608,6 +640,12 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		ma.u.CompletionTokens += r.CompletionTokens
 		ma.u.CacheReadTokens += r.CacheReadTokens
 		ma.u.CacheWriteTokens += r.CacheWriteTokens
+		if r.AccountSwitched {
+			ma.u.AccountSwitches++
+			if switchCacheDrop {
+				ma.u.SwitchCacheDrops++
+			}
+		}
 		ma.u.TotalTokens += r.TotalTokens
 		ma.u.EstimatedCostUSD += cost
 		ma.latSumMs += r.DurationMs

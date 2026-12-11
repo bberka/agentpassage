@@ -108,32 +108,26 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	pm := pool.NewManager(cfg.Accounts)
 	pm.SetLoginCheck(func(a []config.AccountConfig) map[string]string { return agylogin.Problems(dataDir, a) })
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
-	acpMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
-	acpMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
-	cliMgr.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
-	cliMgr.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
-		dataDir:               dataDir,
-		cfg:                   cfg,
-		base:                  config.Clone(cfg),
-		secrets:               sec,
-		registry:              reg,
-		router:                rtr,
-		pool:                  pm,
-		httpBE:                httpbackend.New(),
-		acpBE:                 acpMgr,
-		cliBE:                 cliMgr,
-		logs:                  logs,
-		usage:                 usageTrk,
-		now:                   time.Now,
-		authLimiter:           newAuthLimiter(time.Now),
-		lastEffortProbe:       make(map[string]time.Time),
-		cascadeExhaustedQuota: cfg.UI.EffectiveCascadeExhaustedQuota(),
-		privacy:               privacy.NewFilter(cfg.Privacy),
-		alerts:                alerts.New(cfg.Alerts),
-		cache:                 cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
+		dataDir:         dataDir,
+		cfg:             cfg,
+		base:            config.Clone(cfg),
+		secrets:         sec,
+		registry:        reg,
+		router:          rtr,
+		pool:            pm,
+		httpBE:          httpbackend.New(),
+		acpBE:           acpMgr,
+		cliBE:           cliMgr,
+		logs:            logs,
+		usage:           usageTrk,
+		now:             time.Now,
+		authLimiter:     newAuthLimiter(time.Now),
+		lastEffortProbe: make(map[string]time.Time),
+		alerts:          alerts.New(cfg.Alerts),
+		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
 	}
 	s.backends = map[string]backend.Backend{
 		config.KindACP: acpMgr,
@@ -157,7 +151,6 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	if err := s.httpBE.SetStateDir(dataDir); err != nil && logs != nil {
 		logs.Warn("system", err.Error())
 	}
-	s.httpBE.SetIdleAccounts(cfg.Accounts)
 	s.health = health.New(
 		func() []config.AccountConfig {
 			s.mu.RLock()
@@ -220,7 +213,6 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		s.alerts.SetErrorHook(func(err error) { logs.Warn("system", err.Error()) })
 	}
 	s.httpBE.SetHeaderHook(s.quota.RecordHTTPHeaders)
-	s.httpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
 	if logs != nil {
 		s.httpBE.SetServerLog(func(acct config.AccountConfig, message string, err error) {
 			e := logbuf.Entry{Level: logbuf.LevelInfo, Kind: "server", Account: acct.Backend + "/" + acct.Name, Message: message}
@@ -230,12 +222,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			logs.Add(e)
 		})
 	}
-	if logs != nil {
-		logs.RegisterSecret(cfg.Server.LocalKey)
-		for _, k := range cfg.Server.APIKeys {
-			logs.RegisterSecret(k.Key)
-		}
-	}
+	pm.SetSelectEnricher(s.enrichPoolSelectRequest)
 	pm.SetLoginRestoredHook(func(acct config.AccountConfig) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -270,7 +257,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		}
 		s.mu.Unlock()
 		if next != nil {
-			s.router.UpdateConfig(next)
+			s.applyRuntimeConfig(next)
 		}
 		if s.logs != nil {
 			s.logs.Warn("health", fmt.Sprintf("account %s auto-disabled: %s", accountID, reason))
@@ -285,6 +272,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			})
 		}
 	})
+	s.applyRuntimeConfig(cfg)
 	return s
 }
 
@@ -381,19 +369,11 @@ func (s *Server) installConfig(cfg *config.Config) {
 	s.mu.Lock()
 	s.cfg = fresh
 	s.base = config.Clone(fresh)
-	s.cascadeExhaustedQuota = fresh.UI.EffectiveCascadeExhaustedQuota()
 	// An account with no stored efforts is probed again. Both ReloadConfig and
 	// ApplyLoadedConfig come through here, including the apx acp bridge watcher.
 	for _, a := range fresh.Accounts {
 		if len(a.ModelEfforts) == 0 {
 			delete(s.lastEffortProbe, a.ID)
-		}
-	}
-	s.privacy = privacy.NewFilter(fresh.Privacy)
-	if s.logs != nil {
-		s.logs.RegisterSecret(fresh.Server.LocalKey)
-		for _, k := range fresh.Server.APIKeys {
-			s.logs.RegisterSecret(k.Key)
 		}
 	}
 	s.mu.Unlock()
@@ -404,20 +384,51 @@ func (s *Server) installConfig(cfg *config.Config) {
 	if s.secrets != nil {
 		s.secrets.Reload()
 	}
-	s.router.UpdateConfig(fresh)
-	s.pool.SyncAccounts(fresh.Accounts)
-	s.httpBE.SetIdleAccounts(fresh.Accounts)
-	s.acpBE.SetToolActivity(fresh.ACP.ToolActivity)
-	s.acpBE.SetSilenceTimeout(fresh.Server.AgentSilenceTimeout())
-	s.cliBE.SetSilenceTimeout(fresh.Server.AgentSilenceTimeout())
-	s.acpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
-	s.cliBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
-	s.httpBE.SetAutoCompact(fresh.Sessions.AutoCompactPercent, fresh.Sessions.AutoCompactTokens)
+	s.applyRuntimeConfig(fresh)
+}
+
+// applyRuntimeConfig propagates runtime settings from cfg to Server fields and
+// every subsystem. Used by New, installConfig, and auto-disable so all three
+// paths stay in sync.
+func (s *Server) applyRuntimeConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cascadeExhaustedQuota = cfg.UI.EffectiveCascadeExhaustedQuota()
+	s.privacy = privacy.NewFilter(cfg.Privacy)
+	s.mu.Unlock()
+
+	if s.logs != nil {
+		s.logs.RegisterSecret(cfg.Server.LocalKey)
+		for _, k := range cfg.Server.APIKeys {
+			s.logs.RegisterSecret(k.Key)
+		}
+	}
+	if s.router != nil {
+		s.router.UpdateConfig(cfg)
+	}
+	if s.pool != nil {
+		s.pool.SyncAccounts(cfg.Accounts)
+	}
+	if s.httpBE != nil {
+		s.httpBE.SetIdleAccounts(cfg.Accounts)
+		s.httpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+	}
+	if s.acpBE != nil {
+		s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
+		s.acpBE.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
+		s.acpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+	}
+	if s.cliBE != nil {
+		s.cliBE.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
+		s.cliBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+	}
 	if s.health != nil {
-		s.health.UpdateConfig(fresh.Health)
+		s.health.UpdateConfig(cfg.Health)
 	}
 	if s.alerts != nil {
-		s.alerts.UpdateConfig(fresh.Alerts)
+		s.alerts.UpdateConfig(cfg.Alerts)
 	}
 }
 
@@ -1616,7 +1627,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			backendID = acct.Backend
 		}
 		s.logRequest(r, req.Model, acctName, status, start, execErr)
-		s.recordUsageForRequest(r, req.Model, acctName, backendID, status, start, backend.Usage{}, false)
+		s.recordUsageForRequest(r, req.Model, acctName, backendID, status, start, backend.Usage{}, false, res.AccountSwitch)
 		writeOpenAIError(w, status, "backend_error", execErr.Error())
 		return
 	}
@@ -1636,7 +1647,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 		est = true
 	}
-	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, u, est)
+	s.recordUsageForRequest(r, res.UsedModel, acctName, acct.Backend, http.StatusOK, start, u, est, res.AccountSwitch)
 
 	message := map[string]any{"role": "assistant", "content": resp.Content}
 	if len(resp.ToolCalls) > 0 {
@@ -1708,21 +1719,35 @@ func (s *Server) recordPrivacyHeader(w http.ResponseWriter, sess *privacy.Sessio
 	}
 }
 
-func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req backend.ChatRequest) (*backend.ChatResponse, *config.AccountConfig, int, error) {
+func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req backend.ChatRequest) (*backend.ChatResponse, *config.AccountConfig, int, accountSwitch, error) {
 	tried := make(map[string]bool)
 	var lastAcct *config.AccountConfig
 	var lastErr error
+	var lastSwitch accountSwitch
+	var firstAcctName string
+	var pinnedPrev string
 
 	for attempt := 0; attempt < max(len(plan.CandidateIDs), 1); attempt++ {
-		lease, err := s.pool.Acquire(s.buildPoolSelectRequest(ctx, plan, req.SessionKey, tried))
+		lease, err := s.pool.Acquire(s.poolSelectRequest(ctx, plan, req.SessionKey, tried))
 		if err != nil {
-			if lastErr != nil {
-				return nil, lastAcct, httpStatusFromError(lastErr), lastErr
+			if pinnedPrev == "" && req.SessionKey != "" {
+				pinnedPrev = s.pool.PinnedAccountName(req.SessionKey, plan.CandidateIDs)
 			}
-			return nil, nil, httpStatusFromPoolError(err), err
+			if lastErr != nil {
+				return nil, lastAcct, httpStatusFromError(lastErr), lastSwitch, lastErr
+			}
+			return nil, nil, httpStatusFromPoolError(err), accountSwitch{PrevAccount: pinnedPrev}, err
 		}
 
 		acct := lease.Account
+		acctName := acct.Backend + "/" + acct.Name
+		if firstAcctName == "" {
+			firstAcctName = acctName
+		}
+		if pinnedPrev == "" && lease.PrevAccount != "" {
+			pinnedPrev = lease.PrevAccount
+		}
+		lastSwitch = resolveAccountSwitch(acctName, pinnedPrev, firstAcctName)
 		lastAcct = &acct
 		tried[acct.ID] = true
 
@@ -1739,19 +1764,19 @@ func (s *Server) executeNonStream(ctx context.Context, plan *router.Plan, req ba
 			s.pool.RecordSuccess(acct.ID)
 			s.pool.PinSession(req.SessionKey, acct.ID)
 			s.pool.RecordLatency(acct.ID, time.Since(callStart).Milliseconds())
-			return resp, &acct, http.StatusOK, nil
+			return resp, &acct, http.StatusOK, lastSwitch, nil
 		}
 
 		lastErr = callErr
 		allowFailover := s.recordFailure(ctx, acct.ID, plan, callErr)
 		if !allowFailover {
-			return nil, &acct, httpStatusFromError(callErr), callErr
+			return nil, &acct, httpStatusFromError(callErr), lastSwitch, callErr
 		}
 	}
 	if lastErr == nil {
 		lastErr = pool.ErrNoAvailableAccount
 	}
-	return nil, lastAcct, httpStatusFromError(lastErr), lastErr
+	return nil, lastAcct, httpStatusFromError(lastErr), lastSwitch, lastErr
 }
 
 func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, primaryPlan *router.Plan, project string, principal *authPrincipal, req backend.ChatRequest, privSess *privacy.Session, start time.Time) {
@@ -1878,7 +1903,7 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 			streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens
 			est = true
 		}
-		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, streamUsage, est)
+		s.recordUsageForRequest(r, res.model, res.account, res.backendID, http.StatusOK, start, streamUsage, est, res.accountSwitch)
 		s.logRequest(r, res.model, res.account, http.StatusOK, start, nil)
 		return
 	}
@@ -1899,9 +1924,13 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 	writeOpenAIError(w, status, "backend_error", failure.Error())
 }
 
-func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID string, status int, start time.Time, u backend.Usage, estimated bool) {
+func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID string, status int, start time.Time, u backend.Usage, estimated bool, sw ...accountSwitch) {
 	if s.usage == nil {
 		return
+	}
+	var switched accountSwitch
+	if len(sw) > 0 && sw[0].Switched {
+		switched = sw[0]
 	}
 	keyName := "local-admin"
 	keyID := ""
@@ -1936,6 +1965,8 @@ func (s *Server) recordUsageForRequest(r *http.Request, model, acct, backendID s
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
 		Estimated:        estimated,
+		AccountSwitched:  switched.Switched,
+		PrevAccount:      switched.PrevAccount,
 	})
 }
 

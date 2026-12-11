@@ -64,7 +64,7 @@ func TestDiscoveredDuplicateStartsOffAndStaysOffUntilUserTurnsItOn(t *testing.T)
 	if len(agent.DisabledModels) != 0 {
 		t.Fatalf("user's explicit on was overridden: DisabledModels = %v", agent.DisabledModels)
 	}
-	if !contains(agent.Models, "ollama/dolphin-llama3:8b") {
+	if !slices.Contains(agent.Models, "ollama/dolphin-llama3:8b") {
 		t.Fatalf("user's explicit on was lost: Models = %v", agent.Models)
 	}
 }
@@ -72,7 +72,7 @@ func TestDiscoveredDuplicateStartsOffAndStaysOffUntilUserTurnsItOn(t *testing.T)
 func TestDiscoveredModelWithoutDirectAccountStaysOn(t *testing.T) {
 	agent := AccountConfig{ID: "opencode-main", Name: "main", Kind: KindACP, Backend: "opencode", Enabled: true}
 	agent.MergeDiscoveredModels([]string{"ollama/dolphin-llama3:8b"}, duplicateSiblings()[:1]...)
-	if !contains(agent.Models, "ollama/dolphin-llama3:8b") || len(agent.DisabledModels) != 0 {
+	if !slices.Contains(agent.Models, "ollama/dolphin-llama3:8b") || len(agent.DisabledModels) != 0 {
 		t.Fatalf("no direct account: want on, got Models=%v Disabled=%v", agent.Models, agent.DisabledModels)
 	}
 }
@@ -86,7 +86,7 @@ func TestExistingCatalogEntriesAreNotChangedByDuplicateRule(t *testing.T) {
 		AvailableModels: []string{"ollama/dolphin-llama3:8b"},
 	}
 	agent.MergeDiscoveredModels([]string{"ollama/dolphin-llama3:8b"}, duplicateSiblings()...)
-	if !contains(agent.Models, "ollama/dolphin-llama3:8b") || len(agent.DisabledModels) != 0 {
+	if !slices.Contains(agent.Models, "ollama/dolphin-llama3:8b") || len(agent.DisabledModels) != 0 {
 		t.Fatalf("existing entry changed: Models=%v Disabled=%v", agent.Models, agent.DisabledModels)
 	}
 }
@@ -140,13 +140,4 @@ func sortedCopy(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)
 	return out
-}
-
-func contains(list []string, v string) bool {
-	for _, m := range list {
-		if m == v {
-			return true
-		}
-	}
-	return false
 }

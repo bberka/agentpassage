@@ -30,9 +30,9 @@ Set `APX_PUBLIC_URL=https://your.domain make deploy` to also check a public addr
 |---|---|
 | `cmd/apx` | CLI commands and service entry points |
 | `internal/gateway` | HTTP API, request execution, failover, alerts, host usage compatibility |
-| `internal/acpbridge` | `apx acp`: the ACP server that hosts such as T3 Code talk to, and model names |
+| `internal/acpbridge` | `apx acp`: the ACP server that hosts such as T3 Code talk to |
 | `internal/backend` | Talking to accounts: ACP, CLI and HTTP, plus attachments |
-| `internal/pool`, `internal/router` | Account selection and model resolution |
+| `internal/pool`, `internal/router` | Account selection, model resolution and model names |
 | `internal/quota`, `internal/usage`, `internal/health` | Provider limits, local usage, health probes |
 | `internal/config`, `internal/secrets`, `internal/descriptors`, `internal/filelock` | `config.toml`, keys, agent and provider presets, cross-process locks |
 | `internal/connect` | Writing other tools' configs |

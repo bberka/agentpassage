@@ -149,7 +149,7 @@ func TestSharedToolsModalSearchWidthAndReopen(t *testing.T) {
 	// Narrow 80x24 terminal: modal must still fit cleanly without overflowing width.
 	app.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	narrowView := stripANSI(app.View())
-	for _, line := range strings.Split(narrowView, "\n") {
+	for line := range strings.SplitSeq(narrowView, "\n") {
 		if len([]rune(line)) > 80 {
 			t.Fatalf("narrow view line exceeds 80 cols (%d): %q", len([]rune(line)), line)
 		}

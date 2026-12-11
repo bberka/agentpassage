@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+
+	"github.com/bberka/agentpassage/internal/router"
 )
 
 func init() {
@@ -389,10 +391,11 @@ func disconnectClaude(path string) (bool, string, error) {
 func applyPi(ctx applyContext, res *Result) error {
 	piModels := make([]map[string]any, 0, len(ctx.effectiveModels))
 	for _, id := range ctx.effectiveModels {
-		piModels = append(piModels, map[string]any{
-			"id":   id,
-			"name": ctx.labels[id],
-		})
+		var entry *router.ModelEntry
+		if m, ok := ctx.entriesByID[id]; ok {
+			entry = &m
+		}
+		piModels = append(piModels, buildPiModelEntry(id, ctx.labels[id], ctx.cfg, entry))
 	}
 	piProv := map[string]any{
 		"baseUrl": ctx.baseURL,

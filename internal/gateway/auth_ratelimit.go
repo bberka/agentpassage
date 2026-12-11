@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,13 +187,11 @@ func clientIP(r *http.Request) string {
 			return pip.String()
 		}
 	}
-	if xffs := r.Header.Values("X-Forwarded-For"); len(xffs) > 0 {
-		for j := len(xffs) - 1; j >= 0; j-- {
-			parts := strings.Split(xffs[j], ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				if pip := net.ParseIP(strings.TrimSpace(parts[i])); isForwardableClientIP(pip) {
-					return pip.String()
-				}
+	for _, xff := range slices.Backward(r.Header.Values("X-Forwarded-For")) {
+		parts := strings.Split(xff, ",")
+		for _, part := range slices.Backward(parts) {
+			if pip := net.ParseIP(strings.TrimSpace(part)); isForwardableClientIP(pip) {
+				return pip.String()
 			}
 		}
 	}

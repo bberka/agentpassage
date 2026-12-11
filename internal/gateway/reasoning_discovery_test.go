@@ -474,7 +474,7 @@ func TestAccountWideAgentKeepsDefaultAndLabelAliasEfforts(t *testing.T) {
 		t.Fatalf("bridge.Serve(init) failed: %v", err)
 	}
 	var sid string
-	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 		var m map[string]any
 		if json.Unmarshal([]byte(line), &m) == nil && m["id"] == float64(2) {
 			sid = m["result"].(map[string]any)["sessionId"].(string)
@@ -494,7 +494,7 @@ func TestAccountWideAgentKeepsDefaultAndLabelAliasEfforts(t *testing.T) {
 		b2 := acpbridge.New(srv)
 		_ = b2.Serve(context.Background(), bIn, &bOut)
 		var sID string
-		for _, line := range strings.Split(strings.TrimSpace(bOut.String()), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(bOut.String()), "\n") {
 			var m map[string]any
 			if json.Unmarshal([]byte(line), &m) == nil && m["id"] == float64(2) {
 				sID = m["result"].(map[string]any)["sessionId"].(string)

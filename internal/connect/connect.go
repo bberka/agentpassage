@@ -16,6 +16,7 @@ import (
 type applyContext struct {
 	target          Target
 	path            string
+	cfg             *config.Config
 	apply           bool
 	baseURL         string
 	anthURL         string
@@ -23,6 +24,7 @@ type applyContext struct {
 	apxBin          string
 	effectiveModels []string
 	labels          map[string]string
+	entriesByID     map[string]router.ModelEntry
 	enabledCount    int
 	loopNote        string
 }
@@ -609,6 +611,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 
 	modelIDs := make([]string, 0, len(models))
 	labels := make(map[string]string, len(models))
+	entriesByID := make(map[string]router.ModelEntry, len(models))
 	excludedSelf := 0
 	for _, m := range models {
 		if m.IsImage() || m.IsEmbedding() {
@@ -621,6 +624,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 		}
 		modelIDs = append(modelIDs, m.ID)
 		labels[m.ID] = router.Label(m)
+		entriesByID[m.ID] = m
 	}
 	enabledCount := len(modelIDs)
 	effectiveModels := modelIDs
@@ -636,6 +640,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 	ctx := applyContext{
 		target:          t,
 		path:            path,
+		cfg:             cfg,
 		apply:           apply,
 		baseURL:         baseURL,
 		anthURL:         anthURL,
@@ -643,6 +648,7 @@ func ApplyAtPath(t Target, path string, cfg *config.Config, models []router.Mode
 		apxBin:          apxBin,
 		effectiveModels: effectiveModels,
 		labels:          labels,
+		entriesByID:     entriesByID,
 		enabledCount:    enabledCount,
 		loopNote:        loopNote,
 	}

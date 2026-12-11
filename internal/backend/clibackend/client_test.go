@@ -43,7 +43,7 @@ func TestHelperCLIProcess(t *testing.T) {
 	case "silent":
 		time.Sleep(time.Hour)
 	case "chunks":
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			fmt.Printf(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"tick"}}}` + "\n")
 			time.Sleep(10 * time.Millisecond)
 		}

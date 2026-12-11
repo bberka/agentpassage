@@ -99,8 +99,15 @@ type Manager struct {
 	loginCheck      func([]config.AccountConfig) map[string]string
 	lastLoginCheck  time.Time
 	onLoginRestored func(acct config.AccountConfig)
+	selectEnricher  SelectEnricher
 	order           map[string]int // account ID -> position in the config
 }
+
+// SelectEnricher populates live routing context (quota usage/exhaustion,
+// usage limit blocks, USD budget checks, and session wait policy) on req
+// before Acquire, Preview, or Explain evaluates candidates. It is invoked
+// without holding Manager.mu.
+type SelectEnricher func(req *SelectRequest, now time.Time)
 
 func NewManager(accounts []config.AccountConfig) *Manager {
 	m := &Manager{
@@ -126,6 +133,14 @@ func (m *Manager) SetAutoDisableHook(fn func(accountID, reason string)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onAutoDisable = fn
+}
+
+// SetSelectEnricher registers an optional hook that enriches every
+// SelectRequest before Acquire, Preview, and Explain run selection.
+func (m *Manager) SetSelectEnricher(fn SelectEnricher) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.selectEnricher = fn
 }
 
 // SyncAccounts updates account configs while preserving live health counters.
@@ -235,6 +250,8 @@ func (m *Manager) isEligibleLocked(a *config.AccountConfig, st *runtimeState, qu
 type SelectRequest struct {
 	RuleKey                  string
 	Strategy                 string
+	Backend                  string // optional: upstream backend ID for quota/limit enrichment
+	UpstreamModel            string // optional: upstream model ID for quota/limit enrichment
 	CandidateIDs             []string
 	SessionKey               string
 	SubscriptionWarningAcked bool
@@ -336,6 +353,24 @@ func (m *Manager) pinnedLocked(sessionKey string, candidateIDs []string, now tim
 	return ""
 }
 
+// PinnedAccountName returns the "backend/name" label of the candidate account
+// currently pinned for sessionKey, or "" if none is pinned.
+func (m *Manager) PinnedAccountName(sessionKey string, candidateIDs []string) string {
+	if sessionKey == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pinnedID := m.pinnedLocked(sessionKey, candidateIDs, m.now())
+	if pinnedID == "" {
+		return ""
+	}
+	if a, ok := m.accounts[pinnedID]; ok {
+		return a.Backend + "/" + a.Name
+	}
+	return pinnedID
+}
+
 // quotaBlockLocked reports whether the account is out of quota for the request
 // (live quota used up, or a rate-limit cooldown) and when that ends.
 func (m *Manager) quotaBlockLocked(id string, req SelectRequest, now time.Time) (bool, time.Time) {
@@ -371,8 +406,9 @@ func sessionWaitError(name string, until, now time.Time) error {
 }
 
 type Lease struct {
-	Account config.AccountConfig
-	release func()
+	Account     config.AccountConfig
+	PrevAccount string // "backend/name" of the previously pinned session account when switched
+	release     func()
 }
 
 func (l *Lease) Release() {
@@ -382,52 +418,112 @@ func (l *Lease) Release() {
 	}
 }
 
-// Acquire picks an eligible account according to the strategy and reserves one concurrency slot.
-// Default strategy is primary-first failover. round-robin and least-busy work freely for API-key
-// accounts, and require explicit SubscriptionWarningAcked opt-in when subscription (ACP/CLI)
-// accounts are in the candidate pool.
-func (m *Manager) Acquire(req SelectRequest) (*Lease, error) {
+// prepareSelect captures the current clock and runs the optional enricher
+// without holding m.mu so callers can read external state safely.
+func (m *Manager) prepareSelect(req SelectRequest) (SelectRequest, time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.now()
+	enrich := m.selectEnricher
+	m.mu.Unlock()
 
+	if req.QuotaGroup == "" && req.Backend != "" {
+		req.QuotaGroup = quota.GroupForModel(req.Backend, req.UpstreamModel)
+	}
+	if enrich != nil {
+		enrich(&req, now)
+	}
+	return req, now
+}
+
+type selectionOutcome struct {
+	strategy     string
+	pinnedID     string
+	chosen       *config.AccountConfig
+	eligible     []*config.AccountConfig
+	usedPinned   bool
+	allExhausted bool
+	err          error
+}
+
+// selectLocked is the single selection path shared by Acquire, Preview, and
+// Explain. When mutate is false, no routing cursors or sticky entries change.
+func (m *Manager) selectLocked(req SelectRequest, now time.Time, mutate bool, note func(id, status, reason string)) selectionOutcome {
 	strategy := normalizeStrategy(req.Strategy)
+	out := selectionOutcome{strategy: strategy}
 
 	if err := m.optInCheckLocked(strategy, req); err != nil {
-		return nil, err
+		out.err = err
+		return out
 	}
 
 	pinnedID := m.pinnedLocked(req.SessionKey, req.CandidateIDs, now)
+	out.pinnedID = pinnedID
 	if pinnedID != "" && req.WaitForResetWhenExhausted {
 		if blocked, until := m.quotaBlockLocked(pinnedID, req, now); blocked {
-			return nil, sessionWaitError(m.accounts[pinnedID].Backend+"/"+m.accounts[pinnedID].Name, until, now)
+			name := pinnedID
+			if a, ok := m.accounts[pinnedID]; ok {
+				name = a.Backend + "/" + a.Name
+			}
+			out.err = sessionWaitError(name, until, now)
+			if note != nil {
+				_, _ = m.eligibleLocked(req, pinnedID, now, note)
+			}
+			return out
 		}
 	}
 
-	eligible, err := m.eligibleLocked(req, pinnedID, now, nil)
+	eligible, err := m.eligibleLocked(req, pinnedID, now, note)
 	if err != nil {
-		return nil, err
+		out.err = err
+		return out
 	}
+	out.eligible = eligible
 
-	var chosen *config.AccountConfig
+	allExhausted := true
+	for _, a := range eligible {
+		if _, exhausted := req.QuotaExhausted[a.ID]; !exhausted {
+			allExhausted = false
+			break
+		}
+	}
+	out.allExhausted = allExhausted
+
 	if pinnedID != "" && strategy != config.StrategyManual {
 		for _, a := range eligible {
 			if a.ID == pinnedID {
-				chosen = a
+				out.chosen = a
+				out.usedPinned = true
 				break
 			}
 		}
 	}
 
-	switch {
-	case chosen != nil:
+	if out.chosen != nil {
 		// An existing conversation stays on its account to keep its context.
-		if strategy == config.StrategySticky && req.SessionKey != "" {
-			m.stickyMap[req.SessionKey] = chosen.ID
+		if mutate && strategy == config.StrategySticky && req.SessionKey != "" {
+			m.stickyMap[req.SessionKey] = out.chosen.ID
 		}
-	default:
-		chosen = m.pickLocked(strategy, req, eligible, true)
+		return out
 	}
+
+	out.chosen = m.pickLocked(strategy, req, eligible, mutate)
+	return out
+}
+
+// Acquire picks an eligible account according to the strategy and reserves one concurrency slot.
+// Default strategy is primary-first failover. round-robin and least-busy work freely for API-key
+// accounts, and require explicit SubscriptionWarningAcked opt-in when subscription (ACP/CLI)
+// accounts are in the candidate pool.
+func (m *Manager) Acquire(req SelectRequest) (*Lease, error) {
+	req, now := m.prepareSelect(req)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := m.selectLocked(req, now, true, nil)
+	if out.err != nil {
+		return nil, out.err
+	}
+	chosen := out.chosen
 
 	st := m.states[chosen.ID]
 	st.inFlight++
@@ -436,10 +532,19 @@ func (m *Manager) Acquire(req SelectRequest) (*Lease, error) {
 	st.requestTimestamps = append(st.requestTimestamps, now)
 
 	acctCopy := *chosen
+	prevAccount := ""
+	if out.pinnedID != "" && out.pinnedID != chosen.ID {
+		if pa, ok := m.accounts[out.pinnedID]; ok {
+			prevAccount = pa.Backend + "/" + pa.Name
+		} else {
+			prevAccount = out.pinnedID
+		}
+	}
 	id := chosen.ID
 	released := false
 	return &Lease{
-		Account: acctCopy,
+		Account:     acctCopy,
+		PrevAccount: prevAccount,
 		release: func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -457,26 +562,15 @@ func (m *Manager) Acquire(req SelectRequest) (*Lease, error) {
 // Preview returns the account Acquire would pick for req, without counting a
 // request or moving any routing state.
 func (m *Manager) Preview(req SelectRequest) (config.AccountConfig, bool) {
+	req, now := m.prepareSelect(req)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
-	strategy := normalizeStrategy(req.Strategy)
-	if m.optInCheckLocked(strategy, req) != nil {
+
+	out := m.selectLocked(req, now, false, nil)
+	if out.err != nil || out.chosen == nil {
 		return config.AccountConfig{}, false
 	}
-	pinnedID := m.pinnedLocked(req.SessionKey, req.CandidateIDs, now)
-	eligible, err := m.eligibleLocked(req, pinnedID, now, nil)
-	if err != nil {
-		return config.AccountConfig{}, false
-	}
-	if strategy != config.StrategyManual {
-		for _, a := range eligible {
-			if a.ID == pinnedID {
-				return *a, true
-			}
-		}
-	}
-	return *m.pickLocked(strategy, req, eligible, false), true
+	return *out.chosen, true
 }
 
 // optInCheckLocked enforces the explicit ban-risk opt-in for round-robin and

@@ -54,7 +54,7 @@ The server is in the shared MCP list as `apx` and is off. Turn it on with `apx t
 
 ### Tool calls
 
-`/v1/chat/completions` and `/v1/messages` pass tool definitions, tool choice, tool calls and tool results between the client and API-key or local accounts, converting between the two formats when needed. The client runs the tools. `/v1/responses` returns text only. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).
+`/v1/chat/completions`, `/v1/responses`, and `/v1/messages` pass tool definitions, tool choice, tool calls, and tool results between the client and API-key or local accounts, converting between formats when needed. The client runs the tools. ACP and CLI accounts ignore client tools and use their own (`X-Apx-Tools-Ignored: true`).
 
 ### `POST /v1/embeddings`
 OpenAI-compatible embeddings endpoint routed to HTTP API-key providers:
@@ -100,7 +100,7 @@ Web apps on any origin can call paths under `/v1/`. apx answers the browser's `O
 - `GET /healthz`: lightweight liveness and account health summary (unauthenticated).
 - `GET /usage`: local web Usage Report Hub (unlocks with admin key).
 - `GET /admin/state`: accounts, banners, exposed model count (`models_count`, chat models only), secrets backend.
-- `GET /admin/usage?period=1h|24h|7d|30d|all`: requests, latency, effective output throughput (`avg_tok_per_sec`), estimated costs, and breakdowns by account, model, API key, and project. Token counts are split into `prompt_tokens` (input), `completion_tokens` (output), `cache_read_tokens` (prompt-cache hits) and `cache_write_tokens`, with `cache_hit_rate` as the percentage of input tokens served from the cache. `total_tokens` stays input + output.
+- `GET /admin/usage?period=1h|24h|7d|30d|all`: requests, latency, effective output throughput (`avg_tok_per_sec`), estimated costs, and breakdowns by account, model, API key, and project. Token counts are split into `prompt_tokens` (input), `completion_tokens` (output), `cache_read_tokens` (prompt-cache hits) and `cache_write_tokens`, with `cache_hit_rate` as the percentage of input tokens served from the cache. `total_tokens` stays input + output. Requests that switched accounts carry `account_switched: true` and `prev_account` in `recent`, aggregated as `account_switches` and `switch_cache_drops` (switched requests with `prompt_tokens >= 8000` and `cache_read_tokens == 0`) on the summary, `by_account`, and `by_model`.
 - `GET /admin/quota` & `POST /admin/quota/refresh`: live subscription limits, API balances, and rolling 5h/7d counts.
 - `GET /admin/health` & `POST /admin/health/check`: live account health probes.
 - `GET /admin/logs`: redacted recent request and system logs.

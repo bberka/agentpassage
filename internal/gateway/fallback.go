@@ -95,12 +95,13 @@ func (s *Server) buildModelChain(primary *router.Plan, project string, principal
 }
 
 type nonStreamResult struct {
-	Resp         *backend.ChatResponse
-	Account      *config.AccountConfig
-	UsedModel    string
-	FallbackFrom string
-	Status       int
-	Err          error
+	Resp          *backend.ChatResponse
+	Account       *config.AccountConfig
+	UsedModel     string
+	FallbackFrom  string
+	Status        int
+	Err           error
+	AccountSwitch accountSwitch
 }
 
 // executeNonStreamWithFallback executes a non-streaming request on primaryPlan (with account failover),
@@ -108,11 +109,27 @@ type nonStreamResult struct {
 func (s *Server) executeNonStreamWithFallback(ctx context.Context, primary *router.Plan, project string, principal *authPrincipal, req backend.ChatRequest) nonStreamResult {
 	chain := s.buildModelChain(primary, project, principal)
 	var last nonStreamResult
+	var priorAcct string
 	for i, pl := range chain {
 		tryReq := req
 		tryReq.Model = pl.RequestedModel
 		tryReq.UpstreamModel = pl.UpstreamModel
-		resp, acct, status, err := s.executeNonStream(ctx, pl, tryReq)
+		resp, acct, status, sw, err := s.executeNonStream(ctx, pl, tryReq)
+		if acct != nil {
+			acctName := acct.Backend + "/" + acct.Name
+			if !sw.Switched && priorAcct != "" && priorAcct != acctName {
+				sw = accountSwitch{Switched: true, PrevAccount: priorAcct}
+			}
+			if priorAcct == "" {
+				if sw.PrevAccount != "" {
+					priorAcct = sw.PrevAccount
+				} else {
+					priorAcct = acctName
+				}
+			}
+		} else if priorAcct == "" && sw.PrevAccount != "" {
+			priorAcct = sw.PrevAccount
+		}
 		if err == nil {
 			fbFrom := ""
 			if i > 0 {
@@ -122,18 +139,20 @@ func (s *Server) executeNonStreamWithFallback(ctx context.Context, primary *rout
 				}
 			}
 			return nonStreamResult{
-				Resp:         resp,
-				Account:      acct,
-				UsedModel:    pl.RequestedModel,
-				FallbackFrom: fbFrom,
-				Status:       status,
+				Resp:          resp,
+				Account:       acct,
+				UsedModel:     pl.RequestedModel,
+				FallbackFrom:  fbFrom,
+				Status:        status,
+				AccountSwitch: sw,
 			}
 		}
 		last = nonStreamResult{
-			Account:   acct,
-			UsedModel: pl.RequestedModel,
-			Status:    status,
-			Err:       err,
+			Account:       acct,
+			UsedModel:     pl.RequestedModel,
+			Status:        status,
+			Err:           err,
+			AccountSwitch: sw,
 		}
 		if ctx.Err() != nil || !shouldFallbackModel(err, primary.Rule) {
 			return last

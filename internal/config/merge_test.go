@@ -192,7 +192,7 @@ func TestMerge(t *testing.T) {
 func TestEveryStructSliceHasAnIDRule(t *testing.T) {
 	var missing []string
 	seen := map[reflect.Type]bool{}
-	walkConfigTypes(&missing, reflect.TypeOf(Config{}), seen, "Config")
+	walkConfigTypes(&missing, reflect.TypeFor[Config](), seen, "Config")
 	if len(missing) > 0 {
 		t.Fatalf("slice of struct has no id rule, so merge would replace the whole slice:\n%s", strings.Join(missing, "\n"))
 	}

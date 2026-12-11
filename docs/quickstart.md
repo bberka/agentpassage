@@ -10,9 +10,7 @@ apx status
 
 ## 2. Add accounts
 
-Open the interactive TUI with `apx` (press `enter` on a row for its actions and `?` for the keys), or add accounts via CLI:
-
-Each action in that menu shows its shortcut key on the right. The menu closes when you run one.
+Open the interactive TUI with `apx` (press `enter` on a row for its actions and `?` for the keys; each action shows its shortcut key on the right and closes the menu when run), or add accounts via CLI:
 
 ```sh
 # ACP subscription agent (isolated profile)
