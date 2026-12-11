@@ -90,6 +90,12 @@ type Server struct {
 	// cascadeExhaustedQuota clamps shorter quota windows to 0% left when an enclosing longer window is exhausted (guarded by s.mu).
 	cascadeExhaustedQuota bool
 
+	mcpHandler   http.Handler
+	mcpProbeAt   time.Time
+	mcpProbeAddr string
+	mcpProbeKey  string
+	mcpProbeOK   bool
+
 	srv          *http.Server
 	listener     net.Listener
 	running      bool
@@ -140,6 +146,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 			return k
 		}),
 	}
+	acpMgr.SetBuiltInMCP(s.BuiltInMCPTarget)
+	cliMgr.SetBuiltInMCP(s.BuiltInMCPTarget)
 	// Records the tools an existing setup already shares, once.
 	if home, err := os.UserHomeDir(); err == nil {
 		if _, err := sharing.Open(dataDir, home, cfg.Accounts); err != nil && logs != nil {
@@ -866,8 +874,124 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/images/generations", s.withAuth(s.withKeyBudget(s.handleOpenAIImages)))
 	mux.HandleFunc("POST /v1/audio/speech", s.withAuth(s.withKeyBudget(s.handleOpenAIAudioSpeech)))
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.withAuth(s.withKeyBudget(s.handleOpenAIAudioTranscriptions)))
+	mux.HandleFunc("POST /mcp", s.withAuth(s.handleMCP))
+	mux.HandleFunc("GET /mcp", s.withAuth(s.handleMCP))
+	mux.HandleFunc("DELETE /mcp", s.withAuth(s.handleMCP))
 	s.registerCLIProxyCompatRoutes(mux)
 	return withBarePaths(withCORS(mux))
+}
+
+// SetMCPHandler installs the HTTP handler for apx's built-in /mcp endpoint.
+func (s *Server) SetMCPHandler(h http.Handler) {
+	s.mu.Lock()
+	s.mcpHandler = h
+	s.mu.Unlock()
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.mcpHandler
+	s.mu.RUnlock()
+	if h == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.ServeHTTP(w, r)
+}
+
+// BuiltInMCPTarget returns the local HTTP /mcp URL and bearer token when this
+// gateway or a matching local apx daemon is serving /mcp. It returns ("", "")
+// when no HTTP /mcp endpoint is reachable so callers fall back to `apx mcp`.
+func (s *Server) BuiltInMCPTarget() (string, string) {
+	s.mu.RLock()
+	running := s.running
+	hasHandler := s.mcpHandler != nil
+	listenOn := s.listenOn
+	bind := ""
+	port := 0
+	key := ""
+	if s.cfg != nil {
+		bind = s.cfg.Server.Bind
+		port = s.cfg.Server.Port
+		key = s.cfg.Server.LocalKey
+	}
+	probeAt := s.mcpProbeAt
+	probeAddr := s.mcpProbeAddr
+	probeKey := s.mcpProbeKey
+	probeOK := s.mcpProbeOK
+	s.mu.RUnlock()
+
+	if key == "" {
+		return "", ""
+	}
+	addr := loopbackHostPort(listenOn, bind, port)
+	if addr == "" {
+		return "", ""
+	}
+	targetURL := "http://" + addr + "/mcp"
+	if running && hasHandler {
+		return targetURL, key
+	}
+
+	now := s.now()
+	if probeAddr == addr && probeKey == key && now.Sub(probeAt) < 30*time.Second {
+		if probeOK {
+			return targetURL, key
+		}
+		return "", ""
+	}
+
+	ok := probeLocalMCP(targetURL, key)
+	s.mu.Lock()
+	s.mcpProbeAt = now
+	s.mcpProbeAddr = addr
+	s.mcpProbeKey = key
+	s.mcpProbeOK = ok
+	s.mu.Unlock()
+	if ok {
+		return targetURL, key
+	}
+	return "", ""
+}
+
+func loopbackHostPort(listenOn, bind string, port int) string {
+	host, portStr := bind, ""
+	if listenOn != "" {
+		if h, p, err := net.SplitHostPort(listenOn); err == nil {
+			host, portStr = h, p
+		}
+	}
+	if portStr == "" {
+		if port <= 0 {
+			return ""
+		}
+		portStr = strconv.Itoa(port)
+	}
+	switch strings.TrimSpace(host) {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, portStr)
+}
+
+func probeLocalMCP(targetURL, bearer string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode == http.StatusOK
 }
 
 func (s *Server) Start() error {

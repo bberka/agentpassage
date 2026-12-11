@@ -37,12 +37,13 @@ type cliSession struct {
 // Manager executes direct CLI proxy requests (claude -p, codex exec, agy --print, opencode run, etc.)
 // without requiring an external ACP adapter.
 type Manager struct {
-	mu       sync.Mutex
-	dataDir  string
-	registry *descriptors.Registry
-	logs     *logbuf.Buffer
-	sessions map[string]cliSession // by "<accountID>:<sessionKey>"
-	silence  time.Duration
+	mu         sync.Mutex
+	dataDir    string
+	registry   *descriptors.Registry
+	logs       *logbuf.Buffer
+	sessions   map[string]cliSession // by "<accountID>:<sessionKey>"
+	silence    time.Duration
+	builtInMCP func() (string, string)
 
 	compactPct, compactTokens int // see SetAutoCompact
 }
@@ -78,6 +79,23 @@ func (m *Manager) silenceTimeout() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.silence
+}
+
+// SetBuiltInMCP sets a lookup for apx's HTTP /mcp endpoint (url, bearer).
+func (m *Manager) SetBuiltInMCP(fn func() (string, string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.builtInMCP = fn
+}
+
+func (m *Manager) builtInMCPTarget() (string, string) {
+	m.mu.Lock()
+	fn := m.builtInMCP
+	m.mu.Unlock()
+	if fn == nil {
+		return "", ""
+	}
+	return fn()
 }
 
 func (m *Manager) LoginCommand(acct config.AccountConfig) (*exec.Cmd, string, error) {

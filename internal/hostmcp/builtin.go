@@ -23,10 +23,21 @@ func BuiltIn() Named {
 // WithBuiltIn returns servers plus `apx mcp`, unless the user's own config
 // already has a server under that name. Keep still drops it until approved.
 func WithBuiltIn(servers map[string]server) map[string]server {
+	return WithBuiltInHTTP(servers, "", "")
+}
+
+// WithBuiltInHTTP is like WithBuiltIn, but lets Merge emit the gateway's HTTP
+// /mcp endpoint when url is non-empty and the agent accepts HTTP MCP. Existing
+// approval fingerprints remain unchanged, and agents without HTTP MCP fall back
+// to stdio `apx mcp`.
+func WithBuiltInHTTP(servers map[string]server, url, bearerToken string) map[string]server {
 	out := make(map[string]server, len(servers)+1)
 	maps.Copy(out, servers)
 	if _, taken := out[BuiltInName]; !taken {
-		out[BuiltInName] = builtIn()
+		s := builtIn()
+		s.builtInURL = url
+		s.builtInBearer = bearerToken
+		out[BuiltInName] = s
 	}
 	return out
 }

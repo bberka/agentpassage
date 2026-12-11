@@ -37,6 +37,12 @@ type server struct {
 
 	// sandboxed marks a server for an agent in a sandbox: see Sandboxed.
 	sandboxed bool
+
+	// builtInURL and builtInBearer let Merge emit the gateway's HTTP /mcp
+	// endpoint for the built-in server when the agent accepts HTTP MCP,
+	// without changing Fingerprint() or invalidating existing approvals.
+	builtInURL    string
+	builtInBearer string
 }
 
 // hostAgents lists every agent whose MCP config Load can read. An empty agent
@@ -167,6 +173,14 @@ func Merge(sent []any, servers map[string]server, caps Capabilities) []any {
 			continue
 		}
 		s := servers[name]
+		if isBuiltIn(name, s) && s.builtInURL != "" && caps.HTTP {
+			var headers map[string]string
+			if s.builtInBearer != "" {
+				headers = map[string]string{"Authorization": "Bearer " + s.builtInBearer}
+			}
+			out = append(out, map[string]any{"type": "http", "name": name, "url": s.builtInURL, "headers": pairs(headers)})
+			continue
+		}
 		if url := cmp.Or(s.URL, s.ServerURL); url != "" {
 			transport := "http"
 			if s.Type == "sse" {

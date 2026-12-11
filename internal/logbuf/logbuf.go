@@ -2,12 +2,20 @@ package logbuf
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	// DefaultMaxFileBytes caps apx.log before it is rotated to apx.log.1.
+	DefaultMaxFileBytes int64 = 10 << 20 // 10 MiB
+	// DefaultMaxBackups is the number of rotated apx.log.N files kept on disk.
+	DefaultMaxBackups = 3
 )
 
 type Level string
@@ -49,31 +57,91 @@ type Buffer struct {
 	maxEntries   int
 	secretSource func() []string
 	extraSecrets []string
+	logPath      string
 	file         *os.File
+	fileSize     int64
+	maxFileBytes int64
+	maxBackups   int
 	subs         map[int]chan Entry
 	nextSubID    int
 }
 
 func New(maxEntries int, dataDir string, secretSource func() []string) *Buffer {
+	return NewWithRotation(maxEntries, dataDir, secretSource, DefaultMaxFileBytes, DefaultMaxBackups)
+}
+
+func NewWithRotation(maxEntries int, dataDir string, secretSource func() []string, maxFileBytes int64, maxBackups int) *Buffer {
 	if maxEntries <= 0 {
 		maxEntries = 1000
+	}
+	if maxBackups < 0 {
+		maxBackups = 0
 	}
 	b := &Buffer{
 		entries:      make([]Entry, 0, maxEntries),
 		maxEntries:   maxEntries,
 		secretSource: secretSource,
+		maxFileBytes: maxFileBytes,
+		maxBackups:   maxBackups,
 		subs:         make(map[int]chan Entry),
 	}
 	if dataDir != "" {
 		logDir := filepath.Join(dataDir, "logs")
 		if err := os.MkdirAll(logDir, 0o700); err == nil {
-			f, err := os.OpenFile(filepath.Join(logDir, "apx.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-			if err == nil {
-				b.file = f
-			}
+			b.logPath = filepath.Join(logDir, "apx.log")
+			b.openOrRotateStartup()
 		}
 	}
 	return b
+}
+
+func (b *Buffer) openOrRotateStartup() {
+	if b.maxFileBytes > 0 {
+		if info, err := os.Stat(b.logPath); err == nil && info.Size() >= b.maxFileBytes {
+			b.rotateFiles()
+		}
+	}
+	b.openLogFileLocked()
+}
+
+func (b *Buffer) openLogFileLocked() {
+	f, err := os.OpenFile(b.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	b.file = f
+	if info, err := f.Stat(); err == nil {
+		b.fileSize = info.Size()
+	} else {
+		b.fileSize = 0
+	}
+}
+
+func (b *Buffer) rotateLocked() {
+	if b.file != nil {
+		_ = b.file.Close()
+		b.file = nil
+	}
+	b.rotateFiles()
+	b.openLogFileLocked()
+}
+
+func (b *Buffer) rotateFiles() {
+	if b.logPath == "" {
+		return
+	}
+	if b.maxBackups > 0 {
+		_ = os.Remove(fmt.Sprintf("%s.%d", b.logPath, b.maxBackups))
+		for i := b.maxBackups - 1; i >= 1; i-- {
+			_ = os.Rename(fmt.Sprintf("%s.%d", b.logPath, i), fmt.Sprintf("%s.%d", b.logPath, i+1))
+		}
+		if err := os.Rename(b.logPath, b.logPath+".1"); err == nil {
+			return
+		}
+	}
+	// Fallback when maxBackups == 0 or rename fails (e.g. Windows sharing
+	// violation while another apx process holds apx.log open).
+	_ = os.Truncate(b.logPath, 0)
 }
 
 func (b *Buffer) Close() error {
@@ -149,7 +217,15 @@ func (b *Buffer) Add(e Entry) {
 	}
 	if b.file != nil {
 		if raw, err := json.Marshal(e); err == nil {
-			_, _ = b.file.Write(append(raw, '\n'))
+			line := append(raw, '\n')
+			if b.maxFileBytes > 0 && b.fileSize > 0 && b.fileSize+int64(len(line)) > b.maxFileBytes {
+				b.rotateLocked()
+			}
+			if b.file != nil {
+				if n, err := b.file.Write(line); err == nil {
+					b.fileSize += int64(n)
+				}
+			}
 		}
 	}
 	// Send while still holding the lock: Unsubscribe closes a channel under the

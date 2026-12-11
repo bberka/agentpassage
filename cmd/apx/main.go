@@ -241,6 +241,7 @@ func startTUI(port int, bind string, allowRemote bool) error {
 	defer logs.Close()
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	srv.SetMCPHandler(mcpserver.New(srv))
 	if err := srv.Start(); err != nil {
 		// The port may be held by an apx daemon or service; attach the TUI to it.
 		if ok, attachErr := srv.AttachIfRunning(); !ok {
@@ -279,6 +280,7 @@ func startHeadless(port int, bind string, allowRemote bool) error {
 	}
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	srv.SetMCPHandler(mcpserver.New(srv))
 	if err := srv.Start(); err != nil {
 		return err
 	}
