@@ -1224,8 +1224,25 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// rejectInsecureRemoteAdmin writes a 403 and returns true when remote access is
+// enabled and the request reached apx over plaintext HTTP. Bearer keys must not
+// cross an untrusted network unencrypted, so this runs before authentication.
+func (s *Server) rejectInsecureRemoteAdmin(w http.ResponseWriter, r *http.Request) bool {
+	cfg := s.Config()
+	if cfg == nil || !cfg.Server.AllowRemote || isEncryptedAdminRequest(r) {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeOpenAIError(w, http.StatusForbidden, "insecure_transport",
+		"Remote admin access requires HTTPS or a local TLS proxy that forwards X-Forwarded-Proto: https. Plaintext remote requests are refused.")
+	return true
+}
+
 func (s *Server) withDashboardReadAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.rejectInsecureRemoteAdmin(w, r) {
+			return
+		}
 		ip := clientIP(r)
 		if wait, blocked := s.authBlock(ip); blocked {
 			s.blockedResponse(w, r, wait)
@@ -1249,6 +1266,9 @@ func (s *Server) withDashboardReadAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) withAdminAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.rejectInsecureRemoteAdmin(w, r) {
+			return
+		}
 		ip := clientIP(r)
 		if wait, blocked := s.authBlock(ip); blocked {
 			s.blockedResponse(w, r, wait)

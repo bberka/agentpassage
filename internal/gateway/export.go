@@ -12,7 +12,7 @@ import (
 
 func (s *Server) handleAdminExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !isEncryptedExportRequest(r) {
+	if !isEncryptedAdminRequest(r) {
 		writeOpenAIError(w, http.StatusForbidden, "insecure_transport", "Setup export requires HTTPS (or a direct loopback / SSH-forwarded connection).")
 		return
 	}
@@ -36,10 +36,10 @@ func (s *Server) handleAdminExport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bundle)
 }
 
-// isEncryptedExportRequest reports whether r arrived over TLS, over HTTPS
+// isEncryptedAdminRequest reports whether r arrived over TLS, over HTTPS
 // terminated by a local loopback proxy (Tailscale Serve, Cloudflare Tunnel,
 // Caddy/nginx), or directly from loopback (such as an SSH port forward).
-func isEncryptedExportRequest(r *http.Request) bool {
+func isEncryptedAdminRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
