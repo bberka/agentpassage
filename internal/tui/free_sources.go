@@ -81,6 +81,9 @@ func (a *App) chooseFreeSource(row descriptors.FreeSourceStatus) (tea.Model, tea
 
 // installPreview says what the install will do, before it runs.
 func installPreview(d descriptors.ACPDescriptor) string {
+	if d.ManagedCodex() {
+		return "Installs the Codex adapter for apx only with npm."
+	}
 	if cmd, err := d.ResolveInstallCommand(); err == nil && len(cmd) > 0 {
 		return "runs: " + strings.Join(cmd, " ")
 	}

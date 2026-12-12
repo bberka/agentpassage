@@ -511,10 +511,16 @@ func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 			"opus":   {"low", "medium", "high", "max"},
 			"sonnet": {"low", "high"},
 		},
+	}, {
+		ID: "codex-work", Name: "work", Kind: config.KindACP, Backend: "codex", Enabled: true, ExposeMode: config.ExposePool,
+		Models:       []string{"gpt-6.3-astra"},
+		ModelEfforts: map[string][]string{"gpt-6.3-astra": {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}},
 	}}
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	findThoughtOption := func(opts []any) map[string]any {
 		for _, raw := range opts {
@@ -559,8 +565,12 @@ func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 		if got := meta["claude/haiku"]; got["supportsReasoningEffort"] != false || got["reasoningEfforts"] != nil {
 			t.Fatalf("claude/haiku _meta = %+v, want supportsReasoningEffort false and no levels", got)
 		}
-		wantLevels := map[string][]string{"claude/opus": {"low", "medium", "high", "max"}, "claude/sonnet": {"low", "high"}}
-		wantCurrent := map[string]string{"claude/opus": "medium", "claude/sonnet": "high"}
+		wantLevels := map[string][]string{
+			"codex/gpt-6.3-astra": {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
+			"claude/opus":         {"low", "medium", "high", "max"},
+			"claude/sonnet":       {"low", "high"},
+		}
+		wantCurrent := map[string]string{"codex/gpt-6.3-astra": "medium", "claude/opus": "medium", "claude/sonnet": "high"}
 		for id, want := range wantLevels {
 			got := meta[id]
 			levels, _ := got["reasoningEfforts"].([]any)
@@ -600,6 +610,13 @@ func TestACPBridgePerModelThoughtLevelOptions(t *testing.T) {
 		}
 		if got := strings.Join(optionValues(thought), ","); got != "low,high" {
 			t.Fatalf("expected sonnet effort options low,high, got %q", got)
+		}
+
+		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":6,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"codex/gpt-6.3-astra"}}`, sid))
+		astra := readLine()["result"].(map[string]any)
+		thought = findThoughtOption(astra["configOptions"].([]any))
+		if thought == nil || strings.Join(optionValues(thought), ",") != "low,medium,high,xhigh,max,ultra,persistent" {
+			t.Fatalf("unexpected Astra thought_level: %+v", thought)
 		}
 
 		// Switching back to claude/haiku via session/set_model omits thought_level in config_option_update.

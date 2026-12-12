@@ -8,13 +8,14 @@ import (
 )
 
 var effortRank = map[string]int{
-	"minimal": 1,
-	"low":     2,
-	"medium":  3,
-	"high":    4,
-	"xhigh":   5,
-	"max":     6,
-	"ultra":   7,
+	"minimal":    1,
+	"low":        2,
+	"medium":     3,
+	"high":       4,
+	"xhigh":      5,
+	"max":        6,
+	"ultra":      7,
+	"persistent": 8,
 }
 
 // NormalizeEffort normalizes user/API effort strings into canonical levels.

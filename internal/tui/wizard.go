@@ -414,7 +414,7 @@ func (a *App) updateWelcomeModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "i":
 		if a.detectCursor >= 0 && a.detectCursor < len(items) {
 			d := items[a.detectCursor]
-			if d.Found {
+			if d.Found && d.Hint == "" {
 				a.setStatus(d.Descriptor.Name+" is already installed at "+d.BinaryPath, false)
 				return a, nil
 			}
@@ -565,7 +565,10 @@ func (a *App) viewWelcomeModal() string {
 
 		statusPlain := "○ manual"
 		statusStyle := a.styles.Muted
-		if d.Found {
+		if d.Found && d.Hint != "" {
+			statusPlain = "! legacy"
+			statusStyle = a.styles.StateWarn
+		} else if d.Found {
 			if n := existingCounts[d.Descriptor.ID]; n > 0 {
 				statusPlain = fmt.Sprintf("● installed (%d)", n)
 			} else {
@@ -612,11 +615,15 @@ func (a *App) viewWelcomeModal() string {
 		lines = append(lines, "")
 	}
 
+	installLabel := "install"
 	if a.detectCursor >= 0 && a.detectCursor < len(items) {
 		cur := items[a.detectCursor]
 		lines = append(lines, a.styles.Divider.Render(strings.Repeat("─", innerW)))
 		info := cur.Descriptor.Description
-		if cur.Hint != "" && !cur.Found {
+		if cur.Found && cur.Hint != "" {
+			info = "Legacy Codex adapter may hide models. Repair installs a private copy for apx."
+			installLabel = "repair"
+		} else if cur.Hint != "" && !cur.Found {
 			info = cur.Hint + " — " + info
 		} else if cur.Found {
 			info = "Binary: " + cur.BinaryPath
@@ -631,7 +638,7 @@ func (a *App) viewWelcomeModal() string {
 	lines = append(lines, a.styles.JoinHints(
 		a.styles.KeyHint("/", "search"),
 		a.styles.KeyHint("f", filterLabel),
-		a.styles.KeyHint("i", "install"),
+		a.styles.KeyHint("i", installLabel),
 		a.styles.KeyHint("space", "select"),
 		a.styles.KeyHint("enter", "add selected"),
 	))
@@ -747,6 +754,7 @@ func (a *App) viewLoginPromptModal() string {
 
 	var loginCmd string
 	var binMissing bool
+	var warning string
 	var binName string
 	var canInstall bool
 	var toolName string
@@ -776,6 +784,9 @@ func (a *App) viewLoginPromptModal() string {
 		loginCmd = strings.Join(desc.ExpandLogin(pdir, acct.CustomLogin), " ")
 		_, found := a.srv.Registry().FindLocalBinary(desc)
 		binMissing = !found && desc.Detect != ""
+		if len(acct.CustomCommand) == 0 {
+			warning = a.srv.Registry().AdapterWarning(acct.Backend)
+		}
 	}
 
 	var lines []string
@@ -787,7 +798,9 @@ func (a *App) viewLoginPromptModal() string {
 		lines = append(lines, "Command: "+a.styles.Muted.Render(truncate(loginCmd, innerW-10)))
 	}
 	lines = append(lines, "")
-	if binMissing {
+	if warning != "" {
+		lines = append(lines, a.styles.StateWarn.Render("Legacy Codex adapter may hide models. Repair installs a private copy."))
+	} else if binMissing {
 		lines = append(lines, a.styles.StateWarn.Render(fmt.Sprintf("Binary %q is not installed yet.", binName)))
 		if canInstall {
 			lines = append(lines, "Press 'i' to install "+toolName+" inside apx first.")
@@ -818,6 +831,9 @@ func (a *App) viewLoginPromptModal() string {
 	}
 	if hasHostLogin {
 		hints = append(hints, a.styles.KeyHint("h", "reuse host"))
+	}
+	if warning != "" {
+		hints = append(hints, a.styles.KeyHint("i", "repair"))
 	}
 	if binMissing && canInstall {
 		hints = append(hints, a.styles.KeyHint("i", "install "+binName))
@@ -1622,7 +1638,10 @@ func (a *App) viewAddAccountModal() string {
 				badgePlain := "custom"
 				badgeStyle := a.styles.Muted
 				if d.ID != "custom-acp" {
-					if _, found := a.srv.Registry().FindLocalBinary(d); found {
+					if a.srv.Registry().AdapterWarning(d.ID) != "" {
+						badgePlain = "! legacy"
+						badgeStyle = a.styles.StateWarn
+					} else if _, found := a.srv.Registry().FindLocalBinary(d); found {
 						badgePlain = "● installed"
 						badgeStyle = a.styles.StateReady
 					} else if d.CanInstall() {

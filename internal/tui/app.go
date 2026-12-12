@@ -481,6 +481,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case fetchAllModelsMsg:
 		if len(msg.errors) > 0 && msg.updatedAccounts == 0 {
 			a.setStatus("Model fetch failed: "+strings.Join(msg.errors, "; "), true)
+		} else if msg.warning != "" {
+			a.setStatus(msg.warning, true)
 		} else {
 			a.setStatus(fmt.Sprintf("Loaded %d models across %d account(s)", msg.totalModels, msg.updatedAccounts), false)
 		}
@@ -512,6 +514,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			a.srv.Pool().ClearHealth(acct.ID)
 			_ = a.srv.ReloadConfig(cfg)
+			if acct.Kind == config.KindACP && len(acct.CustomCommand) == 0 {
+				if warning := a.srv.Registry().AdapterWarning(acct.Backend); warning != "" {
+					a.setStatus(warning, true)
+					return a, nil
+				}
+			}
 			a.setStatus(fmt.Sprintf("Account %s OK (%d enabled / %d total models)", acct.Name, len(acct.Models), len(acct.AvailableModels)), false)
 		} else {
 			a.setStatus(fmt.Sprintf("Connection OK (%d models)", len(msg.models)), false)

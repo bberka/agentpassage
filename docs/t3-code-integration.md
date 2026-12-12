@@ -19,6 +19,17 @@ T3 Code runs `apx acp` through its ACP registry provider.
 - **Updates:** a running `apx acp` process keeps its binary until T3 Code restarts it.
 - **API-key tools and markup:** API-key models on `apx acp` receive workspace tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_files`, `run_command`) and MCP tools over stdio, Streamable HTTP, and SSE. Host `mcpServers` are used as sent; approved shared servers come from the user's host configs, including `apx mcp` when enabled via `apx tools on apx`. File reads/writes and commands delegate to the host's `fs/read_text_file`, `fs/write_text_file`, and `terminal/*` methods when advertised in `initialize.clientCapabilities`, with local execution in `cwd` as fallback, and emit `tool_call` / `tool_call_update` updates and `session/request_permission` prompts according to the session mode. If an API-key model still emits raw tool-call markup as text instead of structured tool calls, `session/prompt` fails with JSON-RPC error `-32000` and `toolMarkupMessage`. A fenced code block that quotes the markup is a normal answer.
 
+### Codex model discovery
+
+For standard unsandboxed Codex ACP accounts, apx sets `CODEX_PATH` to the CLI found on PATH.
+This uses the login CLI for discovery and turns. Explicit overrides and custom commands take precedence.
+Without the CLI, the adapter uses its bundled version. Older bundles can omit models and their effort levels.
+
+If apx flags the legacy Zed adapter, run `apx install codex` to install a private copy with npm.
+Restart existing ACP clients and run `apx models fetch <account>` to refresh stored levels.
+Check `models.availableModels[]._meta.reasoningEfforts` and the selected model's `thought_level` options.
+Only levels reported by the adapter should appear.
+
 ## Usage limits (CLIProxyAPI compatibility)
 
 T3 Code's Limits view reads apx as a CLIProxyAPI server through `/v0/management/*`, which needs an admin key. Handlers are in `internal/gateway/cliproxy_compat.go`.

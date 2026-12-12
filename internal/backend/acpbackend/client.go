@@ -587,6 +587,9 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 		return nil, fmt.Errorf("ACP backend %q has no command configured", acct.Backend)
 	}
 
+	if desc.ManagedCodex() {
+		extraEnv = codexCLIEnv(acct, extraEnv)
+	}
 	launch := launchSum(argv, extraEnv, hostTools, sandboxKey(acct))
 	if len(left) > 0 && m.logs != nil {
 		m.logs.Warn("acp", fmt.Sprintf("sandbox of %s/%s: not shared, because it would open the sandbox: %s", acct.Backend, acct.Name, strings.Join(left, ", ")))
@@ -612,6 +615,25 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 	m.workers[acct.ID] = w
 	m.mu.Unlock()
 	return w, nil
+}
+
+// Use the login CLI for model discovery and turns. The adapter can bundle an
+// older Codex that lacks newer models and their reasoning levels.
+func codexCLIEnv(acct config.AccountConfig, env []string) []string {
+	if acct.Sandbox != "" || len(acct.CustomCommand) > 0 || os.Getenv("CODEX_PATH") != "" {
+		return env
+	}
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, "CODEX_PATH") {
+			return env
+		}
+	}
+	path, err := exec.LookPath("codex")
+	if err != nil {
+		return env
+	}
+	return append(env, "CODEX_PATH="+path)
 }
 
 // launchSum identifies how an agent process was started: its command,

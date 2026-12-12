@@ -23,6 +23,7 @@ type fetchModelsMsg struct {
 }
 
 type fetchAllModelsMsg struct {
+	warning         string
 	updatedAccounts int
 	totalModels     int
 	errors          []string
@@ -372,6 +373,7 @@ func (a *App) fetchModelsCmd(accountID string, acct config.AccountConfig, apiKey
 func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 	return func() tea.Msg {
 		cfg := a.srv.Config()
+		var warning string
 		updated := 0
 		total := 0
 		var errs []string
@@ -381,6 +383,9 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if acct.Kind == config.KindACP && len(acct.CustomCommand) == 0 && warning == "" {
+				warning = a.srv.Registry().AdapterWarning(acct.Backend)
+			}
 			res, err := a.srv.DiscoverAccount(ctx, *acct, nil)
 			cancel()
 			if err != nil {
@@ -413,7 +418,7 @@ func (a *App) fetchAllAccountsModelsCmd() tea.Cmd {
 		if updated > 0 {
 			_ = a.srv.ReloadConfig(cfg)
 		}
-		return fetchAllModelsMsg{updatedAccounts: updated, totalModels: total, errors: errs}
+		return fetchAllModelsMsg{warning: warning, updatedAccounts: updated, totalModels: total, errors: errs}
 	}
 }
 

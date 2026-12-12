@@ -357,6 +357,8 @@ func formatEffortLabel(eff string) string {
 		return "Max"
 	case "ultra":
 		return "Ultra"
+	case "persistent":
+		return "Persistent"
 	default:
 		return eff
 	}
