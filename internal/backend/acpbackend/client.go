@@ -589,6 +589,7 @@ func (m *Manager) getOrStartWorker(ctx context.Context, acct config.AccountConfi
 
 	if desc.ManagedCodex() {
 		extraEnv = codexCLIEnv(acct, extraEnv)
+		extraEnv = codexModeEnv(acct, extraEnv)
 	}
 	launch := launchSum(argv, extraEnv, hostTools, sandboxKey(acct))
 	if len(left) > 0 && m.logs != nil {
@@ -636,6 +637,22 @@ func codexCLIEnv(acct config.AccountConfig, env []string) []string {
 	return append(env, "CODEX_PATH="+path)
 }
 
+// codexModeEnv starts @agentclientprotocol/codex-acp in full-access mode when
+// the account is configured for auto-approve, instead of its default "agent"
+// mode (which enables Guardian auto-review and overrides config.toml).
+func codexModeEnv(acct config.AccountConfig, env []string) []string {
+	if acct.PermissionMode != config.PermAutoApprove || os.Getenv("INITIAL_AGENT_MODE") != "" {
+		return env
+	}
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, "INITIAL_AGENT_MODE") {
+			return env
+		}
+	}
+	return append(env, "INITIAL_AGENT_MODE=agent-full-access")
+}
+
 // launchSum identifies how an agent process was started: its command,
 // environment, MCP access and sandbox settings. A stored session is resumed
 // only in a process started the same way.
@@ -670,6 +687,7 @@ type acpSession struct {
 	currentMode      string
 	availableModels  []string
 	availableEfforts []string
+	availableModes   []string
 	hasDefaultEffort bool
 	modelLabels      map[string]string
 
@@ -1467,6 +1485,28 @@ func (w *worker) buildSession(sid, cwd string, res sessionNewResult) *acpSession
 		}
 	}
 
+	seenModes := make(map[string]bool)
+	addMode := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seenModes[id] {
+			seenModes[id] = true
+			s.availableModes = append(s.availableModes, id)
+		}
+	}
+	var collectModeValues func(opts []configOptionValue)
+	collectModeValues = func(opts []configOptionValue) {
+		for _, v := range opts {
+			if len(v.Options) > 0 {
+				collectModeValues(v.Options)
+			}
+			if v.Value != "" {
+				addMode(v.Value)
+			} else if v.ID != "" {
+				addMode(v.ID)
+			}
+		}
+	}
+
 	cfgOpts := res.ConfigOptions
 	if len(cfgOpts) == 0 {
 		if latest, ok := w.takeConfigOptions(s.id); ok {
@@ -1487,6 +1527,15 @@ func (w *worker) buildSession(sid, cwd string, res sessionNewResult) *acpSession
 		if strings.EqualFold(opt.Category, "mode") || strings.EqualFold(opt.ID, "mode") {
 			s.modeConfigID = opt.ID
 			s.currentMode = strings.TrimSpace(opt.CurrentValue)
+			collectModeValues(opt.Options)
+		}
+	}
+	if res.Modes != nil {
+		if s.currentMode == "" {
+			s.currentMode = strings.TrimSpace(res.Modes.CurrentModeID)
+		}
+		for _, m := range res.Modes.AvailableModes {
+			addMode(m.ID)
 		}
 	}
 	if res.Models != nil {
@@ -1944,36 +1993,39 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 		w.sessMu.Unlock()
 	}
 
+	effectivePerm := w.account().PermissionMode
 	w.sessMu.Lock()
 	switch {
 	case req.PermissionMode != "":
 		w.permByID[sess.id] = req.PermissionMode
+		effectivePerm = req.PermissionMode
 	case req.HostDecidesPermissions && (!w.account().PermissionModeExplicit || w.account().PermissionMode == config.PermDeny):
 		// No host mode and no account override: ask the host. An account left on
 		// deny asks too, so a refusal comes from the host that can approve it
 		// (Full access answers for itself) and not from a silent reject.
 		w.permByID[sess.id] = config.PermAsk
+		effectivePerm = config.PermAsk
 	}
 	if req.PermissionHandler != nil {
 		w.permHandlerByID[sess.id] = req.PermissionHandler
 	}
 	w.sessMu.Unlock()
 
-	if acpMode != "" && !strings.EqualFold(acpMode, sess.currentMode) {
+	if targetMode := resolveUpstreamMode(sess, acpMode, effectivePerm); targetMode != "" && !strings.EqualFold(targetMode, sess.currentMode) {
 		if sess.modeConfigID != "" {
 			if _, err := w.call(ctx, "session/set_config_option", setConfigOptionParams{
 				SessionID: sess.id,
 				ConfigID:  sess.modeConfigID,
-				Value:     acpMode,
+				Value:     targetMode,
 			}); err == nil {
-				sess.currentMode = acpMode
+				sess.currentMode = targetMode
 			}
 		} else {
 			if _, err := w.call(ctx, "session/set_mode", map[string]string{
 				"sessionId": sess.id,
-				"modeId":    acpMode,
+				"modeId":    targetMode,
 			}); err == nil {
-				sess.currentMode = acpMode
+				sess.currentMode = targetMode
 			}
 		}
 	}
@@ -1998,6 +2050,60 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 		}
 	}
 	return sess, reused, nil
+}
+
+// resolveUpstreamMode maps an apx ACP mode (or account permission mode) to an
+// upstream agent's advertised mode ID. Agents like codex-acp use different IDs
+// (such as "agent-full-access" instead of "bypassPermissions") and default to
+// "agent" (Guardian auto-review) unless explicitly switched.
+func resolveUpstreamMode(sess *acpSession, acpMode, permMode string) string {
+	match := func(candidates ...string) string {
+		for _, want := range candidates {
+			for _, avail := range sess.availableModes {
+				if strings.EqualFold(avail, want) {
+					return avail
+				}
+			}
+		}
+		return ""
+	}
+	if acpMode != "" {
+		if len(sess.availableModes) == 0 {
+			return acpMode
+		}
+		if exact := match(acpMode); exact != "" {
+			return exact
+		}
+		switch strings.ToLower(strings.TrimSpace(acpMode)) {
+		case "bypasspermissions", "bypass", "full-access", "full_access":
+			if m := match("bypassPermissions", "agent-full-access", "full-access", "full_access"); m != "" {
+				return m
+			}
+		case "auto":
+			if m := match("auto", "agent-full-access", "bypassPermissions", "full-access"); m != "" {
+				return m
+			}
+		case "acceptedits", "accept-edits", "auto-accept-edits":
+			if m := match("acceptEdits", "workspace-write"); m != "" {
+				return m
+			}
+		case "default":
+			if m := match("default", "workspace-write"); m != "" {
+				return m
+			}
+		case "plan":
+			if m := match("plan", "read-only"); m != "" {
+				return m
+			}
+		}
+		return acpMode
+	}
+	if permMode == config.PermAutoApprove && strings.EqualFold(sess.currentMode, "agent") {
+		if m := match("agent-full-access"); m != "" {
+			return m
+		}
+	}
+	return ""
 }
 
 func normalizeRPCID(raw json.RawMessage) string {
