@@ -376,7 +376,7 @@ func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collaps
 		return lbl
 	}
 	if collapsedEfforts {
-		for _, eff := range []string{"high", "medium", "low", "xhigh", "max", "ultra"} {
+		for _, eff := range []string{"high", "medium", "low", "xhigh", "max", "ultra", "persistent"} {
 			for _, cand := range []string{modelID + "-" + eff, modelID + "[" + eff + "]"} {
 				if lbl := strings.TrimSpace(acct.ModelLabels[cand]); lbl != "" {
 					return stripEffortParenthetical(lbl)
@@ -388,7 +388,7 @@ func resolveAccountModelLabel(acct config.AccountConfig, modelID string, collaps
 }
 
 func stripEffortParenthetical(label string) string {
-	for _, suf := range []string{" (Low)", " (Medium)", " (High)", " (XHigh)", " (Max)", " (Ultra)", " (low)", " (medium)", " (high)", " (xhigh)", " (max)", " (ultra)"} {
+	for _, suf := range []string{" (Low)", " (Medium)", " (High)", " (XHigh)", " (Max)", " (Ultra)", " (Persistent)", " (low)", " (medium)", " (high)", " (xhigh)", " (max)", " (ultra)", " (persistent)"} {
 		if before, ok := strings.CutSuffix(label, suf); ok {
 			return strings.TrimSpace(before)
 		}

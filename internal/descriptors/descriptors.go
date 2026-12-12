@@ -190,15 +190,16 @@ func LoadRegistry(dataDir string) (*Registry, []error) {
 }
 
 func (r *Registry) GetACP(id string) (ACPDescriptor, bool) {
-	if d, ok := r.acp[id]; ok {
-		return d, true
+	d, ok := r.acp[id]
+	if !ok {
+		if alias, exists := registryIDAlias[id]; exists {
+			d, ok = r.acp[alias]
+		}
 	}
-	// Also match by official registry ID alias (e.g. "codex-acp" -> "codex")
-	if alias, ok := registryIDAlias[id]; ok {
-		d, ok2 := r.acp[alias]
-		return d, ok2
+	if p := r.managedLauncher(d); p != "" {
+		d.Command = []string{p}
 	}
-	return ACPDescriptor{}, false
+	return d, ok
 }
 
 func (r *Registry) ListACP() []ACPDescriptor {
@@ -287,6 +288,9 @@ func (r *Registry) ListPresets() []ProviderPreset {
 
 // FindLocalBinary checks <dataDir>/bin/<id>/ first, then PATH.
 func (r *Registry) FindLocalBinary(d ACPDescriptor) (string, bool) {
+	if p := r.managedLauncher(d); p != "" {
+		return p, true
+	}
 	if r.dataDir != "" && d.BinaryCmd != "" {
 		candidate := filepath.Join(r.dataDir, "bin", d.ID, strings.TrimPrefix(d.BinaryCmd, "./"))
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
@@ -313,6 +317,9 @@ func (r *Registry) DetectInstalled() []DetectedCLI {
 		if p, ok := r.FindLocalBinary(d); ok {
 			item.Found = true
 			item.BinaryPath = p
+			if d.ManagedCodex() && legacyCodex(p) {
+				item.Hint = legacyWarning
+			}
 		} else {
 			switch d.ID {
 			case "codex":

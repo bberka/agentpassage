@@ -60,6 +60,15 @@ func (a *App) startInstall(tools []descriptors.ACPDescriptor, returnModal modalK
 func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.ACPDescriptor, ch chan<- installEventMsg) {
 	defer close(ch)
 	for idx, d := range tools {
+		if d.ManagedCodex() {
+			ch <- installEventMsg{toolID: d.ID, line: "Installing the Codex adapter for apx only..."}
+			if err := descriptors.InstallCodex(ctx, dataDir); err != nil {
+				ch <- installEventMsg{toolID: d.ID, line: err.Error(), done: true, err: err}
+				return
+			}
+			ch <- installEventMsg{toolID: d.ID, line: "Codex adapter ready. Refresh models for each Codex account."}
+			continue
+		}
 		argv, err := d.ResolveInstallCommand()
 		if err != nil {
 			ch <- installEventMsg{

@@ -87,6 +87,10 @@ func Run(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	for _, d := range allDetected {
 		if d.Found {
 			installedCount++
+			if d.Hint != "" {
+				checks = append(checks, Check{Name: "CLI: " + d.Descriptor.Name, Status: StatusWarn, Detail: d.Hint})
+				continue
+			}
 			checks = append(checks, Check{
 				Name:   "CLI: " + d.Descriptor.Name,
 				Status: StatusOK,

@@ -940,6 +940,11 @@ func cmdModels(args []string) error {
 			if filter != "" && a.ID != filter && a.Name != filter && a.Backend+"/"+a.Name != filter {
 				continue
 			}
+			if a.Kind == config.KindACP && len(a.CustomCommand) == 0 {
+				if warning := reg.AdapterWarning(a.Backend); warning != "" {
+					fmt.Fprintln(os.Stderr, warning)
+				}
+			}
 			fmt.Printf("Fetching models for %s/%s...\n", a.Backend, a.Name)
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			res, err := srv.DiscoverAccount(ctx, *a, nil)
@@ -1350,6 +1355,9 @@ func cmdInstall(args []string) error {
 			status := "not installed"
 			if d.Found {
 				status = "installed (" + d.BinaryPath + ")"
+				if d.Hint != "" {
+					status += " " + d.Hint
+				}
 			}
 			method := "manual"
 			if d.Descriptor.BinaryArchive != "" {
@@ -1369,7 +1377,7 @@ func cmdInstall(args []string) error {
 	if args[0] == "all" {
 		core := map[string]bool{"codex": true, "claude": true, "gemini": true, "opencode": true, "cline": true, "cursor": true, "grok": true, "pi": true, "muse-code": true}
 		for _, d := range reg.DetectInstalled() {
-			if core[d.Descriptor.ID] && !d.Found && d.Descriptor.CanInstall() {
+			if core[d.Descriptor.ID] && (!d.Found || d.Hint != "") && d.Descriptor.CanInstall() {
 				targets = append(targets, d.Descriptor)
 			}
 		}
@@ -1388,6 +1396,14 @@ func cmdInstall(args []string) error {
 	}
 
 	for _, d := range targets {
+		if d.ManagedCodex() {
+			fmt.Println("Installing the Codex adapter for apx only...")
+			if err := descriptors.InstallCodex(context.Background(), dataDir); err != nil {
+				return err
+			}
+			fmt.Println("Codex adapter ready. Refresh with apx models fetch <account>.")
+			continue
+		}
 		argv, err := d.ResolveInstallCommand()
 		if err != nil {
 			return fmt.Errorf("%s: %w", d.Name, err)
