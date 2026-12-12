@@ -285,6 +285,11 @@ func startHeadless(port int, bind string, allowRemote bool) error {
 		return err
 	}
 	fmt.Printf("apx %s listening on http://%s/v1\n", gateway.Version, srv.Addr())
+	go func() {
+		if err := postGatewayStarted(dataDir, gateway.Version, gateway.Commit); err != nil {
+			logs.Warn("server", err.Error())
+		}
+	}()
 	fmt.Printf("Local API key: %s (secrets backend: %s)\n", secrets.Mask(cfg.Server.LocalKey), sec.Backend())
 	if sec.UsingFileFallback() {
 		fmt.Fprintf(os.Stderr, "Notice: OS keychain unavailable; API keys are stored in a 0600 file in %s\n", dataDir)

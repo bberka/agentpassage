@@ -1,0 +1,103 @@
+name: Discord status
+
+on:
+  push:
+    branches: [main]
+  issues:
+    types: [opened, closed, reopened]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [CI, Deploy GitHub Pages]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      title:
+        description: Short status title
+        required: true
+        type: string
+      detail:
+        description: What changed or what to test
+        type: string
+
+permissions: {}
+
+jobs:
+  post:
+    if: >-
+      github.repository == 'bberka/agentpassage' &&
+      (github.event_name != 'issue_comment' ||
+        (!github.event.issue.pull_request &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post status to Discord
+        env:
+          DISCORD_STATUS_WEBHOOK: ${{ secrets.DISCORD_STATUS_WEBHOOK }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          webhook = os.environ["DISCORD_STATUS_WEBHOOK"].strip()
+          if not webhook:
+              sys.exit("DISCORD_STATUS_WEBHOOK is missing.")
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", webhook):
+              sys.exit("DISCORD_STATUS_WEBHOOK must be a Discord webhook URL.")
+
+          def line(value, limit):
+              text = " ".join(value.split())[:limit]
+              return re.sub(r"([\\`*_~|<>\[\]])", r"\\\1", text)
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          name = os.environ["GITHUB_EVENT_NAME"]
+          link = ""
+          if name == "push":
+              paths = [Path(path).stem.lower().replace("-", "_") for commit in event["commits"]
+                       for field in ("added", "modified", "removed") for path in commit[field]]
+              notes = any(path in {"changelog", "patch_notes", "release_notes"} for path in paths)
+              title = "AgentPassage patch notes updated" if notes else "AgentPassage main updated"
+              head = event.get("head_commit") or {}
+              detail = head.get("message", "").split("\n", 1)[0]
+              link = event["compare"]
+          elif name in {"issues", "issue_comment"}:
+              issue = event["issue"]
+              action = "updated" if name == "issue_comment" else event["action"]
+              title = f"AgentPassage issue #{issue['number']} {action}"
+              detail = issue["title"]
+              link = event.get("comment", issue)["html_url"]
+          elif name == "workflow_run":
+              run = event["workflow_run"]
+              title = f"AgentPassage {run['name']}: {run['conclusion']}"
+              detail = run["display_title"]
+              link = run["html_url"]
+          else:
+              title = event["inputs"]["title"]
+              detail = event["inputs"].get("detail") or ""
+
+          title = line(title, 120)
+          if not title:
+              sys.exit("Discord status title is empty.")
+          detail = " ".join(part for part in (line(detail, 240), f"<{link}>" if link else "") if part)
+          content = f"**{title}**" + (f"\n{detail}" if detail else "")
+          payload = {"content": content, "allowed_mentions": {"parse": []}, "flags": 4}
+          request = Request(webhook + "?wait=true", json.dumps(payload).encode(),
+                            headers={"Content-Type": "application/json", "User-Agent": "AgentPassage-Status/1.0"})
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          try:
+              with build_opener(NoRedirect()).open(request, timeout=15):
+                  print("Discord accepted the status message.")
+          except HTTPError as error:
+              sys.exit(f"Discord rejected the status message (HTTP {error.code}).")
+          except (URLError, TimeoutError):
+              sys.exit("Could not reach Discord to post the status.")

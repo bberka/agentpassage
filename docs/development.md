@@ -16,6 +16,12 @@ Set `APX_PUBLIC_URL=https://your.domain make deploy` to also check a public addr
 
 `make deploy` lists processes still running an older binary. `apx acp` processes belong to the host app, so restart that app to update them.
 
+## Discord status updates
+
+The Discord status workflow posts changes merged into `main`, updates to changelog or patch notes files, issue activity, and completed CI and GitHub Pages runs. Use **Actions → Discord status → Run workflow** to announce a test request or a service update manually. Configure the Discord webhook URL as the `DISCORD_STATUS_WEBHOOK` repository secret.
+
+To report gateway starts, store the Discord webhook URL on each gateway host in a file named `discord-status-webhook` in the apx data directory. Limit file access to the service user. `apx serve` reads it after opening the listener and posts the running version and commit. This covers initial starts and restarts, including service-manager restarts. Delivery failures appear in the gateway log. For a different service, configure a notification at its own startup or deployment entry point.
+
 `go test` skips the live Antigravity check unless `APX_LIVE_AGY=1` is set.
 
 ## Backup and restore
