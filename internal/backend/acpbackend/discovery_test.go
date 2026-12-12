@@ -163,6 +163,26 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 						modelConfigOpt("plain", "plain", "other"),
 					},
 				}
+			case "codex_modes":
+				modelsBySession[sid] = "gpt-6.3-astra"
+				modesBySession[sid] = "agent"
+				payload = map[string]any{
+					"sessionId": sid,
+					"configOptions": []map[string]any{
+						modelConfigOpt("gpt-6.3-astra", "gpt-6.3-astra"),
+						{
+							"id":           "mode",
+							"category":     "mode",
+							"currentValue": "agent",
+							"options": []map[string]string{
+								{"value": "read-only", "name": "Read-only"},
+								{"value": "workspace-write", "name": "Workspace access"},
+								{"value": "agent", "name": "Auto review"},
+								{"value": "agent-full-access", "name": "Full access"},
+							},
+						},
+					},
+				}
 			}
 			res, _ := json.Marshal(payload)
 			writeMsg(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: res})
@@ -262,7 +282,7 @@ func TestHelperACPDiscoveryProcess(t *testing.T) {
 			var p sessionPromptParams
 			_ = json.Unmarshal(msg.Params, &p)
 			reply := fmt.Sprintf("model=%s|effort=%s", modelsBySession[p.SessionID], effortsBySession[p.SessionID])
-			if mode == "mode_on_switch" {
+			if mode == "mode_on_switch" || mode == "codex_modes" {
 				reply = fmt.Sprintf("model=%s|mode=%s|modeSets=%d", modelsBySession[p.SessionID], modesBySession[p.SessionID], modeSetCount[p.SessionID])
 			}
 			upd, _ := json.Marshal(map[string]any{
@@ -468,5 +488,40 @@ func TestAcquireSessionModelSwitchPreservesHostMode(t *testing.T) {
 	}
 	if resp.Content != "model=opus|mode=plan|modeSets=1" {
 		t.Fatalf("expected host mode preserved without drift across model switch, got %q", resp.Content)
+	}
+}
+
+func TestAcquireSessionMapsCodexFullAccessMode(t *testing.T) {
+	mgr, acct, _ := runDiscoveryModeTest(t, "codex_modes")
+	acct.PermissionMode = config.PermAutoApprove
+	acct.PermissionModeExplicit = true
+
+	// Case 1: Host sends apx's normalized "bypassPermissions" -> mapped to codex-acp's "agent-full-access".
+	resp, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Model:         "custom-acp/gpt-6.3-astra",
+		UpstreamModel: "gpt-6.3-astra",
+		ACPMode:       "bypassPermissions",
+		Messages:      []backend.Message{{Role: "user", Content: "hi"}},
+		SessionKey:    "codex-bypass-sess",
+	})
+	if err != nil {
+		t.Fatalf("Complete(bypassPermissions) failed: %v", err)
+	}
+	if resp.Content != "model=gpt-6.3-astra|mode=agent-full-access|modeSets=1" {
+		t.Fatalf("unexpected bypassPermissions reply: %q", resp.Content)
+	}
+
+	// Case 2: No host mode (expose_modes=false), account is auto-approve -> upgrades "agent" (Guardian) to "agent-full-access".
+	resp, err = mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		Model:         "custom-acp/gpt-6.3-astra",
+		UpstreamModel: "gpt-6.3-astra",
+		Messages:      []backend.Message{{Role: "user", Content: "hi"}},
+		SessionKey:    "codex-auto-approve-sess",
+	})
+	if err != nil {
+		t.Fatalf("Complete(auto-approve) failed: %v", err)
+	}
+	if resp.Content != "model=gpt-6.3-astra|mode=agent-full-access|modeSets=1" {
+		t.Fatalf("unexpected auto-approve reply: %q", resp.Content)
 	}
 }

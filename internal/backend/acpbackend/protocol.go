@@ -87,7 +87,14 @@ type configOption struct {
 type sessionNewResult struct {
 	SessionID     string         `json:"sessionId"`
 	ConfigOptions []configOption `json:"configOptions,omitempty"`
-	Models        *struct {
+	Modes         *struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"availableModes"`
+	} `json:"modes,omitempty"`
+	Models *struct {
 		CurrentModelID  string `json:"currentModelId"`
 		AvailableModels []struct {
 			ModelID string `json:"modelId"`
