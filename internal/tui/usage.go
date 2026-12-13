@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/usage"
 )
@@ -346,11 +347,11 @@ func pooledWindow(ws []*quota.Window) *quota.Window {
 func openBrowserOS(url string) error {
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", url).Start()
+		return procutil.HideWindow(exec.Command("open", url)).Start()
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+		return procutil.HideWindow(exec.Command("rundll32", "url.dll,FileProtocolHandler", url)).Start()
 	default:
-		return exec.Command("xdg-open", url).Start()
+		return procutil.HideWindow(exec.Command("xdg-open", url)).Start()
 	}
 }
 

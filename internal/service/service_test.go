@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderSystemdAndLaunchdUnits(t *testing.T) {
@@ -57,5 +58,45 @@ func TestWindowsRestartScriptEndsTheTaskBeforeRunningIt(t *testing.T) {
 	}
 	if strings.Contains(got, winRestartTaskName) {
 		t.Fatalf("the script must not touch its own task: %q", got)
+	}
+}
+
+func TestStatusCachesWithinTTLAndInvalidates(t *testing.T) {
+	origNow := statusNow
+	origQuery := statusQueryFunc
+	t.Cleanup(func() {
+		statusNow = origNow
+		statusQueryFunc = origQuery
+		invalidateStatusCache()
+	})
+
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	statusNow = func() time.Time { return now }
+	calls := 0
+	statusQueryFunc = func() StatusInfo {
+		calls++
+		return StatusInfo{Installed: true, Running: calls%2 == 1}
+	}
+	invalidateStatusCache()
+
+	s1 := Status()
+	s2 := Status()
+	if calls != 1 {
+		t.Fatalf("expected 1 underlying query within TTL, got %d", calls)
+	}
+	if s1 != s2 {
+		t.Fatalf("cached status mismatch: %+v vs %+v", s1, s2)
+	}
+
+	now = now.Add(statusCacheTTL + time.Second)
+	_ = Status()
+	if calls != 2 {
+		t.Fatalf("expected second query after TTL expiry, got %d", calls)
+	}
+
+	invalidateStatusCache()
+	_ = Status()
+	if calls != 3 {
+		t.Fatalf("expected third query after invalidation, got %d", calls)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 type Event struct {
@@ -148,7 +149,7 @@ func sendDesktopNotification(title, body string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, args[0], args[1:]...))
 	cmd.WaitDelay = time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("desktop alert: %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))

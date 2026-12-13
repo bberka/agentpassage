@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/procutil"
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/zalando/go-keyring"
 )
@@ -436,7 +437,7 @@ func keyringUsers(service string) []string {
 	if err != nil {
 		return nil
 	}
-	raw, err := exec.Command(path, "search", "--all", "service", service).CombinedOutput()
+	raw, err := procutil.HideWindow(exec.Command(path, "search", "--all", "service", service)).CombinedOutput()
 	if err != nil {
 		return nil
 	}

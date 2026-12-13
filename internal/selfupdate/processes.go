@@ -140,7 +140,7 @@ func formatProcCmdline(raw []byte) string {
 }
 
 func findOldProcessesDarwin(targetPath string, replacedAt time.Time, selfPID int) ([]ProcessInfo, error) {
-	cmd := exec.Command("ps", "-axo", "pid=,lstart=,command=")
+	cmd := procutil.HideWindow(exec.Command("ps", "-axo", "pid=,lstart=,command="))
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	raw, err := cmd.Output()
 	if err != nil {
