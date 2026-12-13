@@ -122,9 +122,19 @@ func saveUnlocked(dataDir string, cfg *Config) error {
 		return err
 	}
 	cfg.Normalize()
+	// Omit permission_mode on disk for accounts that did not explicitly set an
+	// override so reloading preserves PermissionModeExplicit == false and keeps
+	// host permission ownership intact.
+	toEncode := *cfg
+	toEncode.Accounts = append([]AccountConfig(nil), cfg.Accounts...)
+	for i := range toEncode.Accounts {
+		if !toEncode.Accounts[i].PermissionModeExplicit {
+			toEncode.Accounts[i].PermissionMode = ""
+		}
+	}
 	var buf strings.Builder
 	enc := toml.NewEncoder(&buf)
-	if err := enc.Encode(cfg); err != nil {
+	if err := enc.Encode(&toEncode); err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
 	path := ConfigPath(dataDir)

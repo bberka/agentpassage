@@ -8,9 +8,30 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/procutil"
 )
+
+const statusCacheTTL = 5 * time.Second
+
+var (
+	statusCacheMu   sync.Mutex
+	statusCacheVal  StatusInfo
+	statusCacheAt   time.Time
+	statusCacheHas  bool
+	statusCacheGen  uint64
+	statusNow       = time.Now
+	statusQueryFunc = queryStatus
+)
+
+func invalidateStatusCache() {
+	statusCacheMu.Lock()
+	statusCacheHas = false
+	statusCacheGen++
+	statusCacheMu.Unlock()
+}
 
 const (
 	systemdUnitName    = "apx.service"
@@ -137,6 +158,7 @@ func Install(dataDir string, autoStart bool) (string, error) {
 	}
 	pathEnv := os.Getenv("PATH")
 
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
 		unitPath, err := UnitPath()
@@ -150,16 +172,16 @@ func Install(dataDir string, autoStart bool) (string, error) {
 		if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
 			return "", err
 		}
-		if out, err := exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "daemon-reload")).CombinedOutput(); err != nil {
 			return unitPath, fmt.Errorf("systemctl daemon-reload failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		if autoStart {
-			if out, err := exec.Command("systemctl", "--user", "enable", "--now", systemdUnitName).CombinedOutput(); err != nil {
+			if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "enable", "--now", systemdUnitName)).CombinedOutput(); err != nil {
 				return unitPath, fmt.Errorf("systemctl enable --now failed: %s (%w)", strings.TrimSpace(string(out)), err)
 			}
 		} else {
-			_ = exec.Command("systemctl", "--user", "disable", systemdUnitName).Run()
-			if out, err := exec.Command("systemctl", "--user", "start", systemdUnitName).CombinedOutput(); err != nil {
+			_ = procutil.HideWindow(exec.Command("systemctl", "--user", "disable", systemdUnitName)).Run()
+			if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "start", systemdUnitName)).CombinedOutput(); err != nil {
 				return unitPath, fmt.Errorf("systemctl start failed: %s (%w)", strings.TrimSpace(string(out)), err)
 			}
 		}
@@ -178,8 +200,8 @@ func Install(dataDir string, autoStart bool) (string, error) {
 		if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
 			return "", err
 		}
-		_ = exec.Command("launchctl", "unload", plistPath).Run()
-		if out, err := exec.Command("launchctl", "load", "-w", plistPath).CombinedOutput(); err != nil {
+		_ = procutil.HideWindow(exec.Command("launchctl", "unload", plistPath)).Run()
+		if out, err := procutil.HideWindow(exec.Command("launchctl", "load", "-w", plistPath)).CombinedOutput(); err != nil {
 			return plistPath, fmt.Errorf("launchctl load failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return plistPath, nil
@@ -211,13 +233,14 @@ func SetAutoStart(dataDir string, enable bool) error {
 		return nil
 	}
 
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
 		action := "disable"
 		if enable {
 			action = "enable"
 		}
-		if out, err := exec.Command("systemctl", "--user", action, systemdUnitName).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", action, systemdUnitName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl %s failed: %s (%w)", action, strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -235,8 +258,8 @@ func SetAutoStart(dataDir string, enable bool) error {
 		if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
 			return err
 		}
-		_ = exec.Command("launchctl", "unload", plistPath).Run()
-		if out, err := exec.Command("launchctl", "load", "-w", plistPath).CombinedOutput(); err != nil {
+		_ = procutil.HideWindow(exec.Command("launchctl", "unload", plistPath)).Run()
+		if out, err := procutil.HideWindow(exec.Command("launchctl", "load", "-w", plistPath)).CombinedOutput(); err != nil {
 			return fmt.Errorf("launchctl reload failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -257,15 +280,16 @@ func SetAutoStart(dataDir string, enable bool) error {
 }
 
 func Uninstall() error {
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
 		unitPath, err := UnitPath()
 		if err != nil {
 			return err
 		}
-		_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnitName).Run()
+		_ = procutil.HideWindow(exec.Command("systemctl", "--user", "disable", "--now", systemdUnitName)).Run()
 		_ = os.Remove(unitPath)
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		_ = procutil.HideWindow(exec.Command("systemctl", "--user", "daemon-reload")).Run()
 		return nil
 
 	case "darwin":
@@ -273,7 +297,7 @@ func Uninstall() error {
 		if err != nil {
 			return err
 		}
-		_ = exec.Command("launchctl", "unload", "-w", plistPath).Run()
+		_ = procutil.HideWindow(exec.Command("launchctl", "unload", "-w", plistPath)).Run()
 		_ = os.Remove(plistPath)
 		return nil
 
@@ -291,9 +315,10 @@ func Uninstall() error {
 }
 
 func Start() error {
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
-		if out, err := exec.Command("systemctl", "--user", "start", systemdUnitName).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "start", systemdUnitName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -302,7 +327,7 @@ func Start() error {
 		if err != nil {
 			return err
 		}
-		if out, err := exec.Command("launchctl", "load", "-w", p).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("launchctl", "load", "-w", p)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -317,9 +342,10 @@ func Start() error {
 }
 
 func Stop() error {
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
-		if out, err := exec.Command("systemctl", "--user", "stop", systemdUnitName).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "stop", systemdUnitName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -328,7 +354,7 @@ func Stop() error {
 		if err != nil {
 			return err
 		}
-		if out, err := exec.Command("launchctl", "unload", p).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("launchctl", "unload", p)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -346,9 +372,10 @@ func Stop() error {
 }
 
 func Restart() error {
+	defer invalidateStatusCache()
 	switch runtime.GOOS {
 	case "linux":
-		if out, err := exec.Command("systemctl", "--user", "restart", systemdUnitName).CombinedOutput(); err != nil {
+		if out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "restart", systemdUnitName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		return nil
@@ -359,6 +386,28 @@ func Restart() error {
 }
 
 func Status() StatusInfo {
+	statusCacheMu.Lock()
+	if statusCacheHas && statusNow().Sub(statusCacheAt) < statusCacheTTL {
+		v := statusCacheVal
+		statusCacheMu.Unlock()
+		return v
+	}
+	gen := statusCacheGen
+	statusCacheMu.Unlock()
+
+	info := statusQueryFunc()
+
+	statusCacheMu.Lock()
+	if statusCacheGen == gen {
+		statusCacheVal = info
+		statusCacheAt = statusNow()
+		statusCacheHas = true
+	}
+	statusCacheMu.Unlock()
+	return info
+}
+
+func queryStatus() StatusInfo {
 	unitPath, _ := UnitPath()
 	info := StatusInfo{UnitPath: unitPath}
 
@@ -368,10 +417,10 @@ func Status() StatusInfo {
 		if _, err := os.Stat(unitPath); err == nil {
 			info.Installed = true
 		}
-		if enOut, err := exec.Command("systemctl", "--user", "is-enabled", systemdUnitName).CombinedOutput(); err == nil {
+		if enOut, err := procutil.HideWindow(exec.Command("systemctl", "--user", "is-enabled", systemdUnitName)).CombinedOutput(); err == nil {
 			info.Enabled = strings.TrimSpace(string(enOut)) == "enabled"
 		}
-		out, err := exec.Command("systemctl", "--user", "is-active", systemdUnitName).CombinedOutput()
+		out, err := procutil.HideWindow(exec.Command("systemctl", "--user", "is-active", systemdUnitName)).CombinedOutput()
 		state := strings.TrimSpace(string(out))
 		if err == nil && state == "active" {
 			info.Running = true
@@ -389,7 +438,7 @@ func Status() StatusInfo {
 			info.Installed = true
 			info.Enabled = strings.Contains(string(raw), "<key>RunAtLoad</key>\n  <true/>")
 		}
-		out, err := exec.Command("launchctl", "list", launchdLabel).CombinedOutput()
+		out, err := procutil.HideWindow(exec.Command("launchctl", "list", launchdLabel)).CombinedOutput()
 		if err == nil {
 			info.Running = true
 			info.Detail = "loaded"
@@ -424,7 +473,7 @@ func Logs(dataDir string, lines int) (string, error) {
 	}
 	if runtime.GOOS == "linux" {
 		if _, err := exec.LookPath("journalctl"); err == nil {
-			out, err := exec.Command("journalctl", "--user", "-u", systemdUnitName, "-n", strconv.Itoa(lines), "--no-pager").CombinedOutput()
+			out, err := procutil.HideWindow(exec.Command("journalctl", "--user", "-u", systemdUnitName, "-n", strconv.Itoa(lines), "--no-pager")).CombinedOutput()
 			if err == nil && len(strings.TrimSpace(string(out))) > 0 {
 				return string(out), nil
 			}

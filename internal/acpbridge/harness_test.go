@@ -364,14 +364,14 @@ func TestAPIKeyHarnessFallbackToBuiltin(t *testing.T) {
 	}()
 
 	srv := New(gw)
-	if _, _, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat"); ok {
+	if _, _, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat", ""); ok {
 		t.Fatalf("expected missing custom harness binary to fall back to built-in loop")
 	}
 
 	// Explicit per-account builtin override also disables harness delegation.
 	cfg.Accounts[0].ACPHarness = config.APIKeyHarnessBuiltin
 	gw.ApplyLoadedConfig(cfg)
-	if _, _, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat"); ok {
+	if _, _, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat", ""); ok {
 		t.Fatalf("expected per-account builtin override to disable harness delegation")
 	}
 }

@@ -19,6 +19,8 @@ type CLIDescriptor struct {
 	ResumeSubcmd    bool              `yaml:"resume_subcmd,omitempty" json:"resume_subcmd,omitempty"` // true for `codex exec resume <sid>`
 	CwdFlag         string            `yaml:"cwd_flag,omitempty" json:"cwd_flag,omitempty"`
 	AutoApproveArgs []string          `yaml:"auto_approve_args,omitempty" json:"auto_approve_args,omitempty"`
+	AcceptEditsArgs []string          `yaml:"accept_edits_args,omitempty" json:"accept_edits_args,omitempty"`
+	PlanArgs        []string          `yaml:"plan_args,omitempty" json:"plan_args,omitempty"`
 	PromptFlag      string            `yaml:"prompt_flag,omitempty" json:"prompt_flag,omitempty"` // empty = positional arg at end
 	OutputFormat    string            `yaml:"output_format" json:"output_format"`                 // "stream-json", "codex-jsonl", "opencode-json", "text"
 	ModelsCmd       []string          `yaml:"models_cmd,omitempty" json:"models_cmd,omitempty"`
@@ -67,6 +69,8 @@ func BuiltInCLI() []CLIDescriptor {
 			EffortFlag:      "--effort",
 			ResumeFlag:      "--resume",
 			AutoApproveArgs: []string{"--dangerously-skip-permissions"},
+			AcceptEditsArgs: []string{"--permission-mode", "acceptEdits"},
+			PlanArgs:        []string{"--permission-mode", "plan"},
 			OutputFormat:    "stream-json",
 			LoginCmd:        []string{"claude"},
 			ProfileEnv: map[string]string{
@@ -85,6 +89,7 @@ func BuiltInCLI() []CLIDescriptor {
 			ResumeSubcmd:    true,
 			CwdFlag:         "--cd",
 			AutoApproveArgs: []string{"--full-auto"},
+			PlanArgs:        []string{"--sandbox", "read-only"},
 			OutputFormat:    "codex-jsonl",
 			LoginCmd:        []string{"codex", "login"},
 			ProfileEnv: map[string]string{
@@ -111,15 +116,17 @@ func BuiltInCLI() []CLIDescriptor {
 			DefaultModels: []string{"default"},
 		},
 		{
-			ID:           "gemini",
-			Name:         "Gemini CLI (Direct)",
-			Description:  "Direct `gemini -p` proxy. Needs an API key or Gemini Code Assist Enterprise",
-			Binary:       "gemini",
-			BaseArgs:     []string{"--output-format", "stream-json"},
-			ModelFlag:    "--model",
-			PromptFlag:   "-p",
-			OutputFormat: "stream-json",
-			LoginCmd:     []string{"gemini"},
+			ID:              "gemini",
+			Name:            "Gemini CLI (Direct)",
+			Description:     "Direct `gemini -p` proxy. Needs an API key or Gemini Code Assist Enterprise",
+			Binary:          "gemini",
+			BaseArgs:        []string{"--output-format", "stream-json"},
+			ModelFlag:       "--model",
+			PromptFlag:      "-p",
+			AcceptEditsArgs: []string{"--approval-mode", "auto_edit"},
+			PlanArgs:        []string{"--approval-mode", "plan"},
+			OutputFormat:    "stream-json",
+			LoginCmd:        []string{"gemini"},
 			ProfileEnv: map[string]string{
 				"GEMINI_CLI_HOME": "{profile}",
 				"XDG_CONFIG_HOME": "{profile}/.config",

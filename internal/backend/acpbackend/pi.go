@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/hostmcp"
+	"github.com/bberka/agentpassage/internal/procutil"
 )
 
 // piMCPEnv gives Pi the user's approved MCP servers. Pi's adapter drops the
@@ -27,7 +29,7 @@ func piMCPEnv(profileDir, command string, hostTools bool, allow func(name, finge
 	command = cmp.Or(command, "pi")
 	name, script := "pi-no-mcp", "#!/bin/sh\nexec '"+strings.ReplaceAll(command, "'", `'\''`)+"' --no-mcp \"$@\"\n"
 	if runtime.GOOS == "windows" {
-		name, script = "pi-no-mcp.cmd", "@echo off\r\n\""+command+"\" --no-mcp %*\r\n"
+		name, script = "pi-no-mcp.cmd", windowsPiNoMCPScript(command)
 	}
 	path := filepath.Join(profileDir, name)
 	// Written aside and renamed, because another apx process may be running it.
@@ -50,6 +52,27 @@ func piMCPEnv(profileDir, command string, hostTools bool, allow func(name, finge
 		return nil, fmt.Errorf("prepare pi without MCP: %w", err)
 	}
 	return []string{"PI_ACP_PI_COMMAND=" + path}, nil
+}
+
+// windowsPiNoMCPScript builds the Windows launcher for Pi without MCP. When
+// command resolves to a standard npm .cmd shim, it unwraps the shim so the
+// launcher calls node.exe (or the target .exe) directly instead of chaining
+// two cmd.exe shells.
+func windowsPiNoMCPScript(command string) string {
+	target := command
+	if resolved, err := exec.LookPath(command); err == nil && resolved != "" {
+		target = resolved
+	}
+	if exe, prefix, ok := procutil.ResolveShim(target); ok {
+		parts := make([]string, 0, 1+len(prefix)+2)
+		parts = append(parts, `"`+exe+`"`)
+		for _, a := range prefix {
+			parts = append(parts, `"`+a+`"`)
+		}
+		parts = append(parts, "--no-mcp", "%*")
+		return "@echo off\r\n" + strings.Join(parts, " ") + "\r\n"
+	}
+	return "@echo off\r\n\"" + command + "\" --no-mcp %*\r\n"
 }
 
 // dropWorkerUnless closes the account's process when it was started with the

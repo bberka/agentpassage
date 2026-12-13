@@ -546,7 +546,7 @@ func cmdAdd(args []string) error {
 	apiKey := fs.String("key", "", "API key (for api_key accounts)")
 	baseURL := fs.String("base-url", "", "base URL override (for api_key accounts)")
 	cwd := fs.String("cwd", "", "default working directory (for acp/cli accounts)")
-	perm := fs.String("permission", config.PermAutoApprove, "ACP/CLI permission mode: auto-approve, ask, deny")
+	perm := fs.String("permission", "", "ACP/CLI permission mode override: auto-approve, ask, deny (default: follow host)")
 	hostProfile := fs.Bool("host-profile", false, "reuse existing host CLI login (~/.claude, ~/.codex, ~/.gemini) instead of isolated profile")
 	customCmd := fs.String("command", "", "custom ACP/CLI command (space-separated)")
 	modelsCSV := fs.String("models", "", "comma-separated model IDs")
@@ -675,20 +675,25 @@ func cmdAdd(args []string) error {
 		if *customCmd != "" {
 			cmdSlice = strings.Fields(*customCmd)
 		}
+		permMode := strings.TrimSpace(*perm)
+		if permMode != "" && permMode != config.PermAutoApprove && permMode != config.PermAsk && permMode != config.PermDeny {
+			return fmt.Errorf("invalid permission mode %q (expected auto-approve, ask, or deny)", permMode)
+		}
 		acct = config.AccountConfig{
-			ID:             id,
-			Name:           *name,
-			Kind:           config.KindCLI,
-			Backend:        desc.ID,
-			Enabled:        true,
-			DefaultCwd:     *cwd,
-			PermissionMode: *perm,
-			UseHostProfile: *hostProfile,
-			CustomCommand:  cmdSlice,
-			ExposeMode:     exposeMode,
-			ModelPrefix:    *prefix,
-			Models:         models,
-			MaxConcurrency: 1,
+			ID:                     id,
+			Name:                   *name,
+			Kind:                   config.KindCLI,
+			Backend:                desc.ID,
+			Enabled:                true,
+			DefaultCwd:             *cwd,
+			PermissionMode:         permMode,
+			PermissionModeExplicit: permMode != "",
+			UseHostProfile:         *hostProfile,
+			CustomCommand:          cmdSlice,
+			ExposeMode:             exposeMode,
+			ModelPrefix:            *prefix,
+			Models:                 models,
+			MaxConcurrency:         1,
 		}
 	} else {
 		desc, ok := reg.GetACP(*backendID)
@@ -707,20 +712,25 @@ func cmdAdd(args []string) error {
 		if *customCmd != "" {
 			cmdSlice = strings.Fields(*customCmd)
 		}
+		permMode := strings.TrimSpace(*perm)
+		if permMode != "" && permMode != config.PermAutoApprove && permMode != config.PermAsk && permMode != config.PermDeny {
+			return fmt.Errorf("invalid permission mode %q (expected auto-approve, ask, or deny)", permMode)
+		}
 		acct = config.AccountConfig{
-			ID:             id,
-			Name:           *name,
-			Kind:           config.KindACP,
-			Backend:        desc.ID,
-			Enabled:        true,
-			DefaultCwd:     *cwd,
-			PermissionMode: *perm,
-			UseHostProfile: *hostProfile,
-			CustomCommand:  cmdSlice,
-			ExposeMode:     exposeMode,
-			ModelPrefix:    *prefix,
-			Models:         models,
-			MaxConcurrency: 8,
+			ID:                     id,
+			Name:                   *name,
+			Kind:                   config.KindACP,
+			Backend:                desc.ID,
+			Enabled:                true,
+			DefaultCwd:             *cwd,
+			PermissionMode:         permMode,
+			PermissionModeExplicit: permMode != "",
+			UseHostProfile:         *hostProfile,
+			CustomCommand:          cmdSlice,
+			ExposeMode:             exposeMode,
+			ModelPrefix:            *prefix,
+			Models:                 models,
+			MaxConcurrency:         8,
 		}
 	}
 

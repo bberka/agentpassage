@@ -67,16 +67,20 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 	s.sessMu.Lock()
 	previous := bs.prepared
 	bs.prepared = done
+	permMode, upstreamACPMode := s.resolvePromptPermissions(bs.mode, bs.hostMode)
 	req := backend.ChatRequest{
-		Model:           bs.model,
-		ReasoningEffort: bs.effort,
-		MCPServers:      bs.mcpServers,
-		HostTools:       s.hostTools(),
-		Messages:        append([]backend.Message(nil), bs.history...),
-		ResumeSession:   bs.agentSession,
-		Stream:          true,
-		SessionKey:      bs.id,
-		Cwd:             bs.cwd,
+		Model:                  bs.model,
+		ReasoningEffort:        bs.effort,
+		PermissionMode:         permMode,
+		HostDecidesPermissions: permMode == "",
+		ACPMode:                upstreamACPMode,
+		MCPServers:             bs.mcpServers,
+		HostTools:              s.hostTools(),
+		Messages:               append([]backend.Message(nil), bs.history...),
+		ResumeSession:          bs.agentSession,
+		Stream:                 true,
+		SessionKey:             bs.id,
+		Cwd:                    bs.cwd,
 	}
 	s.sessMu.Unlock()
 

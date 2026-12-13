@@ -33,13 +33,14 @@ When an ACP agent calls `session/request_permission`, `apx` answers it with the 
 - `ask`: Opens an interactive approval modal in the TUI (`[y] Approve once / [n] Deny`). In headless mode (`--no-tui`), falls back to deny. Under `apx acp`, the request goes to the host.
 - `auto-approve`: Approves tool permission requests for that account without asking anyone, the host included. This is the default when `permission_mode` is not set.
 
-`apx acp` hosts (T3 Code, Zed and other ACP clients) can set a session mode. Once a host sets one, that mode replaces the account's `permission_mode`:
+`apx acp` hosts (T3 Code, Zed and other ACP clients) own permissions by default. Newly added accounts leave `permission_mode` unset so the host's choice decides; setting an explicit `permission_mode` on an account overrides host ownership when the host has not chosen a mode. Once a host sets a session mode (`session/set_mode` or `session/set_config_option` with `configId: "mode"`), apx applies it immediately to any open upstream session and maps it across ACP, CLI, external harnesses, and built-in API-key tools:
 
-- Manual: `ask`, so each request goes to the host.
-- Accept edits, Auto, Full access: `auto-approve`, so the host is never asked.
-- Plan: `deny`.
+- Manual (`default`): `ask`, so each mutating or shell request goes to the host (`session/request_permission`). Selecting `reject_once` or `reject_always` denies execution.
+- Accept edits (`acceptEdits`): auto-approves workspace file edits while still asking the host for shell commands and external/MCP actions.
+- Auto / Full access (`auto`, `bypassPermissions`): `auto-approve`, so the host is never asked.
+- Plan (`plan`): allows read and search operations while denying edits and shell commands (and maps to `plan` / `read-only` on supported agents and CLIs).
 
-Until the host sets a mode, and while `[acp] expose_modes` is off (the default), the account's `permission_mode` decides. apx shows no Mode menu of its own by default. To show apx's Mode menu (Manual, Accept edits, Auto, Full access, Plan):
+Until the host sets a mode, and while `[acp] expose_modes` is off (the default), accounts without an explicit `permission_mode` forward permission prompts to the host and do not force auto-approve flags or `INITIAL_AGENT_MODE=agent-full-access`. apx shows no Mode menu of its own by default. To show apx's Mode menu (Manual, Accept edits, Auto, Full access, Plan):
 
 ```toml
 [acp]

@@ -253,7 +253,10 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 			acct.ACPHarness = ed.acpHarness
 		} else {
 			acct.DefaultCwd = urlOrCwd
-			acct.PermissionMode = ed.permissionMode
+			if ed.permissionMode != acct.PermissionMode {
+				acct.PermissionMode = ed.permissionMode
+				acct.PermissionModeExplicit = ed.permissionMode != ""
+			}
 			if acct.UseHostProfile != ed.useHostProfile && acct.Kind == config.KindACP {
 				a.srv.ACP().StopAccount(acct.ID)
 			}
