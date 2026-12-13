@@ -634,6 +634,13 @@ func codexCLIEnv(acct config.AccountConfig, env []string) []string {
 	if err != nil {
 		return env
 	}
+	// On Windows, exec.LookPath("codex") resolves to npm's codex.cmd shim.
+	// Passing a .cmd path via CODEX_PATH forces codex-acp's cross-spawn to
+	// launch cmd.exe (flashing a console window) -> node.exe -> codex.exe.
+	// Unwrap to the native codex.exe when available.
+	if exe, prefix, ok := procutil.ResolveShim(path); ok && len(prefix) == 0 {
+		path = exe
+	}
 	return append(env, "CODEX_PATH="+path)
 }
 

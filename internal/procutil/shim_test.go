@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -183,4 +184,89 @@ func TestResolveShimRejectsUnsafeOrNonShims(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveShimUnwrapsCodexJsToNativeExe(t *testing.T) {
+	platPkg, triple := "codex-win32-x64", "x86_64-pc-windows-msvc"
+	if runtime.GOARCH == "arm64" {
+		platPkg, triple = "codex-win32-arm64", "aarch64-pc-windows-msvc"
+	}
+
+	makeShim := func(t *testing.T, dir string) (string, string) {
+		t.Helper()
+		script := filepath.Join(dir, "node_modules", "@openai", "codex", "bin", "codex.js")
+		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte("// codex launcher\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		shim := filepath.Join(dir, "codex.cmd")
+		content := "@ECHO off\r\n" +
+			"endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+		if err := os.WriteFile(shim, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return shim, script
+	}
+
+	t.Run("nested platform package", func(t *testing.T) {
+		dir := t.TempDir()
+		shim, _ := makeShim(t, dir)
+		nativeExe := filepath.Join(dir, "node_modules", "@openai", "codex", "node_modules", "@openai", platPkg, "vendor", triple, "bin", "codex.exe")
+		if err := os.MkdirAll(filepath.Dir(nativeExe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(nativeExe, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		exe, prefix, ok := resolveShimWith(shim, os.ReadFile, os.Stat, func(string) (string, error) {
+			return filepath.Join(dir, "node.exe"), nil
+		})
+		if !ok {
+			t.Fatal("ResolveShim returned ok=false, want true")
+		}
+		if exe != nativeExe {
+			t.Errorf("exe = %q, want %q", exe, nativeExe)
+		}
+		if len(prefix) != 0 {
+			t.Errorf("prefix = %v, want empty", prefix)
+		}
+	})
+
+	t.Run("hoisted sibling platform package", func(t *testing.T) {
+		dir := t.TempDir()
+		shim, _ := makeShim(t, dir)
+		nativeExe := filepath.Join(dir, "node_modules", "@openai", platPkg, "vendor", triple, "bin", "codex.exe")
+		if err := os.MkdirAll(filepath.Dir(nativeExe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(nativeExe, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		exe, prefix, ok := resolveShimWith(shim, os.ReadFile, os.Stat, func(string) (string, error) {
+			return filepath.Join(dir, "node.exe"), nil
+		})
+		if !ok || exe != nativeExe || len(prefix) != 0 {
+			t.Fatalf("got (%q, %v, %v), want (%q, nil, true)", exe, prefix, ok, nativeExe)
+		}
+	})
+
+	t.Run("falls back to node.exe when native binary absent", func(t *testing.T) {
+		dir := t.TempDir()
+		shim, script := makeShim(t, dir)
+		nodeExe := filepath.Join(dir, "node.exe")
+		if err := os.WriteFile(nodeExe, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		exe, prefix, ok := resolveShimWith(shim, os.ReadFile, os.Stat, func(string) (string, error) {
+			return nodeExe, nil
+		})
+		if !ok || exe != nodeExe || !reflect.DeepEqual(prefix, []string{script}) {
+			t.Fatalf("got (%q, %v, %v), want (%q, [%q], true)", exe, prefix, ok, nodeExe, script)
+		}
+	})
 }
