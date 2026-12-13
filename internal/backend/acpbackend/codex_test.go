@@ -44,10 +44,16 @@ func TestCodexCLIEnv(t *testing.T) {
 func TestCodexModeEnv(t *testing.T) {
 	t.Setenv("INITIAL_AGENT_MODE", "")
 
-	autoAcct := config.AccountConfig{PermissionMode: config.PermAutoApprove}
+	autoAcct := config.AccountConfig{PermissionMode: config.PermAutoApprove, PermissionModeExplicit: true}
 	got := codexModeEnv(autoAcct, []string{"CODEX_HOME=isolated"})
 	if len(got) != 2 || got[0] != "CODEX_HOME=isolated" || got[1] != "INITIAL_AGENT_MODE=agent-full-access" {
-		t.Fatalf("auto-approve env = %v, want INITIAL_AGENT_MODE=agent-full-access", got)
+		t.Fatalf("explicit auto-approve env = %v, want INITIAL_AGENT_MODE=agent-full-access", got)
+	}
+
+	// Host-owned (non-explicit) auto-approve default must NOT force full-access at worker spawn.
+	defaultAcct := config.AccountConfig{PermissionMode: config.PermAutoApprove, PermissionModeExplicit: false}
+	if got := codexModeEnv(defaultAcct, []string{"CODEX_HOME=isolated"}); len(got) != 1 || got[0] != "CODEX_HOME=isolated" {
+		t.Fatalf("host-owned default env = %v, want no INITIAL_AGENT_MODE", got)
 	}
 
 	// Respect explicit custom env override.
@@ -92,6 +98,10 @@ func TestResolveUpstreamModeForCodex(t *testing.T) {
 		{"no host mode + deny keeps agent", codexSess, "", config.PermDeny, ""},
 		{"no availableModes passes through verbatim", &acpSession{currentMode: "default"}, "bypassPermissions", config.PermAutoApprove, "bypassPermissions"},
 		{"exact match preserved", &acpSession{availableModes: []string{"default", "bypassPermissions"}}, "bypassPermissions", config.PermAutoApprove, "bypassPermissions"},
+		{"yolo matched for bypassPermissions", &acpSession{availableModes: []string{"ask", "auto_edit", "yolo"}}, "bypassPermissions", config.PermAutoApprove, "yolo"},
+		{"auto_edit matched for acceptEdits", &acpSession{availableModes: []string{"ask", "auto_edit", "yolo"}}, "acceptEdits", config.PermAsk, "auto_edit"},
+		{"ask matched for default", &acpSession{availableModes: []string{"ask", "auto_edit", "yolo"}}, "default", config.PermAsk, "ask"},
+		{"host-owned ask switches away from yolo default", &acpSession{currentMode: "yolo", availableModes: []string{"ask", "yolo"}}, "", config.PermAsk, "ask"},
 	}
 	for _, tc := range cases {
 		if got := resolveUpstreamMode(tc.sess, tc.acpMode, tc.permMode); got != tc.want {

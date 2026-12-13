@@ -637,11 +637,12 @@ func codexCLIEnv(acct config.AccountConfig, env []string) []string {
 	return append(env, "CODEX_PATH="+path)
 }
 
-// codexModeEnv starts @agentclientprotocol/codex-acp in full-access mode when
-// the account is configured for auto-approve, instead of its default "agent"
-// mode (which enables Guardian auto-review and overrides config.toml).
+// codexModeEnv starts @agentclientprotocol/codex-acp in full-access mode only
+// when the account has an explicit auto-approve override. When permissions are
+// host-owned (PermissionModeExplicit == false), session-level mode resolution
+// selects the mode once the host's choice arrives.
 func codexModeEnv(acct config.AccountConfig, env []string) []string {
-	if acct.PermissionMode != config.PermAutoApprove || os.Getenv("INITIAL_AGENT_MODE") != "" {
+	if !acct.PermissionModeExplicit || acct.PermissionMode != config.PermAutoApprove || os.Getenv("INITIAL_AGENT_MODE") != "" {
 		return env
 	}
 	for _, entry := range env {
@@ -729,6 +730,7 @@ type worker struct {
 	sessMu          sync.Mutex
 	sessions        map[string]*acpSession
 	permByID        map[string]string            // upstream ACP sessionId -> per-request permissionMode override
+	acpModeByID     map[string]string            // upstream ACP sessionId -> canonical host ACP mode (acceptEdits, plan, ...)
 	permHandlerByID map[string]PermissionHandler // upstream ACP sessionId -> per-request interactive permission handler
 
 	hostTools  bool                 // set once at start
@@ -792,6 +794,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		quotaDone:       make(map[string]bool),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
+		acpModeByID:     make(map[string]string),
 		permHandlerByID: make(map[string]PermissionHandler),
 		commands:        make(map[string]json.RawMessage),
 		listeners:       make(map[string]func(json.RawMessage)),
@@ -1302,19 +1305,34 @@ func (w *worker) handlePermission(msg rpcMessage) {
 	}
 
 	permMode := acct.PermissionMode
+	var acpMode string
 	var sessPermHandler PermissionHandler
 	w.sessMu.Lock()
 	if override := w.permByID[p.SessionID]; override != "" {
 		permMode = override
 	}
+	acpMode = w.acpModeByID[p.SessionID]
 	sessPermHandler = w.permHandlerByID[p.SessionID]
 	w.sessMu.Unlock()
 
+	var tc permissionToolCallMeta
+	_ = json.Unmarshal(p.ToolCall, &tc)
+	tcKind := strings.ToLower(strings.TrimSpace(tc.Kind))
+
 	var outcome permissionOutcome
-	switch permMode {
-	case config.PermAutoApprove:
+	switch {
+	case strings.EqualFold(acpMode, "plan"):
+		if tcKind == "read" || tcKind == "search" {
+			outcome = pickOption(true)
+		} else {
+			outcome = pickOption(false)
+			w.warnDenied(acct, "plan", p.ToolCall)
+		}
+	case strings.EqualFold(acpMode, "acceptEdits") && (tcKind == "edit" || tcKind == "read" || tcKind == "search"):
 		outcome = pickOption(true)
-	case config.PermAsk:
+	case permMode == config.PermAutoApprove:
+		outcome = pickOption(true)
+	case permMode == config.PermAsk:
 		handler := sessPermHandler
 		if handler == nil {
 			w.mgr.mu.Lock()
@@ -1322,8 +1340,6 @@ func (w *worker) handlePermission(msg rpcMessage) {
 			w.mgr.mu.Unlock()
 		}
 		if handler != nil {
-			var tc permissionToolCallMeta
-			_ = json.Unmarshal(p.ToolCall, &tc)
 			args := string(tc.Arguments)
 			if args == "" {
 				args = string(tc.RawInput)
@@ -1873,6 +1889,7 @@ func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bo
 func (w *worker) closeSession(sess *acpSession) {
 	w.sessMu.Lock()
 	delete(w.permByID, sess.id)
+	delete(w.acpModeByID, sess.id)
 	delete(w.permHandlerByID, sess.id)
 	w.sessMu.Unlock()
 	w.forgetCommands(sess.id)
@@ -2006,29 +2023,13 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 		w.permByID[sess.id] = config.PermAsk
 		effectivePerm = config.PermAsk
 	}
+	w.acpModeByID[sess.id] = acpMode
 	if req.PermissionHandler != nil {
 		w.permHandlerByID[sess.id] = req.PermissionHandler
 	}
 	w.sessMu.Unlock()
 
-	if targetMode := resolveUpstreamMode(sess, acpMode, effectivePerm); targetMode != "" && !strings.EqualFold(targetMode, sess.currentMode) {
-		if sess.modeConfigID != "" {
-			if _, err := w.call(ctx, "session/set_config_option", setConfigOptionParams{
-				SessionID: sess.id,
-				ConfigID:  sess.modeConfigID,
-				Value:     targetMode,
-			}); err == nil {
-				sess.currentMode = targetMode
-			}
-		} else {
-			if _, err := w.call(ctx, "session/set_mode", map[string]string{
-				"sessionId": sess.id,
-				"modeId":    targetMode,
-			}); err == nil {
-				sess.currentMode = targetMode
-			}
-		}
-	}
+	w.applySessionMode(ctx, sess, acpMode, effectivePerm)
 
 	if upstreamModel != "" && upstreamModel != "default" && upstreamModel != sess.currentModel {
 		_, _ = w.setSessionModel(ctx, sess, upstreamModel)
@@ -2050,6 +2051,65 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 		}
 	}
 	return sess, reused, nil
+}
+
+// SetSessionMode forwards a host mode update immediately to any already-open
+// upstream ACP session keyed by sessionKey.
+func (m *Manager) SetSessionMode(ctx context.Context, sessionKey, acpMode, permMode string) {
+	if sessionKey == "" {
+		return
+	}
+	m.mu.Lock()
+	workers := make([]*worker, 0, len(m.workers))
+	for _, w := range m.workers {
+		workers = append(workers, w)
+	}
+	m.mu.Unlock()
+
+	for _, w := range workers {
+		if !w.alive() {
+			continue
+		}
+		w.sessMu.Lock()
+		sess := w.sessions[sessionKey]
+		if sess != nil {
+			if permMode != "" {
+				w.permByID[sess.id] = permMode
+			}
+			w.acpModeByID[sess.id] = acpMode
+		}
+		w.sessMu.Unlock()
+		if sess != nil {
+			effectivePerm := permMode
+			if effectivePerm == "" {
+				effectivePerm = w.account().PermissionMode
+			}
+			w.applySessionMode(ctx, sess, acpMode, effectivePerm)
+		}
+	}
+}
+
+func (w *worker) applySessionMode(ctx context.Context, sess *acpSession, acpMode, effectivePerm string) {
+	targetMode := resolveUpstreamMode(sess, acpMode, effectivePerm)
+	if targetMode == "" || strings.EqualFold(targetMode, sess.currentMode) {
+		return
+	}
+	if sess.modeConfigID != "" {
+		if _, err := w.call(ctx, "session/set_config_option", setConfigOptionParams{
+			SessionID: sess.id,
+			ConfigID:  sess.modeConfigID,
+			Value:     targetMode,
+		}); err == nil {
+			sess.currentMode = targetMode
+		}
+		return
+	}
+	if _, err := w.call(ctx, "session/set_mode", map[string]string{
+		"sessionId": sess.id,
+		"modeId":    targetMode,
+	}); err == nil {
+		sess.currentMode = targetMode
+	}
 }
 
 // resolveUpstreamMode maps an apx ACP mode (or account permission mode) to an
@@ -2076,27 +2136,35 @@ func resolveUpstreamMode(sess *acpSession, acpMode, permMode string) string {
 		}
 		switch strings.ToLower(strings.TrimSpace(acpMode)) {
 		case "bypasspermissions", "bypass", "full-access", "full_access":
-			if m := match("bypassPermissions", "agent-full-access", "full-access", "full_access"); m != "" {
+			if m := match("bypassPermissions", "agent-full-access", "full-access", "full_access", "yolo", "auto-approve"); m != "" {
 				return m
 			}
 		case "auto":
-			if m := match("auto", "agent-full-access", "bypassPermissions", "full-access"); m != "" {
+			if m := match("auto", "agent-full-access", "bypassPermissions", "full-access", "yolo"); m != "" {
 				return m
 			}
 		case "acceptedits", "accept-edits", "auto-accept-edits":
-			if m := match("acceptEdits", "workspace-write"); m != "" {
+			if m := match("acceptEdits", "auto_edit", "auto-edit", "workspace-write"); m != "" {
 				return m
 			}
-		case "default":
-			if m := match("default", "workspace-write"); m != "" {
+		case "default", "approval-required", "manual":
+			if m := match("default", "ask", "manual", "approval-required", "workspace-write"); m != "" {
 				return m
 			}
 		case "plan":
-			if m := match("plan", "read-only"); m != "" {
+			if m := match("plan", "read-only", "readonly", "architect"); m != "" {
 				return m
 			}
 		}
 		return acpMode
+	}
+	if permMode == config.PermAsk {
+		switch strings.ToLower(strings.TrimSpace(sess.currentMode)) {
+		case "bypasspermissions", "agent-full-access", "full-access", "full_access", "yolo", "auto-approve", "plan", "read-only", "readonly":
+			if m := match("default", "ask", "manual", "agent", "workspace-write"); m != "" {
+				return m
+			}
+		}
 	}
 	if permMode == config.PermAutoApprove && strings.EqualFold(sess.currentMode, "agent") {
 		if m := match("agent-full-access"); m != "" {

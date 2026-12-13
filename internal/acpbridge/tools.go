@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/backend"
@@ -43,6 +44,7 @@ type toolRuntime struct {
 	callHost    hostCallFunc
 	notify      notifyFunc
 	permMode    string
+	acpMode     string
 	permHandler func(context.Context, backend.PermissionRequest) backend.PermissionDecision
 	allowAlways map[string]bool
 
@@ -56,7 +58,7 @@ func newToolRuntime(
 	caps clientCaps,
 	callHost hostCallFunc,
 	notify notifyFunc,
-	permMode string,
+	permMode, acpMode string,
 	permHandler func(context.Context, backend.PermissionRequest) backend.PermissionDecision,
 	allowAlways map[string]bool,
 	mcpServers []any,
@@ -72,6 +74,7 @@ func newToolRuntime(
 		callHost:    callHost,
 		notify:      notify,
 		permMode:    permMode,
+		acpMode:     acpMode,
 		permHandler: permHandler,
 		allowAlways: allowAlways,
 		mcpTools:    make(map[string]mcpToolRef),
@@ -246,16 +249,32 @@ func (rt *toolRuntime) describeCall(tc backend.ToolCall) (kind, title string) {
 }
 
 func (rt *toolRuntime) authorize(ctx context.Context, tc backend.ToolCall, kind, title string) bool {
-	if kind == "read" || kind == "search" {
-		// Reads stay open in ask and auto modes so normal workspace use works.
-		// An explicit deny still blocks them; sensitive paths are checked in resolvePath.
-		return rt.permMode != config.PermDeny
+	mode := ""
+	if rt.acpMode != "" {
+		mode = normalizeBridgeMode(rt.acpMode)
 	}
-	switch rt.permMode {
-	case config.PermAutoApprove:
-		return true
-	case config.PermDeny:
-		return false
+	switch mode {
+	case "plan":
+		// Plan mode allows read and search tools while denying all mutating
+		// edits, shell commands, and external/MCP tool calls.
+		return kind == "read" || kind == "search"
+	case "acceptEdits":
+		if kind == "read" || kind == "search" || kind == "edit" {
+			return true
+		}
+		// Non-edit actions (execute, MCP/other) still ask the host below.
+	default:
+		if kind == "read" || kind == "search" {
+			// Reads stay open in ask and auto modes so normal workspace use works.
+			// An explicit deny still blocks them; sensitive paths are checked in resolvePath.
+			return rt.permMode != config.PermDeny
+		}
+		switch rt.permMode {
+		case config.PermAutoApprove:
+			return true
+		case config.PermDeny:
+			return false
+		}
 	}
 	if rt.allowAlways[tc.Name] {
 		return true
@@ -579,7 +598,7 @@ func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (str
 	if rt.caps.Terminal && rt.callHost != nil {
 		return rt.runHostTerminal(ctx, command, workDir)
 	}
-	cmd := procutil.HideWindow(exec.CommandContext(ctx, "sh", "-c", command))
+	cmd := shellCommand(ctx, command)
 	cmd.Dir = workDir
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -593,6 +612,13 @@ func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (str
 		return "(no output)", nil
 	}
 	return text, nil
+}
+
+func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return procutil.HideWindow(exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command))
+	}
+	return procutil.HideWindow(exec.CommandContext(ctx, "sh", "-c", command))
 }
 
 func (rt *toolRuntime) runHostTerminal(ctx context.Context, command, workDir string) (string, error) {

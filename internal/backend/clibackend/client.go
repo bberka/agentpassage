@@ -372,8 +372,11 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, existingSID != ""), req.PartialReply)
 	promptText += attachmentNotes(ctx, backend.PromptAttachments(req.Messages, existingSID != ""))
 	effectiveAcct := acct
-	if req.PermissionMode != "" {
+	switch {
+	case req.PermissionMode != "":
 		effectiveAcct.PermissionMode = req.PermissionMode
+	case req.HostDecidesPermissions && !acct.PermissionModeExplicit:
+		effectiveAcct.PermissionMode = config.PermAsk
 	}
 	m.mu.Lock()
 	pct, tokens := m.compactPct, m.compactTokens
@@ -382,7 +385,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		m.compactSession(ctx, desc, effectiveAcct, req, existingSID, cwd, profileDir, extraEnv)
 		lastCtx.used = 0
 	}
-	argv, err := buildCLIArgs(desc, effectiveAcct, req.UpstreamModel, req.ReasoningEffort, promptText, existingSID, cwd, profileDir)
+	argv, err := buildCLIArgs(desc, effectiveAcct, req.UpstreamModel, req.ReasoningEffort, promptText, existingSID, cwd, profileDir, req.ACPMode)
 	if err != nil {
 		return err
 	}
@@ -483,7 +486,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	})
 }
 
-func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, model, effort, prompt, sessionID, cwd, profileDir string) ([]string, error) {
+func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, model, effort, prompt, sessionID, cwd, profileDir, acpMode string) ([]string, error) {
 	if len(acct.CustomCommand) > 0 {
 		out := make([]string, 0, len(acct.CustomCommand)+1)
 		hasPromptPlaceholder := false
@@ -530,8 +533,21 @@ func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, mod
 	if desc.EffortFlag != "" && effort != "" {
 		args = append(args, desc.EffortFlag, effort)
 	}
-	if acct.PermissionMode == config.PermAutoApprove && len(desc.AutoApproveArgs) > 0 {
-		args = append(args, desc.AutoApproveArgs...)
+	switch strings.ToLower(strings.TrimSpace(acpMode)) {
+	case "plan":
+		if len(desc.PlanArgs) > 0 {
+			args = append(args, desc.PlanArgs...)
+		}
+	case "acceptedits", "accept-edits", "auto-accept-edits":
+		if len(desc.AcceptEditsArgs) > 0 {
+			args = append(args, desc.AcceptEditsArgs...)
+		}
+	case "default", "approval-required", "manual":
+		// Ask / default mode: never attach auto-approve flags.
+	default:
+		if acct.PermissionMode == config.PermAutoApprove && len(desc.AutoApproveArgs) > 0 {
+			args = append(args, desc.AutoApproveArgs...)
+		}
 	}
 
 	if desc.PromptFlag != "" {
@@ -547,7 +563,7 @@ func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, mod
 func (m *Manager) compactSession(ctx context.Context, desc descriptors.CLIDescriptor, acct config.AccountConfig, req backend.ChatRequest, sid, cwd, profileDir string, extraEnv []string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	argv, err := buildCLIArgs(desc, acct, req.UpstreamModel, req.ReasoningEffort, desc.CompactCmd, sid, cwd, profileDir)
+	argv, err := buildCLIArgs(desc, acct, req.UpstreamModel, req.ReasoningEffort, desc.CompactCmd, sid, cwd, profileDir, req.ACPMode)
 	if err == nil {
 		var cmd *exec.Cmd
 		var stdout io.ReadCloser

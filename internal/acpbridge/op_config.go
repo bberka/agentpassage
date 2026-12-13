@@ -1,6 +1,7 @@
 package acpbridge
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -20,6 +21,7 @@ func (b *bridgeServer) handleSetConfigOption(msg rpcMsg) {
 	curModel := ""
 	curEffort := ""
 	curMode := b.defaultMode()
+	modeChanged := false
 	var switched *bridgeSession
 	b.sessMu.Lock()
 	if bs, ok := b.sess[p.SessionID]; ok {
@@ -30,6 +32,7 @@ func (b *bridgeServer) handleSetConfigOption(msg rpcMsg) {
 		case "mode":
 			bs.mode = normalizeBridgeMode(p.Value)
 			bs.hostMode = true
+			modeChanged = true
 		default: // "model" or empty
 			bs.model = b.gw.Router().ListedModelID(p.Value)
 		}
@@ -43,8 +46,15 @@ func (b *bridgeServer) handleSetConfigOption(msg rpcMsg) {
 		curModel = b.gw.Router().ListedModelID(p.Value)
 	} else if strings.EqualFold(p.ConfigID, "mode") {
 		curMode = normalizeBridgeMode(p.Value)
+		modeChanged = true
 	}
 	b.sessMu.Unlock()
+	if modeChanged && b.gw != nil && b.gw.ACP() != nil {
+		permMode, upstreamACPMode := b.resolvePromptPermissions(curMode, true)
+		modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+		b.gw.ACP().SetSessionMode(modeCtx, p.SessionID, upstreamACPMode, permMode)
+		cancel()
+	}
 	configOpts := b.refreshOptions(p.SessionID, curModel, curEffort, curMode)
 	b.replyOK(msg.ID, map[string]any{
 		"configOptions": configOpts,
@@ -71,6 +81,12 @@ func (b *bridgeServer) handleSetMode(msg rpcMsg) {
 		curEffort = bs.effort
 	}
 	b.sessMu.Unlock()
+	if b.gw != nil && b.gw.ACP() != nil {
+		permMode, upstreamACPMode := b.resolvePromptPermissions(curMode, true)
+		modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+		b.gw.ACP().SetSessionMode(modeCtx, p.SessionID, upstreamACPMode, permMode)
+		cancel()
+	}
 	configOpts := b.refreshOptions(p.SessionID, curModel, curEffort, curMode)
 	b.notifyOptions(p.SessionID, configOpts)
 	b.replyOK(msg.ID, map[string]any{})
@@ -383,8 +399,10 @@ func normalizeBridgeMode(raw string) string {
 
 func bridgeModeToPermission(mode string) string {
 	switch normalizeBridgeMode(mode) {
-	case "bypassPermissions", "auto", "acceptEdits":
+	case "bypassPermissions", "auto":
 		return config.PermAutoApprove
+	case "acceptEdits", "default":
+		return config.PermAsk
 	case "plan":
 		return config.PermDeny
 	default:

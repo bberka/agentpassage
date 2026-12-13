@@ -115,7 +115,7 @@ func TestBuildCLIArgsAndModelsParsing(t *testing.T) {
 	codex, _ := reg.GetCLI("codex")
 	acct := config.AccountConfig{Kind: config.KindCLI, Backend: "codex", PermissionMode: config.PermAutoApprove}
 
-	args1, err := buildCLIArgs(codex, acct, "o4-mini", "", "hello", "", "/repo", "")
+	args1, err := buildCLIArgs(codex, acct, "o4-mini", "", "hello", "", "/repo", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestBuildCLIArgsAndModelsParsing(t *testing.T) {
 		t.Fatalf("unexpected codex args: %s", joined1)
 	}
 
-	args2, err := buildCLIArgs(codex, acct, "o4-mini", "", "followup", "cx-thread-99", "/repo", "")
+	args2, err := buildCLIArgs(codex, acct, "o4-mini", "", "followup", "cx-thread-99", "/repo", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestBuildCLIArgsAndModelsParsing(t *testing.T) {
 	}
 
 	agy, _ := reg.GetCLI("agy")
-	args3, err := buildCLIArgs(agy, config.AccountConfig{Kind: config.KindCLI, Backend: "agy"}, "gemini-4-neon", "high", "think", "", "/repo", "")
+	args3, err := buildCLIArgs(agy, config.AccountConfig{Kind: config.KindCLI, Backend: "agy"}, "gemini-4-neon", "high", "think", "", "/repo", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +144,53 @@ func TestBuildCLIArgsAndModelsParsing(t *testing.T) {
 	models := parseModelsCLIOutput("Fetching available models...\n  gemini-4-neon  (default)\n• gemini-3.1-pro\n")
 	if len(models) != 2 || models[0] != "gemini-4-neon" || models[1] != "gemini-3.1-pro" {
 		t.Fatalf("unexpected parsed models: %v", models)
+	}
+}
+
+func TestBuildCLIArgsPermissionModes(t *testing.T) {
+	reg, _ := descriptors.LoadRegistry(t.TempDir())
+	claude, _ := reg.GetCLI("claude")
+	codex, _ := reg.GetCLI("codex")
+	autoAcct := config.AccountConfig{Kind: config.KindCLI, Backend: "claude", PermissionMode: config.PermAutoApprove, PermissionModeExplicit: true}
+	askAcct := config.AccountConfig{Kind: config.KindCLI, Backend: "claude", PermissionMode: config.PermAsk}
+
+	// Plan mode uses PlanArgs and never attaches AutoApproveArgs.
+	planArgs, err := buildCLIArgs(claude, autoAcct, "sonnet", "", "hi", "", "/repo", "", "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	planJoined := strings.Join(planArgs, " ")
+	if !strings.Contains(planJoined, "--permission-mode plan") || strings.Contains(planJoined, "--dangerously-skip-permissions") {
+		t.Fatalf("claude plan args = %q", planJoined)
+	}
+
+	// AcceptEdits uses AcceptEditsArgs and never attaches AutoApproveArgs.
+	editArgs, err := buildCLIArgs(claude, autoAcct, "sonnet", "", "hi", "", "/repo", "", "acceptEdits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editJoined := strings.Join(editArgs, " ")
+	if !strings.Contains(editJoined, "--permission-mode acceptEdits") || strings.Contains(editJoined, "--dangerously-skip-permissions") {
+		t.Fatalf("claude acceptEdits args = %q", editJoined)
+	}
+
+	// Default / ask mode never attaches AutoApproveArgs.
+	defArgs, err := buildCLIArgs(claude, askAcct, "sonnet", "", "hi", "", "/repo", "", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(defArgs, " "), "--dangerously-skip-permissions") {
+		t.Fatalf("default mode attached auto-approve flag: %v", defArgs)
+	}
+
+	// Codex plan mode passes --sandbox read-only and omits --full-auto.
+	codexPlan, err := buildCLIArgs(codex, config.AccountConfig{Kind: config.KindCLI, Backend: "codex", PermissionMode: config.PermAutoApprove}, "o4-mini", "", "hi", "", "/repo", "", "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexPlanJoined := strings.Join(codexPlan, " ")
+	if !strings.Contains(codexPlanJoined, "--sandbox read-only") || strings.Contains(codexPlanJoined, "--full-auto") {
+		t.Fatalf("codex plan args = %q", codexPlanJoined)
 	}
 }
 

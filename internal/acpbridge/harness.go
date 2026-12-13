@@ -55,7 +55,7 @@ func (s *Server) closeLoopback() {
 // resolveAPIKeyHarness resolves whether an api_key-only model should run inside
 // an external ACP harness (managed Pi/OpenCode, system/custom install, or an
 // existing ACP account) instead of apx's minimal built-in tool loop.
-func (s *Server) resolveAPIKeyHarness(reqModel string) (config.AccountConfig, string, bool) {
+func (s *Server) resolveAPIKeyHarness(reqModel, hostPermMode string) (config.AccountConfig, string, bool) {
 	cfg := s.gw.Config()
 	if cfg == nil {
 		return config.AccountConfig{}, "", false
@@ -90,11 +90,11 @@ func (s *Server) resolveAPIKeyHarness(reqModel string) (config.AccountConfig, st
 		case low == config.APIKeyHarnessBuiltin:
 			return config.AccountConfig{}, "", false
 		case low == config.APIKeyHarnessPi || low == config.APIKeyHarnessOpenCode:
-			return s.prepareManagedHarness(cfg, low, reqModel, harnessModel)
+			return s.prepareManagedHarness(cfg, low, reqModel, harnessModel, hostPermMode)
 		case strings.HasPrefix(low, "system:"):
 			h := strings.TrimPrefix(low, "system:")
 			if h == config.APIKeyHarnessPi || h == config.APIKeyHarnessOpenCode {
-				return s.prepareSystemHarness(cfg, h, reqModel, harnessModel)
+				return s.prepareSystemHarness(cfg, h, reqModel, harnessModel, hostPermMode)
 			}
 		default:
 			if existing, ok := findACPAccount(cfg, override); ok {
@@ -124,15 +124,15 @@ func (s *Server) resolveAPIKeyHarness(reqModel string) (config.AccountConfig, st
 
 	switch strings.ToLower(strings.TrimSpace(cfg.ACP.APIKeyHarnessMode)) {
 	case config.APIKeyHarnessModeSystem:
-		return s.prepareSystemHarness(cfg, harness, reqModel, harnessModel)
+		return s.prepareSystemHarness(cfg, harness, reqModel, harnessModel, hostPermMode)
 	case config.APIKeyHarnessModeCustom:
-		return s.prepareCustomHarness(cfg, harness, reqModel, harnessModel)
+		return s.prepareCustomHarness(cfg, harness, reqModel, harnessModel, hostPermMode)
 	default:
-		return s.prepareManagedHarness(cfg, harness, reqModel, harnessModel)
+		return s.prepareManagedHarness(cfg, harness, reqModel, harnessModel, hostPermMode)
 	}
 }
 
-func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, harnessModel string) (config.AccountConfig, string, bool) {
+func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, harnessModel, hostPermMode string) (config.AccountConfig, string, bool) {
 	if !s.harnessBinaryAvailable(harness, nil) {
 		s.warnHarness("API-key harness %q not found on PATH; falling back to built-in loop", harness)
 		return config.AccountConfig{}, "", false
@@ -166,13 +166,13 @@ func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, ha
 		Kind:           config.KindACP,
 		Backend:        harness,
 		Enabled:        true,
-		PermissionMode: s.apiKeyPermMode(reqModel, ""),
+		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
 		MaxConcurrency: 8,
 	}
 	return acct, harnessModel, true
 }
 
-func (s *Server) prepareSystemHarness(cfg *config.Config, harness, reqModel, harnessModel string) (config.AccountConfig, string, bool) {
+func (s *Server) prepareSystemHarness(cfg *config.Config, harness, reqModel, harnessModel, hostPermMode string) (config.AccountConfig, string, bool) {
 	if !s.harnessBinaryAvailable(harness, nil) {
 		s.warnHarness("system API-key harness %q not found on PATH; falling back to built-in loop", harness)
 		return config.AccountConfig{}, "", false
@@ -184,13 +184,13 @@ func (s *Server) prepareSystemHarness(cfg *config.Config, harness, reqModel, har
 		Backend:        harness,
 		Enabled:        true,
 		UseHostProfile: true,
-		PermissionMode: s.apiKeyPermMode(reqModel, ""),
+		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
 		MaxConcurrency: 8,
 	}
 	return acct, harnessModel, true
 }
 
-func (s *Server) prepareCustomHarness(cfg *config.Config, harness, reqModel, harnessModel string) (config.AccountConfig, string, bool) {
+func (s *Server) prepareCustomHarness(cfg *config.Config, harness, reqModel, harnessModel, hostPermMode string) (config.AccountConfig, string, bool) {
 	customCmd := strings.Fields(strings.TrimSpace(cfg.ACP.APIKeyHarnessCommand))
 	if !s.harnessBinaryAvailable(harness, customCmd) {
 		s.warnHarness("custom API-key harness %q command not found; falling back to built-in loop", harness)
@@ -218,7 +218,7 @@ func (s *Server) prepareCustomHarness(cfg *config.Config, harness, reqModel, har
 		UseHostProfile: true,
 		CustomCommand:  customCmd,
 		CustomEnv:      customEnv,
-		PermissionMode: s.apiKeyPermMode(reqModel, ""),
+		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
 		MaxConcurrency: 8,
 	}
 	return acct, harnessModel, true

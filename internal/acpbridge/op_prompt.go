@@ -186,20 +186,20 @@ func (b *bridgeServer) handleCancel(msg rpcMsg) {
 // the host explicitly set a mode (or when [acp] expose_modes is on). Otherwise
 // let each account's permission_mode (default: auto-approve) decide, while still
 // supplying permHandler in case an account is set to "ask".
-func (b *bridgeServer) resolvePromptPermissions(reqMode string, reqHostMode bool) (permMode, upstreamACPMode string) {
-	if !reqHostMode && !b.exposeModes() {
+func (s *Server) resolvePromptPermissions(reqMode string, reqHostMode bool) (permMode, upstreamACPMode string) {
+	if !reqHostMode && !s.exposeModes() {
 		return "", ""
 	}
 	permMode = bridgeModeToPermission(reqMode)
-	upstreamACPMode = reqMode
-	if normalizeBridgeMode(reqMode) == "default" {
+	upstreamACPMode = normalizeBridgeMode(reqMode)
+	if upstreamACPMode == "default" {
 		permMode = config.PermAsk
 	}
 	return permMode, upstreamACPMode
 }
 
 func (b *bridgeServer) buildPermissionHandler(sessionID, permMode string) func(context.Context, backend.PermissionRequest) backend.PermissionDecision {
-	if permMode != "" && permMode != config.PermAsk {
+	if permMode == config.PermAutoApprove || permMode == config.PermDeny {
 		return nil
 	}
 	return func(pCtx context.Context, req backend.PermissionRequest) backend.PermissionDecision {
@@ -251,13 +251,26 @@ func (b *bridgeServer) buildPermissionHandler(sessionID, permMode string) func(c
 			} `json:"outcome"`
 		}
 		if json.Unmarshal(resRaw, &out) == nil && out.Outcome.Outcome == "selected" {
-			return backend.PermissionDecision{Approved: true, OptionID: out.Outcome.OptionID}
+			return backend.PermissionDecision{
+				Approved: optionSelectionApproved(out.Outcome.OptionID, req.Options),
+				OptionID: out.Outcome.OptionID,
+			}
 		}
 		if logs := b.gw.Logs(); logs != nil {
 			logs.Warn("acp", fmt.Sprintf("host session/request_permission not selected (session=%s toolCallId=%v resp=%s)", sessionID, toolCall["toolCallId"], string(resRaw)))
 		}
 		return backend.PermissionDecision{Approved: false}
 	}
+}
+
+func optionSelectionApproved(optionID string, opts []backend.PermissionOption) bool {
+	for _, o := range opts {
+		if o.ID == optionID {
+			kind := strings.ToLower(strings.TrimSpace(o.Kind))
+			return kind != "reject_once" && kind != "reject_always"
+		}
+	}
+	return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(optionID)), "reject")
 }
 
 func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnSpec) {
@@ -351,7 +364,7 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	}
 
 	if b.apiKeyOnly(spec.reqModel) {
-		if harnessAcct, harnessModel, ok := b.resolveAPIKeyHarness(spec.reqModel); ok {
+		if harnessAcct, harnessModel, ok := b.resolveAPIKeyHarness(spec.reqModel, spec.permMode); ok {
 			err = b.gw.ACP().Stream(promptCtx, harnessAcct, backend.ChatRequest{
 				Model:                  spec.reqModel,
 				UpstreamModel:          harnessModel,
@@ -453,7 +466,7 @@ func (b *bridgeServer) runAPIKeyToolLoop(
 
 	rt := newToolRuntime(
 		promptCtx, bs.id, spec.reqCwd, b.gw.DataDir(), b.caps, b.callHost, b.notify,
-		b.apiKeyPermMode(spec.reqModel, spec.permMode), spec.permHandler, allowAlways,
+		b.apiKeyPermMode(spec.reqModel, spec.permMode), spec.upstreamACPMode, spec.permHandler, allowAlways,
 		b.apiKeyMCPServers(spec.reqMCP, spec.reqCwd),
 	)
 	defer rt.close()
