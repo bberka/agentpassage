@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -147,6 +148,11 @@ func parseCmdShim(
 		if !fileExists(scriptPath, stat) {
 			return "", nil, false
 		}
+		if len(nodeFlags) == 0 {
+			if nativeExe, ok := resolveNativeCodexExe(scriptPath, stat); ok {
+				return nativeExe, nil, true
+			}
+		}
 		nodePath, ok := resolveShimNode(first, shimDir, stat, lookPath)
 		if !ok {
 			return "", nil, false
@@ -227,6 +233,33 @@ func resolveShimNode(first, shimDir string, stat func(string) (os.FileInfo, erro
 func fileExists(path string, stat func(string) (os.FileInfo, error)) bool {
 	info, err := stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// resolveNativeCodexExe unwraps @openai/codex's Node launcher script
+// (bin/codex.js) directly to its vendored Windows native codex.exe binary.
+// Running codex.exe directly avoids both cmd.exe and the intermediate node.exe
+// wrapper that spawns codex.exe without windowsHide.
+func resolveNativeCodexExe(scriptPath string, stat func(string) (os.FileInfo, error)) (string, bool) {
+	norm := strings.ToLower(filepath.ToSlash(scriptPath))
+	if !strings.HasSuffix(norm, "/@openai/codex/bin/codex.js") {
+		return "", false
+	}
+	pkgRoot := filepath.Dir(filepath.Dir(scriptPath))
+	platPkg, triple := "codex-win32-x64", "x86_64-pc-windows-msvc"
+	if runtime.GOARCH == "arm64" {
+		platPkg, triple = "codex-win32-arm64", "aarch64-pc-windows-msvc"
+	}
+	candidates := []string{
+		filepath.Join(pkgRoot, "node_modules", "@openai", platPkg, "vendor", triple, "bin", "codex.exe"),
+		filepath.Join(pkgRoot, "vendor", triple, "bin", "codex.exe"),
+		filepath.Join(filepath.Dir(pkgRoot), platPkg, "vendor", triple, "bin", "codex.exe"),
+	}
+	for _, c := range candidates {
+		if fileExists(c, stat) {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // splitBatchTokens splits a batch command line into arguments, respecting
