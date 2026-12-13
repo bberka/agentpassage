@@ -728,6 +728,7 @@ func (a *App) cycleAccountPermission(id string) {
 	default:
 		acct.PermissionMode = config.PermDeny
 	}
+	acct.PermissionModeExplicit = true
 	_ = a.srv.ReloadConfig(cfg)
 	a.setStatus(fmt.Sprintf("%s permission mode: %s", acct.Name, acct.PermissionMode), false)
 }

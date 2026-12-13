@@ -64,7 +64,7 @@ func parseCmdShim(
 		}
 		if upper == "@ECHO OFF" || upper == "ECHO OFF" || upper == "SETLOCAL" || upper == "ENDLOCAL" ||
 			upper == "GOTO START" || upper == "EXIT /B" || upper == "CALL :FIND_DP0" ||
-			strings.HasPrefix(upper, "IF EXIST ") || strings.HasPrefix(upper, "IF NOT EXIST ") ||
+			((strings.HasPrefix(upper, "IF EXIST ") || strings.HasPrefix(upper, "IF NOT EXIST ")) && strings.HasSuffix(upper, "(")) ||
 			upper == ") ELSE (" || upper == ")" {
 			continue
 		}
@@ -204,7 +204,7 @@ func expandShimDir(s, shimDir string) string {
 		`%~dp0`, shimDir+string(filepath.Separator),
 		`%~DP0`, shimDir+string(filepath.Separator),
 	)
-	return repl.Replace(s)
+	return filepath.FromSlash(strings.ReplaceAll(repl.Replace(s), `\`, `/`))
 }
 
 func resolveShimNode(first, shimDir string, stat func(string) (os.FileInfo, error), lookPath func(string) (string, error)) (string, bool) {

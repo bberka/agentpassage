@@ -2022,6 +2022,8 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 		// (Full access answers for itself) and not from a silent reject.
 		w.permByID[sess.id] = config.PermAsk
 		effectivePerm = config.PermAsk
+	default:
+		delete(w.permByID, sess.id)
 	}
 	w.acpModeByID[sess.id] = acpMode
 	if req.PermissionHandler != nil {
@@ -2090,17 +2092,28 @@ func (m *Manager) SetSessionMode(ctx context.Context, sessionKey, acpMode, permM
 }
 
 func (w *worker) applySessionMode(ctx context.Context, sess *acpSession, acpMode, effectivePerm string) {
-	targetMode := resolveUpstreamMode(sess, acpMode, effectivePerm)
-	if targetMode == "" || strings.EqualFold(targetMode, sess.currentMode) {
+	w.sessMu.Lock()
+	curMode := sess.currentMode
+	snap := &acpSession{
+		currentMode:    curMode,
+		availableModes: sess.availableModes,
+		modeConfigID:   sess.modeConfigID,
+	}
+	w.sessMu.Unlock()
+
+	targetMode := resolveUpstreamMode(snap, acpMode, effectivePerm)
+	if targetMode == "" || strings.EqualFold(targetMode, curMode) {
 		return
 	}
-	if sess.modeConfigID != "" {
+	if snap.modeConfigID != "" {
 		if _, err := w.call(ctx, "session/set_config_option", setConfigOptionParams{
 			SessionID: sess.id,
-			ConfigID:  sess.modeConfigID,
+			ConfigID:  snap.modeConfigID,
 			Value:     targetMode,
 		}); err == nil {
+			w.sessMu.Lock()
 			sess.currentMode = targetMode
+			w.sessMu.Unlock()
 		}
 		return
 	}
@@ -2108,7 +2121,9 @@ func (w *worker) applySessionMode(ctx context.Context, sess *acpSession, acpMode
 		"sessionId": sess.id,
 		"modeId":    targetMode,
 	}); err == nil {
+		w.sessMu.Lock()
 		sess.currentMode = targetMode
+		w.sessMu.Unlock()
 	}
 }
 

@@ -21,6 +21,7 @@ var (
 	statusCacheVal  StatusInfo
 	statusCacheAt   time.Time
 	statusCacheHas  bool
+	statusCacheGen  uint64
 	statusNow       = time.Now
 	statusQueryFunc = queryStatus
 )
@@ -28,6 +29,7 @@ var (
 func invalidateStatusCache() {
 	statusCacheMu.Lock()
 	statusCacheHas = false
+	statusCacheGen++
 	statusCacheMu.Unlock()
 }
 
@@ -390,14 +392,17 @@ func Status() StatusInfo {
 		statusCacheMu.Unlock()
 		return v
 	}
+	gen := statusCacheGen
 	statusCacheMu.Unlock()
 
 	info := statusQueryFunc()
 
 	statusCacheMu.Lock()
-	statusCacheVal = info
-	statusCacheAt = statusNow()
-	statusCacheHas = true
+	if statusCacheGen == gen {
+		statusCacheVal = info
+		statusCacheAt = statusNow()
+		statusCacheHas = true
+	}
 	statusCacheMu.Unlock()
 	return info
 }

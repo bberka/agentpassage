@@ -163,6 +163,11 @@ func TestResolveShimRejectsUnsafeOrNonShims(t *testing.T) {
 			file:    "noargs.cmd",
 			content: "@echo off\r\n\"%_prog%\" \"%dp0%\\app.js\"\r\n",
 		},
+		{
+			name:    "single-line conditional",
+			file:    "cond.cmd",
+			content: "@echo off\r\nIF EXIST \"%dp0%\\override.exe\" \"%dp0%\\override.exe\" %*\r\n\"%_prog%\" \"%dp0%\\app.js\" %*\r\n",
+		},
 	}
 
 	for _, tc := range cases {

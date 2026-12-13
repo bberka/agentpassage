@@ -160,14 +160,16 @@ func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, ha
 		s.warnHarness("could not sync managed %q config: %v", harness, err)
 		return config.AccountConfig{}, "", false
 	}
+	permMode := s.apiKeyPermMode(reqModel, hostPermMode)
 	acct := config.AccountConfig{
-		ID:             managedHarnessName + "-" + harness,
-		Name:           managedHarnessName,
-		Kind:           config.KindACP,
-		Backend:        harness,
-		Enabled:        true,
-		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
-		MaxConcurrency: 8,
+		ID:                     managedHarnessName + "-" + harness,
+		Name:                   managedHarnessName,
+		Kind:                   config.KindACP,
+		Backend:                harness,
+		Enabled:                true,
+		PermissionMode:         permMode,
+		PermissionModeExplicit: hostPermMode != "" || permMode != config.PermAsk,
+		MaxConcurrency:         8,
 	}
 	return acct, harnessModel, true
 }
@@ -177,15 +179,17 @@ func (s *Server) prepareSystemHarness(cfg *config.Config, harness, reqModel, har
 		s.warnHarness("system API-key harness %q not found on PATH; falling back to built-in loop", harness)
 		return config.AccountConfig{}, "", false
 	}
+	permMode := s.apiKeyPermMode(reqModel, hostPermMode)
 	acct := config.AccountConfig{
-		ID:             managedHarnessName + "-system-" + harness,
-		Name:           managedHarnessName + "-system",
-		Kind:           config.KindACP,
-		Backend:        harness,
-		Enabled:        true,
-		UseHostProfile: true,
-		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
-		MaxConcurrency: 8,
+		ID:                     managedHarnessName + "-system-" + harness,
+		Name:                   managedHarnessName + "-system",
+		Kind:                   config.KindACP,
+		Backend:                harness,
+		Enabled:                true,
+		UseHostProfile:         true,
+		PermissionMode:         permMode,
+		PermissionModeExplicit: hostPermMode != "" || permMode != config.PermAsk,
+		MaxConcurrency:         8,
 	}
 	return acct, harnessModel, true
 }
@@ -209,17 +213,19 @@ func (s *Server) prepareCustomHarness(cfg *config.Config, harness, reqModel, har
 			customEnv["XDG_CONFIG_HOME"] = cfgDir
 		}
 	}
+	permMode := s.apiKeyPermMode(reqModel, hostPermMode)
 	acct := config.AccountConfig{
-		ID:             managedHarnessName + "-custom-" + harness,
-		Name:           managedHarnessName + "-custom",
-		Kind:           config.KindACP,
-		Backend:        harness,
-		Enabled:        true,
-		UseHostProfile: true,
-		CustomCommand:  customCmd,
-		CustomEnv:      customEnv,
-		PermissionMode: s.apiKeyPermMode(reqModel, hostPermMode),
-		MaxConcurrency: 8,
+		ID:                     managedHarnessName + "-custom-" + harness,
+		Name:                   managedHarnessName + "-custom",
+		Kind:                   config.KindACP,
+		Backend:                harness,
+		Enabled:                true,
+		UseHostProfile:         true,
+		CustomCommand:          customCmd,
+		CustomEnv:              customEnv,
+		PermissionMode:         permMode,
+		PermissionModeExplicit: hostPermMode != "" || permMode != config.PermAsk,
+		MaxConcurrency:         8,
 	}
 	return acct, harnessModel, true
 }

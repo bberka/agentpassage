@@ -170,6 +170,7 @@ func cmdAccounts(args []string) error {
 				case "--permission":
 					i++
 					acct.PermissionMode = val
+					acct.PermissionModeExplicit = val != ""
 				case "--daily-budget-usd":
 					i++
 					v, err := strconv.ParseFloat(val, 64)

@@ -622,10 +622,16 @@ func shellCommand(ctx context.Context, command string) *exec.Cmd {
 }
 
 func (rt *toolRuntime) runHostTerminal(ctx context.Context, command, workDir string) (string, error) {
+	shellBin := "sh"
+	shellArgs := []string{"-c", command}
+	if runtime.GOOS == "windows" {
+		shellBin = "powershell.exe"
+		shellArgs = []string{"-NoProfile", "-NonInteractive", "-Command", command}
+	}
 	res, err := rt.callHost(ctx, "terminal/create", map[string]any{
 		"sessionId":       rt.sessionID,
-		"command":         "sh",
-		"args":            []string{"-c", command},
+		"command":         shellBin,
+		"args":            shellArgs,
 		"cwd":             workDir,
 		"outputByteLimit": maxToolOutBytes,
 	})

@@ -295,3 +295,41 @@ func TestCascadeExhaustedQuotaDefaultAndRoundTrip(t *testing.T) {
 		t.Fatal("reloaded EffectiveCascadeExhaustedQuota should be true")
 	}
 }
+
+func TestSaveLoadPreservesPermissionModeExplicit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	cfg.Accounts = []AccountConfig{
+		{
+			ID:      "codex-default",
+			Name:    "default",
+			Kind:    KindACP,
+			Backend: "codex",
+			Enabled: true,
+		},
+		{
+			ID:                     "codex-explicit",
+			Name:                   "explicit",
+			Kind:                   KindACP,
+			Backend:                "codex",
+			Enabled:                true,
+			PermissionMode:         PermAutoApprove,
+			PermissionModeExplicit: true,
+		},
+	}
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := loaded.FindAccount("codex-default")
+	if def == nil || def.PermissionModeExplicit {
+		t.Fatalf("codex-default PermissionModeExplicit = %v, want false", def != nil && def.PermissionModeExplicit)
+	}
+	exp := loaded.FindAccount("codex-explicit")
+	if exp == nil || !exp.PermissionModeExplicit || exp.PermissionMode != PermAutoApprove {
+		t.Fatalf("codex-explicit = %+v, want explicit auto-approve", exp)
+	}
+}

@@ -51,9 +51,12 @@ func (b *bridgeServer) handleSetConfigOption(msg rpcMsg) {
 	b.sessMu.Unlock()
 	if modeChanged && b.gw != nil && b.gw.ACP() != nil {
 		permMode, upstreamACPMode := b.resolvePromptPermissions(curMode, true)
-		modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
-		b.gw.ACP().SetSessionMode(modeCtx, p.SessionID, upstreamACPMode, permMode)
-		cancel()
+		sid := p.SessionID
+		go func() {
+			modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+			defer cancel()
+			b.gw.ACP().SetSessionMode(modeCtx, sid, upstreamACPMode, permMode)
+		}()
 	}
 	configOpts := b.refreshOptions(p.SessionID, curModel, curEffort, curMode)
 	b.replyOK(msg.ID, map[string]any{
@@ -83,9 +86,12 @@ func (b *bridgeServer) handleSetMode(msg rpcMsg) {
 	b.sessMu.Unlock()
 	if b.gw != nil && b.gw.ACP() != nil {
 		permMode, upstreamACPMode := b.resolvePromptPermissions(curMode, true)
-		modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
-		b.gw.ACP().SetSessionMode(modeCtx, p.SessionID, upstreamACPMode, permMode)
-		cancel()
+		sid := p.SessionID
+		go func() {
+			modeCtx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+			defer cancel()
+			b.gw.ACP().SetSessionMode(modeCtx, sid, upstreamACPMode, permMode)
+		}()
 	}
 	configOpts := b.refreshOptions(p.SessionID, curModel, curEffort, curMode)
 	b.notifyOptions(p.SessionID, configOpts)
