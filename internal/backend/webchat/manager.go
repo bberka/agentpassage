@@ -394,10 +394,8 @@ func (m *Manager) Test(ctx context.Context, acct config.AccountConfig) ([]string
 			}
 			siteDef, _ := SiteForBackend(acct.Backend)
 			return append([]string(nil), siteDef.DefaultModels...), nil
-		} else if err != nil {
-			if _, ok := err.(*backend.BackendError); ok {
-				return nil, err
-			}
+		} else if _, ok := err.(*backend.BackendError); ok {
+			return nil, err
 		}
 		return nil, &backend.BackendError{
 			Kind:    backend.ErrKindTransient,
