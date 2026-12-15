@@ -1,7 +1,7 @@
 // AgentPassage (apx) WebChat Bridge — MV3 Service Worker
 // Maintains a localhost WebSocket to apx and routes turns to real browser tabs.
 
-const EXT_VERSION = "0.2.0";
+const EXT_VERSION = "0.2.1";
 const DEFAULT_GATEWAY = "http://127.0.0.1:8787";
 
 const SITE_HOME = {

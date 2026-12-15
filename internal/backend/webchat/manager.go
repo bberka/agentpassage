@@ -91,6 +91,9 @@ type Manager struct {
 	tokenCheck   func(string) bool
 	client       *extClient
 	modelsBySite map[string][]ModelInfo
+	daemonURL    string
+	daemonKey    string
+	localServer  bool
 
 	turnsMu sync.Mutex
 	turns   map[string]*turnStream
@@ -323,10 +326,8 @@ func (m *Manager) activeClient() *extClient {
 	return m.client
 }
 
-// Discover returns models reported by the connected browser extension's model
-// selector for acct's site, falling back to built-in defaults if offline.
-func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ backend.DiscoverOptions) (backend.DiscoveryResult, error) {
-	siteDef, _ := SiteForBackend(acct.Backend)
+func (m *Manager) discoverLocalInfos(ctx context.Context, backendID string) []ModelInfo {
+	siteDef, _ := SiteForBackend(backendID)
 	site := siteDef.Site
 
 	var infos []ModelInfo
@@ -339,6 +340,22 @@ func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ bac
 		m.mu.RLock()
 		infos = append([]ModelInfo(nil), m.modelsBySite[site]...)
 		m.mu.RUnlock()
+	}
+	return infos
+}
+
+// Discover returns models reported by the connected browser extension's model
+// selector for acct's site, delegating to the running apx daemon if this
+// process is a client (e.g. apx acp, attached TUI, CLI), and falling back to
+// built-in defaults only when offline.
+func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ backend.DiscoverOptions) (backend.DiscoveryResult, error) {
+	siteDef, _ := SiteForBackend(acct.Backend)
+
+	infos := m.discoverLocalInfos(ctx, acct.Backend)
+	if len(infos) == 0 && m.activeClient() == nil {
+		if proxied, _, err := m.discoverViaDaemon(ctx, acct.Backend, false); err == nil && len(proxied) > 0 {
+			infos = proxied
+		}
 	}
 
 	res := backend.DiscoveryResult{
@@ -365,6 +382,21 @@ func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ bac
 // Test verifies that the browser extension is connected and lists available models.
 func (m *Manager) Test(ctx context.Context, acct config.AccountConfig) ([]string, error) {
 	if m.activeClient() == nil {
+		if infos, connected, err := m.discoverViaDaemon(ctx, acct.Backend, true); err == nil && connected {
+			if len(infos) > 0 {
+				out := make([]string, 0, len(infos))
+				for _, mi := range infos {
+					if id := strings.TrimSpace(mi.ID); id != "" {
+						out = append(out, id)
+					}
+				}
+				return out, nil
+			}
+			siteDef, _ := SiteForBackend(acct.Backend)
+			return append([]string(nil), siteDef.DefaultModels...), nil
+		} else if _, ok := err.(*backend.BackendError); ok {
+			return nil, err
+		}
 		return nil, &backend.BackendError{
 			Kind:    backend.ErrKindTransient,
 			Message: "No browser extension connected. Load extensions/apx-webchat in Chrome/Edge and connect it to apx.",
@@ -444,6 +476,15 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) error {
+	if m.activeClient() == nil {
+		if usedDaemon, err := m.streamViaDaemon(ctx, acct, req, cb); usedDaemon {
+			return err
+		}
+	}
+	return m.streamLocal(ctx, acct, req, cb)
+}
+
+func (m *Manager) streamLocal(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) error {
 	ec := m.activeClient()
 	if ec == nil {
 		return &backend.BackendError{

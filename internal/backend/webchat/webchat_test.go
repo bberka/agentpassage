@@ -399,3 +399,109 @@ func TestDeltaPromptSpillsLargeToolOutputToAttachment(t *testing.T) {
 		t.Fatalf("prompt should reference attachment filename, got %q", prompt)
 	}
 }
+
+func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
+	dir := t.TempDir()
+	daemonMgr := NewManager(dir, nil)
+	daemonMgr.SetLocalServer(true)
+	daemonMgr.SetTokenCheck(func(tok string) bool { return tok == "local-secret" })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_apx/webchat/ws", daemonMgr.ServeWS)
+	mux.HandleFunc("GET /_apx/webchat/models", daemonMgr.ServeProxyModels)
+	mux.HandleFunc("POST /_apx/webchat/turn", daemonMgr.ServeProxyTurn)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	ext := dialTestWS(t, ts.URL+"/_apx/webchat/ws?token=local-secret")
+	defer ext.conn.Close()
+	ext.sendJSON(t, wireEnvelope{
+		Type:    "hello",
+		Version: "0.2.1",
+		Sites:   []string{"gemini"},
+		AllModels: map[string][]ModelInfo{
+			"gemini": {
+				{ID: "auto", DisplayName: "Auto"},
+				{ID: "4-hydrogen", DisplayName: "4 Hydrogen"},
+				{ID: "4-neon", DisplayName: "4 Neon"},
+			},
+		},
+	})
+	_ = ext.readJSON(t) // hello_ack
+
+	// Simulate a sibling apx process (apx acp, attached TUI, CLI) with NO local WS client.
+	clientMgr := NewManager(dir, nil)
+	clientMgr.SetDaemonTarget(ts.URL, "local-secret")
+
+	acct := config.AccountConfig{
+		ID:      "gemini-web:default",
+		Backend: "gemini-web",
+		Kind:    config.KindWebChat,
+	}
+
+	// Discover via daemon proxy (mock extension replies to list_models).
+	discCh := make(chan backend.DiscoveryResult, 1)
+	discErr := make(chan error, 1)
+	go func() {
+		res, err := clientMgr.Discover(context.Background(), acct, backend.DiscoverOptions{})
+		discCh <- res
+		discErr <- err
+	}()
+	lmReq := ext.readJSON(t)
+	if lmReq.Type != "list_models" || lmReq.Site != "gemini" {
+		t.Fatalf("expected list_models for gemini, got %+v", lmReq)
+	}
+	ext.sendJSON(t, wireEnvelope{
+		Type:      "list_models_result",
+		RequestID: lmReq.RequestID,
+		Site:      "gemini",
+		Models: []ModelInfo{
+			{ID: "auto", DisplayName: "Auto"},
+			{ID: "4-hydrogen", DisplayName: "4 Hydrogen"},
+			{ID: "4-neon", DisplayName: "4 Neon"},
+		},
+	})
+	if err := <-discErr; err != nil {
+		t.Fatalf("Discover via daemon failed: %v", err)
+	}
+	res := <-discCh
+	if len(res.Models) != 3 || res.Models[2] != "4-neon" || res.Labels["4-neon"] != "4 Neon" {
+		t.Fatalf("unexpected proxied discovery result: %+v", res)
+	}
+
+	// Stream via daemon proxy.
+	var streamed strings.Builder
+	var gotCalls []backend.ToolCallDelta
+	streamDone := make(chan error, 1)
+	go func() {
+		streamDone <- clientMgr.Stream(context.Background(), acct, backend.ChatRequest{
+			Model:         "4-neon",
+			UpstreamModel: "4-neon",
+			Conversation:  "acp-thread-1",
+			Messages:      []backend.Message{{Role: "user", Content: "Hi"}},
+			Tools:         []backend.Tool{{Name: "read_file", Description: "Read a file"}},
+		}, func(ch backend.StreamChunk) error {
+			streamed.WriteString(ch.Delta)
+			gotCalls = append(gotCalls, ch.ToolCalls...)
+			return nil
+		})
+	}()
+
+	turnReq := ext.readJSON(t)
+	if turnReq.Type != "run_turn" || turnReq.Site != "gemini" || turnReq.Model != "4-neon" {
+		t.Fatalf("unexpected proxied run_turn: %+v", turnReq)
+	}
+	ext.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: turnReq.TurnID, Delta: "Checking. "})
+	ext.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: turnReq.TurnID, Delta: `<apx_tool_call>{"name":"read_file","arguments":{"path":"go.mod"}}</apx_tool_call>`})
+	ext.sendJSON(t, wireEnvelope{Type: "turn_done", TurnID: turnReq.TurnID, RemoteURL: "https://gemini.google.com/app/xyz", TabID: 9})
+
+	if err := <-streamDone; err != nil {
+		t.Fatalf("Stream via daemon failed: %v", err)
+	}
+	if strings.TrimSpace(streamed.String()) != "Checking." {
+		t.Fatalf("unexpected streamed text: %q", streamed.String())
+	}
+	if len(gotCalls) != 1 || gotCalls[0].Name != "read_file" {
+		t.Fatalf("expected 1 read_file tool call, got %+v", gotCalls)
+	}
+}

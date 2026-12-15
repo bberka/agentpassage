@@ -23,8 +23,23 @@ window.__apxAdapter = (() => {
   const MODEL_BUTTON_SELECTORS = [
     'button[data-test-id="bard-mode-menu-button"]',
     'bard-mode-switcher button',
-    'button[aria-label*="model"]',
+    'button[aria-label*="model" i]',
+    'button[aria-label*="mode" i]',
   ];
+
+  const MODEL_ITEM_SELECTORS = [
+    '.cdk-overlay-pane [role="menuitemradio"]',
+    '.cdk-overlay-pane [role="menuitem"]',
+    '.cdk-overlay-pane [role="option"]',
+    '.cdk-overlay-pane .bard-mode-list-button',
+    '.cdk-overlay-pane button',
+    '[role="menuitemradio"]',
+    '[role="menuitem"]',
+    '[role="option"]',
+    '.bard-mode-list-button',
+  ];
+
+  const MODEL_NAME_RE = /\b(gemini|hydrogen|neon|carbon|flash|pro|ultra|thinking|fast|2\.\d|3\.\d|4)\b/i;
 
   function detectLoginNeeded() {
     if (window.location.hostname.includes("accounts.google.com")) {
@@ -50,6 +65,68 @@ window.__apxAdapter = (() => {
       .replace(/^-+|-+$/g, "");
   }
 
+  function isLockedMenuItem(item) {
+    if (item.disabled || item.getAttribute("aria-disabled") === "true") {
+      return true;
+    }
+    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon]");
+    for (const ic of icons) {
+      const name = (
+        (ic.getAttribute("fonticon") || "") +
+        " " +
+        (ic.getAttribute("data-mat-icon-name") || "") +
+        " " +
+        (ic.textContent || "")
+      ).toLowerCase();
+      if (name.includes("lock")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isSubmenuTrigger(item, lines) {
+    if (item.getAttribute("aria-haspopup") === "menu" || item.getAttribute("aria-haspopup") === "true") {
+      return true;
+    }
+    const joined = lines.join(" ").toLowerCase();
+    if (joined.includes("thinking level")) {
+      return true;
+    }
+    return false;
+  }
+
+  function extractModelFromItem(item) {
+    if (!item || item.offsetParent === null) return null;
+    if (isLockedMenuItem(item)) return null;
+    const lines = (item.innerText || "")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return null;
+    if (isSubmenuTrigger(item, lines)) return null;
+
+    let displayName = lines[0];
+    if (lines[0].toLowerCase() === "auto") {
+      displayName = "Auto";
+    } else if (lines.length >= 2) {
+      const l0IsModel = MODEL_NAME_RE.test(lines[0]);
+      const l1IsModel = MODEL_NAME_RE.test(lines[1]);
+      if (l1IsModel && !l0IsModel) {
+        displayName = lines[1];
+      } else if (l0IsModel) {
+        displayName = lines[0];
+      } else {
+        displayName = lines[0];
+      }
+    }
+
+    if (!displayName || displayName.length > 48) return null;
+    const id = slugifyModel(displayName);
+    if (!id) return null;
+    return { id, display_name: displayName, allText: lines.join(" ") };
+  }
+
   async function listModels() {
     const btn = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
     if (!btn) {
@@ -59,21 +136,19 @@ window.__apxAdapter = (() => {
     const seen = new Set();
 
     btn.click();
-    await dom.sleep(300);
-    const items = document.querySelectorAll('[role="menuitem"], [role="option"], .bard-mode-list-button');
+    await dom.sleep(450);
+    const items = document.querySelectorAll(MODEL_ITEM_SELECTORS.join(","));
     for (const item of items) {
-      const text = (item.innerText || "").split("\n")[0].trim();
-      if (!text || text.length > 48) continue;
-      const id = slugifyModel(text);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      found.push({ id, display_name: text });
+      const parsed = extractModelFromItem(item);
+      if (!parsed || seen.has(parsed.id)) continue;
+      seen.add(parsed.id);
+      found.push({ id: parsed.id, display_name: parsed.display_name });
     }
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await dom.sleep(150);
 
     if (found.length === 0) {
-      const current = (btn.innerText || "").trim();
+      const current = (btn.innerText || "").split("\n")[0].trim();
       if (current) {
         found.push({ id: slugifyModel(current), display_name: current });
       }
@@ -86,20 +161,24 @@ window.__apxAdapter = (() => {
     const btn = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
     if (!btn) return;
 
-    const currentSlug = slugifyModel(btn.innerText || "");
-    if (currentSlug && (currentSlug === modelId || currentSlug.includes(modelId))) {
+    const currentSlug = slugifyModel((btn.innerText || "").split("\n")[0].trim());
+    if (currentSlug && (currentSlug === modelId || currentSlug.includes(modelId) || modelId.endsWith("-" + currentSlug))) {
       return;
     }
 
     btn.click();
-    await dom.sleep(300);
-    const items = Array.from(
-      document.querySelectorAll('[role="menuitem"], [role="option"], .bard-mode-list-button')
-    );
+    await dom.sleep(450);
+    const items = Array.from(document.querySelectorAll(MODEL_ITEM_SELECTORS.join(",")));
     const target = items.find((item) => {
-      const label = (item.innerText || "").split("\n")[0].trim();
-      const slug = slugifyModel(label);
-      return slug === modelId || slug.includes(modelId) || modelId.includes(slug);
+      const parsed = extractModelFromItem(item);
+      if (!parsed) return false;
+      const allSlug = slugifyModel(parsed.allText);
+      return (
+        parsed.id === modelId ||
+        parsed.id.includes(modelId) ||
+        modelId.includes(parsed.id) ||
+        allSlug.includes(modelId)
+      );
     });
     if (target) {
       target.click();

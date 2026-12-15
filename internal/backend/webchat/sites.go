@@ -28,7 +28,7 @@ var BuiltInSites = []SiteDef{
 		Site:          "gemini",
 		DisplayName:   "Gemini Web",
 		URL:           "https://gemini.google.com/app",
-		DefaultModels: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+		DefaultModels: []string{"auto", "4-neon", "4-hydrogen"},
 	},
 	{
 		BackendID:     "claude-web",
