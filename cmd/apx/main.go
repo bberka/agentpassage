@@ -60,6 +60,8 @@ func run(args []string) error {
 			return cmdACPBridge()
 		case "mcp":
 			return cmdMCP()
+		case "webchat":
+			return cmdWebChat(args[1:])
 		case "accounts", "account":
 			return cmdAccounts(args[1:])
 		case "add":

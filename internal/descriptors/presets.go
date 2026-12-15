@@ -75,7 +75,7 @@ func PresetForBackend(backend string) (ProviderPreset, bool) {
 // IsSubscription reports whether acct is billed as a subscription: an agent
 // account, or an API-key account on a flat-rate plan.
 func IsSubscription(acct config.AccountConfig) bool {
-	if acct.Kind == config.KindACP || acct.Kind == config.KindCLI {
+	if acct.Kind == config.KindACP || acct.Kind == config.KindCLI || acct.Kind == config.KindWebChat {
 		return true
 	}
 	p, ok := PresetForBackend(acct.Backend)

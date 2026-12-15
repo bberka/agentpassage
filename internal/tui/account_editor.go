@@ -41,7 +41,10 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 
 	urlOrCwd := acct.BaseURL
 	urlOrCwdPH := "https://api.openai.com/v1"
-	if acct.Kind != config.KindAPIKey {
+	if acct.Kind == config.KindWebChat {
+		urlOrCwd = acct.SystemPrompt
+		urlOrCwdPH = "optional extra system prompt for this webchat account"
+	} else if acct.Kind != config.KindAPIKey {
 		urlOrCwd = acct.DefaultCwd
 		urlOrCwdPH = "default working directory (optional)"
 	}
@@ -68,6 +71,9 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		makeInput(dailyStr, "daily USD budget (blank = unlimited)"),
 		makeInput(monthlyStr, "monthly USD budget (blank = unlimited)"),
 	}
+	if acct.Kind == config.KindWebChat {
+		inputs[1].CharLimit = 1024
+	}
 	inputs[0].Focus()
 
 	a.acctEditor = &accountEditorState{
@@ -93,6 +99,9 @@ func (ed *accountEditorState) fieldCount() int {
 			return 9 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness, extraUsage
 		}
 		return 8 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness
+	}
+	if ed.kind == config.KindWebChat {
+		return 8 // name, systemPrompt, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness
 	}
 	return 9 // name, cwd, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, permMode, hostProfile
 }
@@ -154,8 +163,8 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.exposeMode = config.ExposePool
 				}
-			case 7: // acpHarness for API-key accounts, or permissionMode for agent accounts
-				if ed.kind == config.KindAPIKey {
+			case 7: // acpHarness for API-key/webchat accounts, or permissionMode for agent accounts
+				if ed.kind == config.KindAPIKey || ed.kind == config.KindWebChat {
 					ed.acpHarness = a.nextAPIKeyHarness(a.srv.Config(), ed.acpHarness)
 					break
 				}
@@ -250,6 +259,9 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		if acct.Kind == config.KindAPIKey {
 			urlChanged = acct.BaseURL != urlOrCwd
 			acct.BaseURL = urlOrCwd
+			acct.ACPHarness = ed.acpHarness
+		} else if acct.Kind == config.KindWebChat {
+			acct.SystemPrompt = urlOrCwd
 			acct.ACPHarness = ed.acpHarness
 		} else {
 			acct.DefaultCwd = urlOrCwd
@@ -370,7 +382,9 @@ func (a *App) viewAccountEditorModal() string {
 	innerW := cardW - 6
 
 	urlLabel := "Base URL"
-	if ed.kind != config.KindAPIKey {
+	if ed.kind == config.KindWebChat {
+		urlLabel = "System Prompt"
+	} else if ed.kind != config.KindAPIKey {
 		urlLabel = "Default Cwd"
 	}
 
@@ -404,9 +418,9 @@ func (a *App) viewAccountEditorModal() string {
 	}
 
 	renderToggle(6, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
-	if ed.kind == config.KindAPIKey {
+	if ed.kind == config.KindAPIKey || ed.kind == config.KindWebChat {
 		renderToggle(7, "ACP Harness", a.labelAPIKeyHarness(a.srv.Config(), ed.acpHarness), "(space: cycle harness)")
-		if ed.backend == "opencode-go" {
+		if ed.kind == config.KindAPIKey && ed.backend == "opencode-go" {
 			extra := "off"
 			if ed.extraUsage {
 				extra = "on"

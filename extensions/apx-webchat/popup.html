@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>apx WebChat Bridge</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      width: 320px;
+      margin: 0;
+      padding: 12px;
+      background: #111827;
+      color: #f3f4f6;
+      font-size: 13px;
+    }
+    h1 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .on { background: #14532d; color: #86efac; }
+    .off { background: #7f1d1d; color: #fca5a5; }
+    label { display: block; font-size: 11px; color: #9ca3af; margin-top: 8px; }
+    input {
+      width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 8px;
+      border-radius: 6px; border: 1px solid #374151; background: #1f2937; color: #f9fafb;
+    }
+    .row { display: flex; gap: 6px; margin-top: 10px; }
+    button {
+      flex: 1; padding: 6px 8px; border-radius: 6px; border: 0; cursor: pointer;
+      background: #2563eb; color: #fff; font-weight: 600; font-size: 12px;
+    }
+    button.secondary { background: #374151; }
+    .threads { margin-top: 12px; border-top: 1px solid #1f2937; padding-top: 8px; max-height: 180px; overflow-y: auto; }
+    .thread {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 0; border-bottom: 1px solid #1f2937; gap: 6px;
+    }
+    .thread span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .thread button { flex: 0 0 auto; padding: 3px 6px; font-size: 11px; }
+    .threads-hdr { display: flex; justify-content: space-between; align-items: center; }
+    .threads-hdr button { flex: 0 0 auto; padding: 2px 6px; font-size: 10px; }
+    .thread-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+    button.danger { background: #7f1d1d; color: #fecaca; }
+    .muted { color: #9ca3af; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>apx WebChat Bridge</span>
+    <span id="status" class="badge off">Disconnected</span>
+  </h1>
+
+  <label for="gatewayUrl">apx Gateway URL</label>
+  <input id="gatewayUrl" type="text" placeholder="http://127.0.0.1:8787" />
+
+  <label for="localKey">Local Key (from apx)</label>
+  <input id="localKey" type="password" placeholder="Optional if auth disabled" />
+
+  <div class="row">
+    <button id="saveBtn">Save &amp; Connect</button>
+    <button id="refreshBtn" class="secondary">Refresh Models</button>
+  </div>
+
+  <div class="threads">
+    <div class="threads-hdr">
+      <div class="muted">Active Threads</div>
+      <button id="clearAllBtn" class="secondary">Clear All</button>
+    </div>
+    <div id="threadList" class="muted" style="margin-top:4px;">None yet</div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
