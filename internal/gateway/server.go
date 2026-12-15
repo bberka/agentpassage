@@ -119,6 +119,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
 	webchatMgr := webchat.NewManager(dataDir, logs)
 	webchatMgr.SetConfig(cfg.WebChat, cfg.Sessions)
+	webchatMgr.SetDaemonTarget(webchatDaemonURL(cfg), cfg.Server.LocalKey)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,
@@ -459,6 +460,7 @@ func (s *Server) applyRuntimeConfig(cfg *config.Config) {
 	}
 	if s.webchatBE != nil {
 		s.webchatBE.SetConfig(cfg.WebChat, cfg.Sessions)
+		s.webchatBE.SetDaemonTarget(webchatDaemonURL(cfg), cfg.Server.LocalKey)
 	}
 	if s.health != nil {
 		s.health.UpdateConfig(cfg.Health)
@@ -893,6 +895,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/health/check", s.withAdminAuth(s.handleAdminHealthCheck))
 	mux.HandleFunc("GET /admin/webchat/status", s.withAdminAuth(s.handleAdminWebChatStatus))
 	mux.HandleFunc("GET /_apx/webchat/ws", s.webchatBE.ServeWS)
+	mux.HandleFunc("GET /_apx/webchat/models", s.webchatBE.ServeProxyModels)
+	mux.HandleFunc("POST /_apx/webchat/turn", s.webchatBE.ServeProxyTurn)
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
 	mux.HandleFunc("POST /admin/export", s.withAdminAuth(s.handleAdminExport))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
@@ -1051,6 +1055,9 @@ func (s *Server) Start() error {
 	s.running = true
 	s.listenOn = ln.Addr().String()
 	s.mu.Unlock()
+	if s.webchatBE != nil {
+		s.webchatBE.SetLocalServer(true)
+	}
 
 	if !cfg.IsLoopbackBind() && s.logs != nil {
 		s.logs.Warn("system", fmt.Sprintf("WARNING: gateway bound to non-loopback address %s", ln.Addr().String()))
@@ -1495,6 +1502,17 @@ func (s *Server) handleAdminHealthCheck(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleAdminWebChatStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.webchatBE.Status())
+}
+
+func webchatDaemonURL(cfg *config.Config) string {
+	if cfg == nil || cfg.Server.Port <= 0 {
+		return ""
+	}
+	host := strings.TrimSpace(cfg.Server.Bind)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.Server.Port))
 }
 
 func (s *Server) handleAdminQuota(w http.ResponseWriter, r *http.Request) {
