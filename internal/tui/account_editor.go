@@ -70,6 +70,7 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		makeInput(strconv.Itoa(acct.MaxConcurrency), "max concurrent requests"),
 		makeInput(dailyStr, "daily USD budget (blank = unlimited)"),
 		makeInput(monthlyStr, "monthly USD budget (blank = unlimited)"),
+		makeInput(acct.ActiveHours, "e.g. 16:30-00:30 UTC (blank = always)"),
 	}
 	if acct.Kind == config.KindWebChat {
 		inputs[1].CharLimit = 1024
@@ -96,14 +97,14 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 func (ed *accountEditorState) fieldCount() int {
 	if ed.kind == config.KindAPIKey {
 		if ed.backend == "opencode-go" {
-			return 9 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness, extraUsage
+			return 10 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, activeHours, exposeMode, acpHarness, extraUsage
 		}
-		return 8 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness
+		return 9 // name, baseURL, prefix, concurrency, dailyBudget, monthlyBudget, activeHours, exposeMode, acpHarness
 	}
 	if ed.kind == config.KindWebChat {
-		return 8 // name, systemPrompt, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, acpHarness
+		return 9 // name, systemPrompt, prefix, concurrency, dailyBudget, monthlyBudget, activeHours, exposeMode, acpHarness
 	}
-	return 9 // name, cwd, prefix, concurrency, dailyBudget, monthlyBudget, exposeMode, permMode, hostProfile
+	return 10 // name, cwd, prefix, concurrency, dailyBudget, monthlyBudget, activeHours, exposeMode, permMode, hostProfile
 }
 
 func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -154,7 +155,7 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case " ", "left", "right":
 		if ed.focus >= len(ed.inputs) {
 			switch ed.focus {
-			case 6: // exposeMode
+			case 7: // exposeMode
 				switch ed.exposeMode {
 				case config.ExposePool:
 					ed.exposeMode = config.ExposePrefix
@@ -163,7 +164,7 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.exposeMode = config.ExposePool
 				}
-			case 7: // acpHarness for API-key/webchat accounts, or permissionMode for agent accounts
+			case 8: // acpHarness for API-key/webchat accounts, or permissionMode for agent accounts
 				if ed.kind == config.KindAPIKey || ed.kind == config.KindWebChat {
 					ed.acpHarness = a.nextAPIKeyHarness(a.srv.Config(), ed.acpHarness)
 					break
@@ -176,7 +177,7 @@ func (a *App) updateAccountEditorModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				default:
 					ed.permissionMode = config.PermDeny
 				}
-			case 8: // extraUsage for opencode-go, or useHostProfile for agent accounts
+			case 9: // extraUsage for opencode-go, or useHostProfile for agent accounts
 				if ed.kind == config.KindAPIKey {
 					ed.extraUsage = !ed.extraUsage
 					break
@@ -243,6 +244,11 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		}
 		monthlyBudget = v
 	}
+	activeHours := strings.TrimSpace(ed.inputs[6].Value())
+	if _, err := config.ParseActiveHours(activeHours); err != nil {
+		a.setStatus("Active hours: "+err.Error(), true)
+		return a, nil
+	}
 
 	if newName != ed.origName {
 		if err := a.renameAccount(ed.accountID, newName); err != nil {
@@ -280,6 +286,7 @@ func (a *App) saveAccountEditor() (tea.Model, tea.Cmd) {
 		acct.MaxConcurrency = maxConc
 		acct.DailyBudgetUSD = dailyBudget
 		acct.MonthlyBudgetUSD = monthlyBudget
+		acct.ActiveHours = activeHours
 		_ = a.srv.ReloadConfig(cfg)
 		if urlChanged {
 			a.setStatus(fmt.Sprintf("Saved %s/%s — fetching models from updated URL...", acct.Backend, acct.Name), false)
@@ -394,7 +401,7 @@ func (a *App) viewAccountEditorModal() string {
 	lines = append(lines, "")
 
 	const labelW = 18
-	inputLabels := []string{"Name", urlLabel, "Model Prefix", "Concurrency", "Daily Budget $", "Monthly Budget $"}
+	inputLabels := []string{"Name", urlLabel, "Model Prefix", "Concurrency", "Daily Budget $", "Monthly Budget $", "Active Hours"}
 	for i, lbl := range inputLabels {
 		prefix := a.surfaceText("  ")
 		lStyle := a.styles.Muted
@@ -417,23 +424,23 @@ func (a *App) viewAccountEditorModal() string {
 		lines = append(lines, prefix+a.styles.PadCell(lStyle.Render(lbl+":"), labelW)+a.styles.ColGap(1)+vStyle.Render("◀ "+val+" ▶")+a.styles.ColGap(2)+a.styles.Muted.Render(hint))
 	}
 
-	renderToggle(6, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
+	renderToggle(7, "Expose Mode", ed.exposeMode, "(space: pool / prefix / both)")
 	if ed.kind == config.KindAPIKey || ed.kind == config.KindWebChat {
-		renderToggle(7, "ACP Harness", a.labelAPIKeyHarness(a.srv.Config(), ed.acpHarness), "(space: cycle harness)")
+		renderToggle(8, "ACP Harness", a.labelAPIKeyHarness(a.srv.Config(), ed.acpHarness), "(space: cycle harness)")
 		if ed.kind == config.KindAPIKey && ed.backend == "opencode-go" {
 			extra := "off"
 			if ed.extraUsage {
 				extra = "on"
 			}
-			renderToggle(8, "Extra Usage", extra, "(space: on / off; pays past the meters)")
+			renderToggle(9, "Extra Usage", extra, "(space: on / off; pays past the meters)")
 		}
 	} else {
-		renderToggle(7, "Permissions", ed.permissionMode, "(space: deny / ask / auto-approve)")
+		renderToggle(8, "Permissions", ed.permissionMode, "(space: deny / ask / auto-approve)")
 		prof := "isolated profile"
 		if ed.useHostProfile {
 			prof = "host CLI login"
 		}
-		renderToggle(8, "Profile", prof, "(space: isolated / host)")
+		renderToggle(9, "Profile", prof, "(space: isolated / host)")
 	}
 
 	lines = append(lines, "")

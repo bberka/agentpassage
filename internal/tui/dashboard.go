@@ -282,6 +282,12 @@ func (a *App) renderState(s pool.AccountSnapshot) string {
 			label = quota.FormatResetIn(s.CooldownUntil, now)
 		}
 		return a.styles.StateCool.Render("◷ " + label)
+	case pool.StateOffHours:
+		label := "hours"
+		if now := time.Now(); s.NextActiveAt != nil && s.NextActiveAt.After(now) {
+			label = quota.FormatResetIn(s.NextActiveAt, now)
+		}
+		return a.styles.StateCool.Render("◷ " + label)
 	case pool.StateLoginNeeded:
 		return a.styles.StateWarn.Render("▲ login")
 	default:

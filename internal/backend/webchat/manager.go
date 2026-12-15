@@ -375,7 +375,11 @@ func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ bac
 		return res, nil
 	}
 
-	res.Models = append([]string(nil), siteDef.DefaultModels...)
+	// Only fall back to built-in defaults if the account has no saved models yet,
+	// so an offline refresh doesn't overwrite a previously discovered live list.
+	if len(acct.AvailableModels) == 0 && len(acct.Models) == 0 {
+		res.Models = append([]string(nil), siteDef.DefaultModels...)
+	}
 	return res, nil
 }
 

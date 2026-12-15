@@ -27,19 +27,23 @@ window.__apxAdapter = (() => {
     'button[aria-label*="mode" i]',
   ];
 
-  const MODEL_ITEM_SELECTORS = [
+  const OVERLAY_ITEM_SELECTORS = [
     '.cdk-overlay-pane [role="menuitemradio"]',
     '.cdk-overlay-pane [role="menuitem"]',
     '.cdk-overlay-pane [role="option"]',
     '.cdk-overlay-pane .bard-mode-list-button',
     '.cdk-overlay-pane button',
+  ];
+
+  const FALLBACK_ITEM_SELECTORS = [
     '[role="menuitemradio"]',
     '[role="menuitem"]',
     '[role="option"]',
     '.bard-mode-list-button',
   ];
 
-  const MODEL_NAME_RE = /\b(gemini|hydrogen|neon|carbon|flash|pro|ultra|thinking|fast|2\.\d|3\.\d|4)\b/i;
+  const MODEL_NAME_RE = /\b(gemini|hydrogen|neon|carbon|flash|pro|ultra|fast|2\.\d|3\.\d|4)\b/i;
+  const SUBMENU_ICON_RE = /(chevron_right|arrow_right|keyboard_arrow_right|navigate_next)/i;
 
   function detectLoginNeeded() {
     if (window.location.hostname.includes("accounts.google.com")) {
@@ -69,12 +73,18 @@ window.__apxAdapter = (() => {
     if (item.disabled || item.getAttribute("aria-disabled") === "true") {
       return true;
     }
-    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon]");
+    const aria = (item.getAttribute("aria-label") || "").toLowerCase();
+    if (aria.includes("locked") || aria.includes("upgrade")) {
+      return true;
+    }
+    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon], svg");
     for (const ic of icons) {
       const name = (
         (ic.getAttribute("fonticon") || "") +
         " " +
         (ic.getAttribute("data-mat-icon-name") || "") +
+        " " +
+        (ic.getAttribute("aria-label") || "") +
         " " +
         (ic.textContent || "")
       ).toLowerCase();
@@ -89,6 +99,22 @@ window.__apxAdapter = (() => {
     if (item.getAttribute("aria-haspopup") === "menu" || item.getAttribute("aria-haspopup") === "true") {
       return true;
     }
+    if (item.classList && item.classList.contains("mat-menu-item-submenu-trigger")) {
+      return true;
+    }
+    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon]");
+    for (const ic of icons) {
+      const name = (
+        (ic.getAttribute("fonticon") || "") +
+        " " +
+        (ic.getAttribute("data-mat-icon-name") || "") +
+        " " +
+        (ic.textContent || "")
+      );
+      if (SUBMENU_ICON_RE.test(name)) {
+        return true;
+      }
+    }
     const joined = lines.join(" ").toLowerCase();
     if (joined.includes("thinking level")) {
       return true;
@@ -96,35 +122,48 @@ window.__apxAdapter = (() => {
     return false;
   }
 
-  function extractModelFromItem(item) {
-    if (!item || item.offsetParent === null) return null;
-    if (isLockedMenuItem(item)) return null;
-    const lines = (item.innerText || "")
+  function getCleanTextLines(item) {
+    const clone = item.cloneNode(true);
+    for (const icon of clone.querySelectorAll("mat-icon, svg, [aria-hidden='true']")) {
+      icon.remove();
+    }
+    const raw = clone.innerText || clone.textContent || "";
+    return raw
       .split("\n")
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+
+  function extractModelFromItem(item) {
+    if (!item || item.offsetParent === null) return null;
+    if (isLockedMenuItem(item)) return null;
+    const lines = getCleanTextLines(item);
     if (lines.length === 0) return null;
     if (isSubmenuTrigger(item, lines)) return null;
 
-    let displayName = lines[0];
-    if (lines[0].toLowerCase() === "auto") {
+    let displayName = "";
+    if (lines.some((l) => l.toLowerCase() === "auto")) {
       displayName = "Auto";
-    } else if (lines.length >= 2) {
-      const l0IsModel = MODEL_NAME_RE.test(lines[0]);
-      const l1IsModel = MODEL_NAME_RE.test(lines[1]);
-      if (l1IsModel && !l0IsModel) {
-        displayName = lines[1];
-      } else if (l0IsModel) {
-        displayName = lines[0];
-      } else {
-        displayName = lines[0];
+    } else {
+      const modelLine = lines.find((l) => MODEL_NAME_RE.test(l));
+      if (!modelLine) {
+        return null;
       }
+      displayName = modelLine;
     }
 
     if (!displayName || displayName.length > 48) return null;
     const id = slugifyModel(displayName);
     if (!id) return null;
     return { id, display_name: displayName, allText: lines.join(" ") };
+  }
+
+  function queryModelMenuItems() {
+    const overlayItems = document.querySelectorAll(OVERLAY_ITEM_SELECTORS.join(","));
+    if (overlayItems.length > 0) {
+      return Array.from(overlayItems);
+    }
+    return Array.from(document.querySelectorAll(FALLBACK_ITEM_SELECTORS.join(",")));
   }
 
   async function listModels() {
@@ -137,7 +176,7 @@ window.__apxAdapter = (() => {
 
     btn.click();
     await dom.sleep(450);
-    const items = document.querySelectorAll(MODEL_ITEM_SELECTORS.join(","));
+    const items = queryModelMenuItems();
     for (const item of items) {
       const parsed = extractModelFromItem(item);
       if (!parsed || seen.has(parsed.id)) continue;
@@ -148,8 +187,8 @@ window.__apxAdapter = (() => {
     await dom.sleep(150);
 
     if (found.length === 0) {
-      const current = (btn.innerText || "").split("\n")[0].trim();
-      if (current) {
+      const current = getCleanTextLines(btn)[0] || "";
+      if (current && (current.toLowerCase() === "auto" || MODEL_NAME_RE.test(current))) {
         found.push({ id: slugifyModel(current), display_name: current });
       }
     }
@@ -161,14 +200,14 @@ window.__apxAdapter = (() => {
     const btn = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
     if (!btn) return;
 
-    const currentSlug = slugifyModel((btn.innerText || "").split("\n")[0].trim());
+    const currentSlug = slugifyModel(getCleanTextLines(btn)[0] || "");
     if (currentSlug && (currentSlug === modelId || currentSlug.includes(modelId) || modelId.endsWith("-" + currentSlug))) {
       return;
     }
 
     btn.click();
     await dom.sleep(450);
-    const items = Array.from(document.querySelectorAll(MODEL_ITEM_SELECTORS.join(",")));
+    const items = queryModelMenuItems();
     const target = items.find((item) => {
       const parsed = extractModelFromItem(item);
       if (!parsed) return false;

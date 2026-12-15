@@ -21,6 +21,7 @@ const (
 	StateReady       AccountState = "ready"
 	StateBusy        AccountState = "busy"
 	StateCoolingDown AccountState = "cooling_down"
+	StateOffHours    AccountState = "off_hours"
 	StateLoginNeeded AccountState = "login_needed"
 	StateDisabled    AccountState = "disabled"
 )
@@ -60,6 +61,8 @@ type AccountSnapshot struct {
 	HourlyLimit    int          `json:"hourly_limit,omitempty"`
 	DailyLimit     int          `json:"daily_limit,omitempty"`
 	CooldownUntil  *time.Time   `json:"cooldown_until,omitempty"`
+	ActiveHours    string       `json:"active_hours,omitempty"`
+	NextActiveAt   *time.Time   `json:"next_active_at,omitempty"`
 	LastUsedAt     *time.Time   `json:"last_used_at,omitempty"`
 	LastError      string       `json:"last_error,omitempty"`
 	AutoDisabled   bool         `json:"auto_disabled,omitempty"`
@@ -84,6 +87,7 @@ type runtimeState struct {
 	banner             string
 	lastUsedAt         time.Time
 	lastError          string
+	activeHours        *config.ActiveHoursSchedule
 }
 
 // Manager tracks health, concurrency, rate-limit cooldowns, budgets, and selection state across all accounts.
@@ -159,6 +163,11 @@ func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 			st = &runtimeState{}
 			m.states[a.ID] = st
 		}
+		if sched, err := config.ParseActiveHours(a.ActiveHours); err == nil {
+			st.activeHours = sched
+		} else {
+			st.activeHours = nil
+		}
 		// If account is enabled, clear any stale auto-disable / auth banner state
 		// (including banners loaded from DisabledReason on daemon startup).
 		if a.Enabled {
@@ -212,6 +221,9 @@ func (m *Manager) stateLocked(a *config.AccountConfig, st *runtimeState, now tim
 	if st.loginNeeded {
 		return StateLoginNeeded
 	}
+	if st.activeHours != nil && !st.activeHours.IsActive(now) {
+		return StateOffHours
+	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
 		return StateCoolingDown
 	}
@@ -227,6 +239,13 @@ func (m *Manager) isEligibleLocked(a *config.AccountConfig, st *runtimeState, qu
 	}
 	if st.loginNeeded || st.loginIssue != "" {
 		return false, "login needed"
+	}
+	if st.activeHours != nil && !st.activeHours.IsActive(now) {
+		next := st.activeHours.NextActiveAt(now)
+		if !next.IsZero() {
+			return false, "outside active hours, opens in " + quota.FormatResetIn(&next, now)
+		}
+		return false, "outside active hours"
 	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
 		return false, "cooling down for " + quota.FormatResetIn(&st.cooldownUntil, now)
@@ -1000,6 +1019,7 @@ func (m *Manager) Snapshots() []AccountSnapshot {
 			DayRequests:    dayCount,
 			HourlyLimit:    a.HourlyLimit,
 			DailyLimit:     a.DailyLimit,
+			ActiveHours:    a.ActiveHours,
 			LastError:      firstNonEmptyStr(st.loginIssue, st.lastError),
 			AutoDisabled:   st.autoDisabled,
 			Banner:         st.banner,
@@ -1007,6 +1027,12 @@ func (m *Manager) Snapshots() []AccountSnapshot {
 		if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
 			t := st.cooldownUntil
 			snap.CooldownUntil = &t
+		}
+		if st.activeHours != nil && !st.activeHours.IsActive(now) {
+			if next := st.activeHours.NextActiveAt(now); !next.IsZero() {
+				t := next
+				snap.NextActiveAt = &t
+			}
 		}
 		if !st.lastUsedAt.IsZero() {
 			t := st.lastUsedAt

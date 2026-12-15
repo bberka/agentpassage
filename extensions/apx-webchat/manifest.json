@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AgentPassage (apx) WebChat Bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Connects logged-in web chat tabs (ChatGPT, Gemini, Claude, DeepSeek, Grok, Perplexity, MiniMax) to your local AgentPassage (apx) gateway.",
   "permissions": [
     "tabs",
