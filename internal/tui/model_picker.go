@@ -294,11 +294,33 @@ func (p *modelPickerState) mergeFetched(fetched []string, enableNew bool) {
 
 // mergeDiscovered merges models returned by a fetch. A model new to the catalog
 // that duplicates a model a direct account serves starts switched off; models the
-// catalog already has keep their state.
+// catalog already has keep their state. For WebChat accounts, a non-empty live
+// fetch replaces stale entries so removed or mis-detected models don't linger.
 func (p *modelPickerState) mergeDiscovered(fetched []string) {
 	known := make(map[string]bool, len(p.models))
 	for _, m := range p.models {
 		known[m] = true
+	}
+	if p.agent.Kind == config.KindWebChat && len(fetched) > 0 {
+		prevEnabled := p.enabled
+		p.models = nil
+		p.enabled = make(map[string]bool, len(fetched))
+		seen := make(map[string]bool, len(fetched))
+		for _, m := range fetched {
+			m = strings.TrimSpace(m)
+			if m == "" || seen[m] {
+				continue
+			}
+			seen[m] = true
+			p.models = append(p.models, m)
+			if known[m] {
+				p.enabled[m] = prevEnabled[m]
+			} else {
+				p.enabled[m] = !config.DuplicatesDirectModel(p.agent, m, p.siblings)
+			}
+		}
+		sort.Strings(p.models)
+		return
 	}
 	p.mergeFetched(fetched, true)
 	for _, m := range fetched {
@@ -435,7 +457,7 @@ func (a *App) openAccountModelsModal(acct config.AccountConfig) tea.Cmd {
 	a.modelPicker.modelEfforts = cloneStringSliceMap(acct.ModelEfforts)
 	a.modelPicker.customEfforts = cloneStringSliceMap(acct.CustomEfforts)
 	a.modal = modalAccountModels
-	if acct.Kind == config.KindAPIKey {
+	if acct.Kind == config.KindAPIKey || acct.Kind == config.KindWebChat {
 		a.modelPicker.loading = true
 		a.setStatus("Fetching models from "+acct.Backend+"/"+acct.Name+"...", false)
 		return a.fetchModelsCmd(acct.ID, acct, "")

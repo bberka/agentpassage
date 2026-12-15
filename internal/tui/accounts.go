@@ -14,6 +14,7 @@ import (
 	"github.com/bberka/agentpassage/internal/health"
 	"github.com/bberka/agentpassage/internal/hostauth"
 	"github.com/bberka/agentpassage/internal/pool"
+	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/sandbox"
 	"github.com/bberka/agentpassage/internal/usage"
@@ -938,6 +939,15 @@ func (a *App) viewAccounts(bodyHeight int) string {
 		lines = append(lines, a.styles.Muted.Render("Health:  "+truncate(healthSummary, innerW-10)))
 		modelSummary := formatAccountModelsSummary(sel, !a.srv.Config().Catalog.ShowEffortVariants)
 		lines = append(lines, a.styles.Muted.Render("Models:  "+truncate(modelSummary, innerW-10)))
+		if sel.ActiveHours != "" {
+			hoursLine := sel.ActiveHours
+			if snap.State == pool.StateOffHours && snap.NextActiveAt != nil {
+				if now := time.Now(); snap.NextActiveAt.After(now) {
+					hoursLine += " (opens in " + quota.FormatResetIn(snap.NextActiveAt, now) + ")"
+				}
+			}
+			lines = append(lines, a.styles.Muted.Render("Hours:   "+truncate(hoursLine, innerW-10)))
+		}
 		if snap.LastError != "" {
 			lines = append(lines, a.styles.StateErr.Render("Error:   "+truncate(snap.LastError, innerW-10)))
 		}
@@ -954,6 +964,11 @@ func plainStateText(s pool.AccountSnapshot) string {
 		return "◐ busy"
 	case pool.StateCoolingDown:
 		return "◷ cool"
+	case pool.StateOffHours:
+		if now := time.Now(); s.NextActiveAt != nil && s.NextActiveAt.After(now) {
+			return "◷ " + quota.FormatResetIn(s.NextActiveAt, now)
+		}
+		return "◷ hours"
 	case pool.StateLoginNeeded:
 		return "▲ login"
 	default:

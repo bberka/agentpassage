@@ -387,6 +387,7 @@ type AccountConfig struct {
 	ExtraUsage       bool                 `toml:"extra_usage,omitempty"`    // OpenCode Go pays past its meters with Console credit
 	DailyBudgetUSD   float64              `toml:"daily_budget_usd,omitempty"`
 	MonthlyBudgetUSD float64              `toml:"monthly_budget_usd,omitempty"`
+	ActiveHours      string               `toml:"active_hours,omitempty"` // optional daily time window(s), e.g. "16:30-00:30 UTC" for DeepSeek off-peak
 	Limits           *LimitsConfig        `toml:"limits,omitempty"`
 
 	// Sandbox limits the files the agent process can reach (Linux only, off
@@ -653,22 +654,45 @@ func (a *AccountConfig) MergeDiscoveredModels(fetched []string, siblings ...Acco
 		}
 	}
 	addCatalog(fetched)
-	addCatalog(a.AvailableModels)
-	addCatalog(a.Models)
+	// WebChat accounts discover their live model picker from the browser tab;
+	// replace stale entries when live models are returned instead of keeping
+	// old/wrongly scraped models forever.
+	if a.Kind != KindWebChat || len(catalog) == 0 {
+		addCatalog(a.AvailableModels)
+		addCatalog(a.Models)
+	}
 
-	var enabled, startOff []string
+	var enabled, keptDisabled []string
 	for _, m := range catalog {
 		if disabled[m] {
+			keptDisabled = append(keptDisabled, m)
 			continue
 		}
 		if !known[m] && DuplicatesDirectModel(*a, m, siblings) {
-			startOff = append(startOff, m)
+			keptDisabled = append(keptDisabled, m)
 			continue
 		}
 		enabled = append(enabled, m)
 	}
-	if len(startOff) > 0 {
-		a.DisabledModels = append(append([]string(nil), a.DisabledModels...), startOff...)
+	if a.Kind == KindWebChat && len(fetched) > 0 {
+		a.DisabledModels = keptDisabled
+	} else if len(keptDisabled) > 0 {
+		// Preserve any existing disabled entries plus newly auto-disabled ones.
+		seenDis := make(map[string]bool, len(a.DisabledModels)+len(keptDisabled))
+		var mergedDis []string
+		for _, m := range a.DisabledModels {
+			if !seenDis[m] {
+				seenDis[m] = true
+				mergedDis = append(mergedDis, m)
+			}
+		}
+		for _, m := range keptDisabled {
+			if !seenDis[m] {
+				seenDis[m] = true
+				mergedDis = append(mergedDis, m)
+			}
+		}
+		a.DisabledModels = mergedDis
 	}
 	// If real models were fetched from the provider, drop placeholder "default" unless it was returned by the provider.
 	if len(fetched) > 0 {
@@ -1141,6 +1165,7 @@ func (c *Config) Normalize() {
 			a.ID = SanitizeSlug(a.Backend + "-" + a.Name)
 		}
 		a.ACPHarness = strings.TrimSpace(a.ACPHarness)
+		a.ActiveHours = strings.TrimSpace(a.ActiveHours)
 		if a.ExposeMode != ExposePool && a.ExposeMode != ExposePrefix && a.ExposeMode != ExposeBoth {
 			a.ExposeMode = ExposePool
 		}
