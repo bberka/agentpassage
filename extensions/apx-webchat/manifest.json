@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "AgentPassage (apx) WebChat Bridge",
+  "version": "0.2.0",
+  "description": "Connects logged-in web chat tabs (ChatGPT, Gemini, Claude, DeepSeek, Grok, Perplexity, MiniMax) to your local AgentPassage (apx) gateway.",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://chatgpt.com/*",
+    "https://gemini.google.com/*",
+    "https://claude.ai/*",
+    "https://chat.deepseek.com/*",
+    "https://grok.com/*",
+    "https://www.perplexity.ai/*",
+    "https://chat.minimax.io/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "apx WebChat Bridge"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/chatgpt.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/gemini.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/claude.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://chat.deepseek.com/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/deepseek.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://grok.com/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/grok.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.perplexity.ai/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/perplexity.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://chat.minimax.io/*"],
+      "js": ["content/dom_helpers.js", "content/adapters/minimax.js", "content/bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

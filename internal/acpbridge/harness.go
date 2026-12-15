@@ -105,6 +105,12 @@ func (s *Server) resolveAPIKeyHarness(reqModel, hostPermMode string) (config.Acc
 		}
 	}
 
+	// WebChat accounts default to apx's lean built-in tool loop (with AGENTS.md
+	// + ls workspace bootstrap and MCP tools) unless explicitly overridden above.
+	if primary != nil && primary.Kind == config.KindWebChat {
+		return config.AccountConfig{}, "", false
+	}
+
 	// 2. Global ACP harness setting.
 	if cfg.ACP.APIKeyHarnessAccount != "" {
 		if existing, ok := findACPAccount(cfg, cfg.ACP.APIKeyHarnessAccount); ok {

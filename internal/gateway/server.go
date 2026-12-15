@@ -23,6 +23,7 @@ import (
 	"github.com/bberka/agentpassage/internal/backend/acpbackend"
 	"github.com/bberka/agentpassage/internal/backend/clibackend"
 	"github.com/bberka/agentpassage/internal/backend/httpbackend"
+	"github.com/bberka/agentpassage/internal/backend/webchat"
 	"github.com/bberka/agentpassage/internal/cache"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
@@ -60,22 +61,23 @@ type Server struct {
 	cfg     *config.Config
 	// base is the last config this process loaded or saved. ReloadConfig merges
 	// local edits against it so a full snapshot cannot drop another process's save.
-	base     *config.Config
-	secrets  *secrets.Store
-	registry *descriptors.Registry
-	router   *router.Router
-	pool     *pool.Manager
-	httpBE   *httpbackend.Client
-	acpBE    *acpbackend.Manager
-	cliBE    *clibackend.Manager
-	backends map[string]backend.Backend
-	logs     *logbuf.Buffer
-	usage    *usage.Tracker
-	health   *health.Checker
-	quota    *quota.Fetcher
-	privacy  *privacy.Filter
-	limits   *limits.Tracker
-	alerts   *alerts.Notifier
+	base      *config.Config
+	secrets   *secrets.Store
+	registry  *descriptors.Registry
+	router    *router.Router
+	pool      *pool.Manager
+	httpBE    *httpbackend.Client
+	acpBE     *acpbackend.Manager
+	cliBE     *clibackend.Manager
+	webchatBE *webchat.Manager
+	backends  map[string]backend.Backend
+	logs      *logbuf.Buffer
+	usage     *usage.Tracker
+	health    *health.Checker
+	quota     *quota.Fetcher
+	privacy   *privacy.Filter
+	limits    *limits.Tracker
+	alerts    *alerts.Notifier
 	// quotaAlerts tracks which limit windows already sent a low-quota alert.
 	quotaAlerts quotaAlertState
 	// balanceAlerts tracks which accounts have an open low-balance alert.
@@ -115,6 +117,8 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	pm.SetLoginCheck(func(a []config.AccountConfig) map[string]string { return agylogin.Problems(dataDir, a) })
 	acpMgr := acpbackend.NewManager(dataDir, reg, logs, cfg.ACP.ToolActivity)
 	cliMgr := clibackend.NewManager(dataDir, reg, logs)
+	webchatMgr := webchat.NewManager(dataDir, logs)
+	webchatMgr.SetConfig(cfg.WebChat, cfg.Sessions)
 	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,
@@ -127,6 +131,7 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		httpBE:          httpbackend.New(),
 		acpBE:           acpMgr,
 		cliBE:           cliMgr,
+		webchatBE:       webchatMgr,
 		logs:            logs,
 		usage:           usageTrk,
 		now:             time.Now,
@@ -135,9 +140,28 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		alerts:          alerts.New(cfg.Alerts),
 		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
 	}
+	webchatMgr.SetTokenCheck(func(tok string) bool {
+		s.mu.RLock()
+		c := s.cfg
+		s.mu.RUnlock()
+		if c == nil || c.Server.LocalKey == "" {
+			return true
+		}
+		if subtle.ConstantTimeCompare([]byte(tok), []byte(c.Server.LocalKey)) == 1 {
+			return true
+		}
+		for _, k := range c.Server.APIKeys {
+			if !k.Disabled && k.EffectiveRole() == config.KeyRoleAdmin &&
+				subtle.ConstantTimeCompare([]byte(tok), []byte(k.Key)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
 	s.backends = map[string]backend.Backend{
-		config.KindACP: acpMgr,
-		config.KindCLI: cliMgr,
+		config.KindACP:     acpMgr,
+		config.KindCLI:     cliMgr,
+		config.KindWebChat: webchatMgr,
 		config.KindAPIKey: s.httpBE.AsBackend(func(accountID string) string {
 			if s.secrets == nil {
 				return ""
@@ -303,6 +327,7 @@ func (s *Server) Router() *router.Router          { return s.router }
 func (s *Server) Secrets() *secrets.Store         { return s.secrets }
 func (s *Server) Registry() *descriptors.Registry { return s.registry }
 func (s *Server) ACP() *acpbackend.Manager        { return s.acpBE }
+func (s *Server) WebChat() *webchat.Manager       { return s.webchatBE }
 func (s *Server) CLI() *clibackend.Manager        { return s.cliBE }
 func (s *Server) Logs() *logbuf.Buffer            { return s.logs }
 func (s *Server) Usage() *usage.Tracker           { return s.usage }
@@ -431,6 +456,9 @@ func (s *Server) applyRuntimeConfig(cfg *config.Config) {
 	if s.cliBE != nil {
 		s.cliBE.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 		s.cliBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+	}
+	if s.webchatBE != nil {
+		s.webchatBE.SetConfig(cfg.WebChat, cfg.Sessions)
 	}
 	if s.health != nil {
 		s.health.UpdateConfig(cfg.Health)
@@ -863,6 +891,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/quota/refresh", s.withAdminAuth(s.handleAdminQuotaRefresh))
 	mux.HandleFunc("GET /admin/health", s.withDashboardReadAuth(s.handleAdminHealth))
 	mux.HandleFunc("POST /admin/health/check", s.withAdminAuth(s.handleAdminHealthCheck))
+	mux.HandleFunc("GET /admin/webchat/status", s.withAdminAuth(s.handleAdminWebChatStatus))
+	mux.HandleFunc("GET /_apx/webchat/ws", s.webchatBE.ServeWS)
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
 	mux.HandleFunc("POST /admin/export", s.withAdminAuth(s.handleAdminExport))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
@@ -1461,6 +1491,10 @@ func (s *Server) handleAdminHealthCheck(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleAdminWebChatStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.webchatBE.Status())
 }
 
 func (s *Server) handleAdminQuota(w http.ResponseWriter, r *http.Request) {

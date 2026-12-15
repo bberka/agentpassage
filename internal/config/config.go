@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	KindACP    = "acp"
-	KindCLI    = "cli"
-	KindAPIKey = "api_key"
+	KindACP     = "acp"
+	KindCLI     = "cli"
+	KindAPIKey  = "api_key"
+	KindWebChat = "webchat"
 
 	AuthBearer    = "bearer"
 	AuthAnthropic = "anthropic"
@@ -72,6 +73,7 @@ type Config struct {
 	Sessions SessionsConfig  `toml:"sessions"`
 	Limits   LimitsConfig    `toml:"limits"`
 	Images   ImagesConfig    `toml:"images"`
+	WebChat  WebChatConfig   `toml:"webchat"`
 	Accounts []AccountConfig `toml:"accounts"`
 	Models   []ModelOverride `toml:"models"`
 	Routing  []RoutingRule   `toml:"routing"`
@@ -83,6 +85,16 @@ type ImagesConfig struct {
 	// model when a chat request names one. Empty (the default) sends the last
 	// user message straight to the image model as the prompt.
 	PromptWriter string `toml:"prompt_writer,omitempty" json:"prompt_writer,omitempty"`
+}
+
+// WebChatConfig configures the browser-extension web chat bridge.
+type WebChatConfig struct {
+	// SystemPrompt is appended to the built-in webchat tool-calling system
+	// prompt on Turn 1 of every webchat thread.
+	SystemPrompt string `toml:"system_prompt,omitempty" json:"system_prompt,omitempty"`
+	// MaxToolOutputChars caps a single tool result pasted into a web chat
+	// input box (0 = default 24000).
+	MaxToolOutputChars int `toml:"max_tool_output_chars,omitempty" json:"max_tool_output_chars,omitempty"`
 }
 
 // SessionsConfig controls how a conversation (requests sharing a session key)
@@ -353,6 +365,7 @@ type AccountConfig struct {
 	DefaultCwd       string               `toml:"default_cwd,omitempty"`
 	PermissionMode   string               `toml:"permission_mode,omitempty"` // deny, auto-approve, ask
 	ACPHarness       string               `toml:"acp_harness,omitempty"`     // "", "builtin", "pi", "opencode", "system:pi", "system:opencode", or an ACP account ID
+	SystemPrompt     string               `toml:"system_prompt,omitempty"`   // optional per-account system prompt addition (used by webchat)
 	UseHostProfile   bool                 `toml:"use_host_profile,omitempty"`
 	CustomCommand    []string             `toml:"custom_command,omitempty"`
 	CustomLogin      []string             `toml:"custom_login,omitempty"`
@@ -1148,6 +1161,11 @@ func (c *Config) Normalize() {
 			if a.PermissionMode == "" {
 				a.PermissionMode = PermAutoApprove
 			}
+		} else if a.Kind == KindWebChat {
+			if a.MaxConcurrency <= 0 {
+				a.MaxConcurrency = 1
+			}
+			a.AuthStyle = AuthNone
 		} else {
 			if a.Kind != KindAPIKey {
 				a.Kind = KindAPIKey

@@ -15,7 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 34
+const settingsCount = 36
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -762,6 +762,38 @@ func (a *App) runSetting(idx int) tea.Cmd {
 		} else {
 			a.setStatus("Cascade exhausted quota: off (raw provider numbers)", false)
 		}
+	case 34: // Edit WebChat System Prompt
+		return a.openEditModal("WebChat System Prompt", "Extra system instructions for webchat threads (blank = built-in default)", cfg.WebChat.SystemPrompt, func(val string) error {
+			c := a.srv.Config()
+			c.WebChat.SystemPrompt = strings.TrimSpace(val)
+			_ = a.srv.ReloadConfig(c)
+			if c.WebChat.SystemPrompt == "" {
+				a.setStatus("WebChat custom system prompt cleared", false)
+			} else {
+				a.setStatus("WebChat system prompt updated", false)
+			}
+			return nil
+		})
+	case 35: // Edit WebChat Max Tool Output
+		cur := ""
+		if cfg.WebChat.MaxToolOutputChars > 0 {
+			cur = strconv.Itoa(cfg.WebChat.MaxToolOutputChars)
+		}
+		return a.openEditModal("WebChat Max Tool Output", "Max characters per tool result pasted to web chat (blank = 24000)", cur, func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("must be a non-negative integer")
+			}
+			c := a.srv.Config()
+			c.WebChat.MaxToolOutputChars = v
+			_ = a.srv.ReloadConfig(c)
+			if v == 0 {
+				a.setStatus("WebChat max tool output: 24000 (default)", false)
+			} else {
+				a.setStatus(fmt.Sprintf("WebChat max tool output: %d chars", v), false)
+			}
+			return nil
+		})
 	}
 	return nil
 }
@@ -885,6 +917,14 @@ func (a *App) settingsRows() []settingRow {
 	if !cfg.UI.EffectiveCascadeExhaustedQuota() {
 		cascadeQuotaVal = "off (show raw provider numbers)"
 	}
+	webchatPromptVal := "default"
+	if strings.TrimSpace(cfg.WebChat.SystemPrompt) != "" {
+		webchatPromptVal = cfg.WebChat.SystemPrompt
+	}
+	webchatMaxOutVal := "24000 chars (default)"
+	if cfg.WebChat.MaxToolOutputChars > 0 {
+		webchatMaxOutVal = fmt.Sprintf("%d chars", cfg.WebChat.MaxToolOutputChars)
+	}
 
 	rows := []settingRow{
 		{"Port", strconv.Itoa(cfg.Server.Port), 0},
@@ -921,6 +961,8 @@ func (a *App) settingsRows() []settingRow {
 		{"API-Key Harness Dir", harnessDirVal, 31},
 		{"API-Key Harness Command", harnessCmdVal, 32},
 		{"Cascade Exhausted Quota", cascadeQuotaVal, 33},
+		{"WebChat System Prompt", webchatPromptVal, 34},
+		{"WebChat Max Tool Output", webchatMaxOutVal, 35},
 	}
 	return rows
 }

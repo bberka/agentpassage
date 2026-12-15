@@ -37,6 +37,11 @@ var brandNames = map[string]string{
 	"togetherai": "Together AI", "venice": "Venice", "vercel": "Vercel", "vllm": "vLLM",
 	"x-ai": "xAI", "xai": "xAI", "xiaomi": "Xiaomi", "z-ai": "Z.AI", "zai": "Z.AI",
 	"zai-org": "Z.AI", "zhipuai": "Zhipu AI",
+
+	// Browser web chat bridge sites.
+	"chatgpt-web": "ChatGPT Web", "gemini-web": "Gemini Web", "claude-web": "Claude Web",
+	"deepseek-web": "DeepSeek Web", "grok-web": "Grok Web", "perplexity-web": "Perplexity Web",
+	"minimax-web": "MiniMax Web",
 }
 
 // modelWords spells model name parts that plain title-casing gets wrong.

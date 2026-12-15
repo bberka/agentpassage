@@ -471,7 +471,7 @@ func (b *bridgeServer) runAPIKeyToolLoop(
 	)
 	defer rt.close()
 
-	workMsgs := append([]backend.Message(nil), spec.histSnap...)
+	workMsgs := withWorkspaceBootstrap(spec.reqCwd, append([]backend.Message(nil), spec.histSnap...))
 	tools := rt.tools()
 	var turnMsgs []backend.Message
 	var err error
@@ -637,7 +637,7 @@ func (s *Server) apiKeyOnly(model string) bool {
 		kind[acct.ID] = acct.Kind
 	}
 	for _, id := range plan.CandidateIDs {
-		if kind[id] != config.KindAPIKey {
+		if kind[id] != config.KindAPIKey && kind[id] != config.KindWebChat {
 			return false
 		}
 	}
