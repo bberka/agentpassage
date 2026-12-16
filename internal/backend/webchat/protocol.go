@@ -77,18 +77,18 @@ func BuildBootstrapPromptWithAttachments(
 
 	hasTools := len(req.Tools) > 0 && req.ToolChoice.Mode != backend.ToolChoiceNone
 	if hasTools {
-		b.WriteString("[SYSTEM INSTRUCTIONS]\n")
+		b.WriteString("## Agent Tool Protocol\n")
 		b.WriteString(DefaultSystemPrompt)
 		b.WriteString("\n")
 	}
 
 	if custom := strings.TrimSpace(cfg.SystemPrompt); custom != "" {
-		b.WriteString("\n[CUSTOM SYSTEM PROMPT]\n")
+		b.WriteString("\n## Additional Preferences\n")
 		b.WriteString(custom)
 		b.WriteString("\n")
 	}
 	if acctPrompt := strings.TrimSpace(acct.SystemPrompt); acctPrompt != "" {
-		b.WriteString("\n[ACCOUNT SYSTEM PROMPT]\n")
+		b.WriteString("\n## Account Preferences\n")
 		b.WriteString(acctPrompt)
 		b.WriteString("\n")
 	}
@@ -107,13 +107,13 @@ func BuildBootstrapPromptWithAttachments(
 		nonSys = append(nonSys, m)
 	}
 	if len(sysParts) > 0 {
-		b.WriteString("\n[HOST / WORKSPACE CONTEXT]\n")
+		b.WriteString("\n## Workspace Context\n")
 		b.WriteString(strings.Join(sysParts, "\n\n"))
 		b.WriteString("\n")
 	}
 
 	if hasTools {
-		b.WriteString("\n[AVAILABLE TOOLS]\n")
+		b.WriteString("\n## Available Tools\n")
 		if req.ToolChoice.Mode == backend.ToolChoiceRequired {
 			b.WriteString("You MUST call at least one tool in this turn.\n")
 		} else if req.ToolChoice.Mode == backend.ToolChoiceNamed && req.ToolChoice.Name != "" {
@@ -124,7 +124,7 @@ func BuildBootstrapPromptWithAttachments(
 	}
 
 	if s := strings.TrimSpace(handoffSummary); s != "" {
-		b.WriteString("\n[CONVERSATION HANDOFF SUMMARY]\n")
+		b.WriteString("\n## Previous Conversation Summary\n")
 		b.WriteString("This is a fresh tab continuing an earlier conversation that was compacted. Continue seamlessly from here:\n")
 		b.WriteString(s)
 		b.WriteString("\n")
@@ -133,10 +133,10 @@ func BuildBootstrapPromptWithAttachments(
 	// Include conversation turns. On a normal Turn 1 there is just one user message;
 	// on recovery/handoff there may be prior turns.
 	if len(nonSys) == 1 && strings.EqualFold(nonSys[0].Role, "user") {
-		b.WriteString("\n[USER]\n")
+		b.WriteString("\n## User Request\n")
 		b.WriteString(nonSys[0].Content)
 	} else if len(nonSys) > 0 {
-		b.WriteString("\n[CONVERSATION]\n")
+		b.WriteString("\n## Conversation\n")
 		txt, extra := formatMessages(nonSys, maxToolOut)
 		b.WriteString(txt)
 		atts = append(atts, extra...)

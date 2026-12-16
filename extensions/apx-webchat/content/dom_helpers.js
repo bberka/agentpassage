@@ -18,6 +18,7 @@ window.__apxDom = (() => {
   }
 
   function setComposerText(el, text) {
+    const normalized = String(text ?? "").replace(/\r\n?/g, "\n");
     el.focus();
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
       const proto = Object.getOwnPropertyDescriptor(
@@ -25,9 +26,9 @@ window.__apxDom = (() => {
         "value"
       );
       if (proto?.set) {
-        proto.set.call(el, text);
+        proto.set.call(el, normalized);
       } else {
-        el.value = text;
+        el.value = normalized;
       }
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -35,19 +36,71 @@ window.__apxDom = (() => {
     }
 
     // Contenteditable composer (ProseMirror / Quill / Slate).
-    const sel = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    sel.removeAllRanges();
-    sel.addRange(range);
-    document.execCommand("delete", false, null);
+    // Note: document.execCommand("insertText") truncates at the first "\n" in
+    // Quill (.ql-editor on Gemini), so we verify full-length insertion and
+    // prefer multi-line paste or explicit <p> blocks.
+    const expectedLen = normalized.replace(/\s+/g, "").length;
+    const insertedEnough = () => {
+      const actualLen = (el.innerText || el.textContent || "").replace(/\s+/g, "").length;
+      if (expectedLen === 0) return true;
+      return actualLen >= Math.floor(expectedLen * 0.9);
+    };
 
-    // Prefer insertText so SPA state stays synchronized; fallback to textContent.
-    const ok = document.execCommand("insertText", false, text);
-    if (!ok || !el.textContent?.trim()) {
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    const clearComposer = () => {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("delete", false, null);
+    };
+
+    // 1. Try synthetic ClipboardEvent paste (handled natively by Quill, ProseMirror, Slate).
+    clearComposer();
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", normalized);
+      const pasteEvt = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      el.dispatchEvent(pasteEvt);
+    } catch {
+      // ClipboardEvent constructor unavailable; fall through.
     }
+    if (insertedEnough()) {
+      el.classList?.remove("ql-blank");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+
+    // 2. For single-line text, execCommand("insertText") keeps SPA state synced.
+    if (!normalized.includes("\n")) {
+      clearComposer();
+      document.execCommand("insertText", false, normalized);
+      if (insertedEnough()) {
+        return;
+      }
+    }
+
+    // 3. Populate <p> blocks directly (matches Quill / ProseMirror DOM structure).
+    el.innerHTML = "";
+    const lines = normalized.split("\n");
+    const frag = document.createDocumentFragment();
+    for (const line of lines) {
+      const p = document.createElement("p");
+      if (line.length === 0) {
+        p.appendChild(document.createElement("br"));
+      } else {
+        p.textContent = line;
+      }
+      frag.appendChild(p);
+    }
+    el.appendChild(frag);
+    el.classList?.remove("ql-blank");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: normalized }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   // Detects login walls, CAPTCHAs/Turnstile, or rate-limit banners.
