@@ -897,8 +897,14 @@ $('checkHealthBtn').onclick = async () => {
   }
 };
 $('periodSel').onchange = e => { periodMode = e.target.value; fetchData(); };
-$('[data-chart="24h"]').onclick = () => { chartMode = '24h'; document.querySelectorAll('[data-chart]').forEach(b => b.setAttribute('aria-pressed', b.dataset.chart === chartMode)); render(); };
-$('[data-chart="14d"]').onclick = () => { chartMode = '14d'; document.querySelectorAll('[data-chart]').forEach(b => b.setAttribute('aria-pressed', b.dataset.chart === chartMode)); render(); };
+const chartButtons = document.querySelectorAll('[data-chart]');
+chartButtons.forEach(button => {
+  button.onclick = () => {
+    chartMode = button.dataset.chart;
+    chartButtons.forEach(b => b.setAttribute('aria-pressed', b === button));
+    render();
+  };
+});
 $('toggleAuto').onclick = () => {
   autoRefresh = !autoRefresh;
   $('toggleAuto').setAttribute('aria-pressed', autoRefresh ? 'true' : 'false');
