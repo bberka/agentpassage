@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentPassage Dashboard · Usage</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+  :root {
+    color-scheme: light;
+    --canvas: #eef3f5;
+    --paper: #fff;
+    --ink: #142b36;
+    --muted: #48616d;
+    --line: #d6e2e7;
+    --wash: #f4f8f9;
+    --nav: #142d39;
+    --accent: #087e77;
+    --accent-dark: #05655f;
+    --accent-wash: #daf2ee;
+    --warn: #865407;
+    --warn-wash: #fff1d2;
+    --err: #a93145;
+    --err-wash: #fbe8eb;
+    --error-bar: #d4576a;
+    --font: "Aptos", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 var(--font); }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.05; letter-spacing: -.045em; font-weight: 750; }
+  h2 { font-size: 21px; line-height: 1.2; letter-spacing: -.025em; font-weight: 700; }
+  button, input, select { font: inherit; }
+  button, select, input {
+    min-height: 40px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--paper); padding: 8px 12px;
+  }
+  button, select { cursor: pointer; font-weight: 600; }
+  button:hover, select:hover { border-color: var(--accent); }
+  button:disabled { cursor: wait; opacity: .65; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+  :focus-visible { outline: 2px solid #1786ad; outline-offset: 3px; }
+  a { color: inherit; text-decoration: none; }
+
+  .shell { width: min(1480px, 100%); margin-inline: auto; padding-inline: clamp(16px, 4vw, 52px); }
+  .masthead { background: var(--nav); color: #ecf8f8; }
+  .masthead .shell { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; min-height: 64px; padding-block: 10px; }
+  .brand, .header-actions, .toolbar, .period, .section-head, .legend, .quota-heading, .traffic-controls {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .brand { font-weight: 700; font-size: 17px; letter-spacing: -.015em; }
+  .brand img { border-radius: 5px; }
+  .header-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .header-actions button { background: transparent; color: inherit; border-color: #57727d; min-height: 34px; padding-block: 4px; }
+  .header-actions button:hover { border-color: #88cfc6; }
+  .connection { color: #c1d7dc; font-size: 12px; overflow-wrap: anywhere; }
+  .connection::before { display: inline-block; content: ""; width: 7px; height: 7px; border-radius: 50%; background: #9fb6bf; margin-right: 7px; }
+  .connection[data-state="live"]::before { background: #61dac5; }
+  .connection[data-state="error"]::before { background: #ff9da9; }
+
+  #app { padding-block: 30px 48px; display: grid; gap: 20px; }
+  .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; }
+  .toolbar { flex-wrap: wrap; }
+  .period label { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .metrics {
+    margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px;
+    border: 1px solid var(--line); background: var(--line); border-radius: 10px; overflow: hidden;
+  }
+  .metrics > div { min-width: 0; background: var(--paper); padding: 12px 16px; }
+  .metrics dt { color: var(--muted); font-weight: 600; font-size: 13px; }
+  .metrics dd { margin: 0; }
+  .metrics .value { font-size: clamp(22px, 3vw, 32px); line-height: 1.2; letter-spacing: -.04em; font-weight: 700; }
+  .metrics .note { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
+  .overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); gap: 20px; align-items: start; }
+  .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  .section-head { padding: 15px 16px; justify-content: space-between; flex-wrap: wrap; }
+  .section-head p { margin-top: 4px; }
+  .section-head button { min-height: 34px; padding-block: 4px; }
+  .muted, .section-meta { color: var(--muted); }
+  .section-meta { font-size: 12px; }
+  .numbers, .value, .num { font-variant-numeric: tabular-nums; }
+
+  .switch { display: flex; border: 1px solid var(--line); border-radius: 7px; padding: 2px; background: var(--wash); }
+  .switch button { border: 0; background: transparent; border-radius: 4px; min-width: 42px; }
+  .switch button[aria-pressed="true"] { color: var(--accent-dark); background: var(--accent-wash); }
+  .switch button:hover { color: var(--accent-dark); background: var(--accent-wash); }
+  .traffic-controls { flex-wrap: wrap; }
+  .legend { flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .legend span::before { display: inline-block; content: ""; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; background: var(--accent); }
+  .legend .failures::before { background: var(--error-bar); }
+  .chart-frame { padding: 4px 16px 14px; }
+  .chart { display: grid; grid-template-columns: 3ch minmax(0, 1fr); grid-template-rows: 172px auto; gap: 7px; }
+  .chart-scale { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; margin-block: -8px; }
+  .chart-scale, .chart-ticks { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .plot {
+    display: grid; grid-template-columns: repeat(var(--buckets), minmax(0, 1fr));
+    gap: clamp(1px, .45vw, 7px); border-block: 1px solid var(--line);
+    background: linear-gradient(to bottom, transparent calc(50% - .5px), var(--line) calc(50% - .5px), var(--line) calc(50% + .5px), transparent calc(50% + .5px));
+  }
+  .bucket { min-width: 0; min-height: 0; border: 0; border-radius: 4px 4px 0 0; padding: 0; background: transparent; display: flex; flex-direction: column; justify-content: flex-end; }
+  .bucket:hover, .bucket:focus-visible { background: var(--wash); }
+  .bucket:focus-visible { outline-offset: 0; z-index: 1; }
+  .bucket span { width: 100%; }
+  .bucket-ok { background: var(--accent); }
+  .bucket-error { background: var(--error-bar); }
+  .bucket span:first-child { border-radius: 4px 4px 0 0; }
+  .bucket-zero { background: var(--line); height: 2px; }
+  .chart-ticks { grid-column: 2; display: grid; grid-template-columns: repeat(var(--buckets), minmax(0, 1fr)); gap: clamp(1px, .45vw, 7px); }
+  .chart-ticks span { justify-self: center; white-space: nowrap; }
+  .chart-ticks span:first-child { justify-self: start; }
+  .chart-ticks span:last-child { justify-self: end; }
+  .chart-detail { margin-top: 9px; color: var(--muted); font-size: 12px; min-height: 1.5em; }
+  .chart-empty { grid-column: 1 / -1; place-self: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--muted); pointer-events: none; }
+
+  .q-grid { padding-inline: 16px; }
+  .q-card { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .quota-heading { justify-content: space-between; }
+  .q-name { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
+  .q-row { display: grid; gap: 4px; }
+  .q-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
+  .q-meta strong { flex-shrink: 0; }
+  .q-reset, .q-detail, .q-empty { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .q-bar { height: 6px; background: var(--canvas); border-radius: 4px; overflow: hidden; }
+  .q-fill { height: 100%; border-radius: inherit; }
+  .q-ok { background: var(--accent); }
+  .q-warn { background: #bd811b; }
+  .q-err { background: var(--error-bar); }
+  .q-spent { background: repeating-linear-gradient(135deg, var(--error-bar) 0 4px, var(--err-wash) 4px 8px); }
+  .q-row.exhausted strong { color: var(--err); }
+  .quota-empty { padding: 0 0 16px; }
+
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .b-ok { background: var(--accent-wash); color: var(--accent-dark); }
+  .b-warn { background: var(--warn-wash); color: var(--warn); }
+  .b-err { background: var(--err-wash); color: var(--err); }
+  .b-muted { background: var(--wash); color: var(--muted); }
+  .err-banner { background: var(--err-wash); color: var(--err); border: 1px solid #ecbdc5; border-radius: 6px; padding: 9px 12px; overflow-wrap: anywhere; }
+  #banners:empty, #authErr:empty { display: none; }
+  #banners { display: grid; gap: 6px; }
+
+  .breakdown-nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
+  .breakdown-nav button { min-height: 36px; padding-block: 5px; }
+  .breakdown-nav button[aria-pressed="true"] { color: var(--accent-dark); border-color: var(--accent); background: var(--accent-wash); }
+  .table-wrap { overflow: auto; }
+  .table-wrap:focus-visible { outline-offset: -2px; }
+  table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: 13px; }
+  .wide table { min-width: 850px; }
+  th, td { text-align: left; padding: 8px 10px; border-block: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); background: var(--wash); font-weight: 650; }
+  th:first-child, td:first-child { padding-left: 16px; }
+  th:last-child, td:last-child { padding-right: 16px; }
+  th.num, td.num { text-align: right; }
+  td:first-child { font-weight: 600; }
+  tbody tr:hover { background: var(--wash); }
+  .share-bg { width: 48px; height: 5px; background: var(--canvas); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; }
+  .share-fg { display: block; height: 100%; background: var(--accent); }
+  .more-btn { margin: 10px 16px; min-height: 34px; padding-block: 4px; }
+
+  #authBox { max-width: 430px; margin: clamp(24px, 9vh, 80px) auto; padding: 26px; }
+  #authBox h1 { font-size: 32px; margin-bottom: 12px; }
+  #authBox form { display: grid; gap: 7px; margin-top: 18px; }
+  #authBox label { font-weight: 600; }
+  #authBox input, code { font-family: var(--mono); }
+  #authBox button { margin-top: 4px; }
+  #authErr { margin-top: 10px; }
+  .hidden, [hidden] { display: none !important; }
+  @media (max-width: 900px) {
+    .overview { grid-template-columns: minmax(0, 1fr); }
+    .q-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+    .quota-empty { grid-column: 1 / -1; }
+  }
+  @media (max-width: 550px) {
+    #app { padding-block: 22px 32px; gap: 14px; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .overview { gap: 14px; }
+    .q-grid { grid-template-columns: minmax(0, 1fr); }
+    .chart-ticks .extra-tick { display: none; }
+    .chart { grid-template-rows: 135px auto; }
+    .masthead .shell { flex-wrap: wrap; }
+    .header-actions { justify-content: flex-start; }
+  }
+</style>
+<style>
+  /* Operations console theme. The markup and IDs below remain stable so the
+     dashboard keeps its existing live data, auth, and keyboard behavior. */
+  :root {
+    color-scheme: dark;
+    --canvas: #0c1419;
+    --paper: #121e25;
+    --ink: #e8f1ed;
+    --muted: #8ea4a5;
+    --line: #263a3e;
+    --wash: #18282d;
+    --nav: #0a1115;
+    --accent: #8cf2c3;
+    --accent-dark: #4ed39d;
+    --accent-wash: #18392f;
+    --warn: #ffc27c;
+    --warn-wash: #3a2c1d;
+    --err: #ff8c91;
+    --err-wash: #3b2028;
+    --error-bar: #f2747e;
+    --font: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  }
+  body {
+    background-color: var(--canvas);
+    background-image: linear-gradient(rgba(140,242,195,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(140,242,195,.035) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+  .masthead { background: rgba(10,17,21,.92); border-bottom: 1px solid var(--line); backdrop-filter: blur(16px); }
+  .masthead .shell { min-height: 72px; }
+  .brand { letter-spacing: .01em; font-size: 16px; }
+  .brand img { border-radius: 8px; box-shadow: 0 0 0 1px rgba(140,242,195,.35); }
+  .header-actions button { border-color: var(--line); background: var(--paper); }
+  .connection { font-family: var(--mono); font-size: 11px; letter-spacing: .02em; }
+  #app { padding-block: 42px 70px; gap: 24px; }
+  .page-head { align-items: center; padding-bottom: 4px; }
+  h1 { font-size: clamp(34px, 5vw, 54px); letter-spacing: -.055em; }
+  .page-head h1::after { display: block; content: "Live traffic, limits, and cost signals"; margin-top: 9px; color: var(--muted); font: 500 12px/1.4 var(--mono); letter-spacing: .02em; }
+  .toolbar { gap: 8px; }
+  button, select, input { border-color: var(--line); border-radius: 5px; background: var(--paper); color: var(--ink); }
+  button.primary { background: var(--accent); color: #07120e; border-color: var(--accent); font-weight: 750; }
+  .period label { color: var(--muted); font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  .metrics { border: 0; gap: 10px; background: transparent; overflow: visible; grid-template-columns: repeat(4, minmax(0,1fr)); }
+  .metrics > div { border: 1px solid var(--line); border-radius: 7px; background: rgba(18,30,37,.88); padding: 17px 18px 15px; box-shadow: inset 0 1px rgba(255,255,255,.025); }
+  .metrics dt { color: var(--muted); font: 11px var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+  .metrics .value { margin-top: 7px; font-size: clamp(24px, 3vw, 35px); color: var(--ink); }
+  .metrics .note { color: #70898a; }
+  .panel { border-color: var(--line); border-radius: 7px; background: rgba(18,30,37,.92); box-shadow: 0 12px 35px rgba(0,0,0,.12); }
+  .section-head { padding: 18px 20px; border-bottom: 1px solid rgba(38,58,62,.65); }
+  .section-head h2 { font-size: 18px; }
+  .section-head p, .section-meta { color: var(--muted); }
+  .overview { gap: 16px; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); }
+  .chart-frame { padding: 10px 20px 18px; }
+  .plot { border-color: var(--line); background: linear-gradient(to bottom, transparent calc(50% - .5px), rgba(140,242,195,.12) calc(50% - .5px), rgba(140,242,195,.12) calc(50% + .5px), transparent calc(50% + .5px)); }
+  .bucket-ok { background: var(--accent); box-shadow: 0 0 12px rgba(140,242,195,.18); }
+  .bucket-error { background: var(--error-bar); }
+  .legend { font-family: var(--mono); font-size: 10px; }
+  .q-grid { padding-inline: 20px; }
+  .q-card { padding: 15px 0; }
+  .q-name { font-size: 13px; }
+  .q-bar { height: 7px; background: #0d181c; }
+  .breakdown-nav { padding: 14px 20px; border-bottom: 1px solid rgba(38,58,62,.65); }
+  .breakdown-nav button { min-height: 34px; border-color: transparent; background: transparent; color: var(--muted); }
+  .breakdown-nav button[aria-pressed="true"] { color: #07120e; background: var(--accent); border-color: var(--accent); }
+  table { min-width: 700px; }
+  th, td { border-color: rgba(38,58,62,.72); padding: 10px 11px; }
+  th { background: #16262b; color: #9fb5b4; font: 10px var(--mono); letter-spacing: .035em; text-transform: uppercase; }
+  td:first-child { color: var(--ink); }
+  tbody tr:hover { background: rgba(140,242,195,.045); }
+  .share-bg { background: #0c171b; }
+  .share-fg { background: var(--accent); }
+  .badge { border: 1px solid transparent; border-radius: 4px; font: 10px var(--mono); letter-spacing: .02em; text-transform: lowercase; }
+  .b-ok { background: var(--accent-wash); color: var(--accent); border-color: rgba(140,242,195,.2); }
+  .b-warn { background: var(--warn-wash); color: var(--warn); border-color: rgba(255,194,124,.22); }
+  .b-err { background: var(--err-wash); color: var(--err); border-color: rgba(255,140,145,.2); }
+  .b-muted { background: var(--wash); color: var(--muted); }
+  .more-btn { margin: 11px 20px 17px; }
+  #authBox { background: rgba(18,30,37,.96); border-color: var(--line); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+  #authBox h1 { font-size: 34px; }
+  #authBox input { background: #0c171b; }
+  .err-banner { border-color: rgba(255,140,145,.3); }
+  @media (max-width: 900px) { .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  @media (max-width: 550px) { #app { padding-top: 28px; } .metrics { gap: 8px; } .metrics > div { padding: 13px; } }
+  @media (prefers-reduced-motion: no-preference) { .panel, .metrics > div { animation: rise-in .45s ease both; } .metrics > div:nth-child(2) { animation-delay: 35ms; } .metrics > div:nth-child(3) { animation-delay: 70ms; } .metrics > div:nth-child(4) { animation-delay: 105ms; } }
+  @keyframes rise-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+<!-- legacy selector retained for hosts that inspect the initial locked state: <header id="topBar" class="hidden"> -->
+<header id="topBar" class="masthead hidden">
+  <div class="shell">
+    <div class="brand"><img src="/favicon.svg" alt="" width="28" height="28">AgentPassage</div>
+    <div class="header-actions">
+      <span id="liveDot" class="connection"></span>
+      <button id="toggleAuto" aria-pressed="true">Auto-refresh on</button>
+      <button id="logoutBtn">Lock</button>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <main id="authBox" class="panel hidden">
+    <h1>Unlock dashboard</h1>
+    <p class="muted">Use an admin or dashboard API key from the TUI Dashboard or <code>apx keys create</code>.</p>
+    <form id="authForm">
+      <label for="keyInput">API key</label>
+      <input id="keyInput" type="password" placeholder="apx_…" required spellcheck="false">
+      <button id="unlockBtn" class="primary" type="submit">Unlock</button>
+    </form>
+    <p id="authErr" class="err-banner" role="alert"></p>
+  </main>
+</div>
+
+<main id="app" class="shell hidden">
+  <div class="page-head">
+    <h1>Usage overview</h1>
+    <div class="toolbar">
+      <div class="period">
+        <label for="periodSel">Usage period</label>
+        <select id="periodSel">
+          <option value="all">All time</option>
+          <option value="1h">Last hour</option>
+          <option value="24h">Last 24 hours</option>
+          <option value="7d">Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+        </select>
+      </div>
+      <button id="refreshBtn" class="primary">Refresh</button>
+    </div>
+  </div>
+
+  <div id="banners"></div>
+
+  <dl class="metrics" aria-label="Usage totals">
+    <div><dt>Requests</dt><dd class="value" id="kReq"></dd><dd class="note" id="kReqSub"></dd></div>
+    <div><dt>Success rate</dt><dd class="value" id="kRate"></dd><dd class="note" id="kErrSub"></dd></div>
+    <div><dt>Average latency</dt><dd class="value" id="kLat"></dd><dd class="note" id="kModels"></dd></div>
+    <div><dt>Estimated cost</dt><dd class="value" id="kCost"></dd><dd class="note" id="kCostSub"></dd></div>
+    <div><dt>Input tokens</dt><dd class="value" id="kIn"></dd><dd class="note" id="kInSub"></dd></div>
+    <div><dt>Output tokens</dt><dd class="value" id="kOut"></dd><dd class="note" id="kOutSub"></dd></div>
+    <div><dt>Cached input tokens</dt><dd class="value" id="kCache"></dd><dd class="note" id="kCacheSub"></dd></div>
+    <div><dt>Average speed</dt><dd class="value" id="kTps"></dd><dd class="note">Effective output speed</dd></div>
+  </dl>
+
+  <div class="overview">
+    <section class="panel" aria-labelledby="chartTitle">
+      <div class="section-head">
+        <h2 id="chartTitle">Request activity</h2>
+        <div class="traffic-controls">
+          <div class="legend"><span>Successful</span><span class="failures">Errors</span></div>
+          <div class="switch" role="group" aria-label="Chart time range">
+            <button data-chart="24h" aria-pressed="true" aria-label="Last 24 hours">24h</button>
+            <button data-chart="14d" aria-pressed="false" aria-label="Last 14 days">14d</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-frame">
+        <div id="chart" class="chart"></div>
+        <p id="chartDetail" class="chart-detail numbers"></p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="quotaTitle">
+      <div class="section-head">
+        <div><h2 id="quotaTitle">Account limits</h2><p id="quotaMeta" class="section-meta"></p></div>
+        <button id="refreshQuotaBtn" class="hidden">Refresh limits</button>
+      </div>
+      <div id="quotaGrid" class="q-grid"></div>
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="breakdownTitle">
+    <div class="section-head">
+      <div><h2 id="breakdownTitle">Usage breakdown</h2><p id="healthMeta" class="section-meta"></p></div>
+      <button id="checkHealthBtn" class="hidden">Check health</button>
+    </div>
+    <div class="breakdown-nav" role="group" aria-label="Breakdown by">
+      <button data-breakdown="acct" aria-controls="breakdown-acct" aria-pressed="true">Accounts</button>
+      <button data-breakdown="model" aria-controls="breakdown-model" aria-pressed="false">Models</button>
+      <button data-breakdown="key" aria-controls="breakdown-key" aria-pressed="false">API keys</button>
+      <button data-breakdown="proj" aria-controls="breakdown-proj" aria-pressed="false">Projects</button>
+    </div>
+    <div id="breakdown-acct">
+      <div class="table-wrap wide" tabindex="0" role="region" aria-label="Usage by account">
+        <table><thead><tr><th>Account</th><th>State</th><th>Probe</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th></tr></thead><tbody id="acctBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-acct" aria-expanded="false" aria-controls="acctBody">Show more</button>
+    </div>
+    <div id="breakdown-model" hidden>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Usage by model">
+        <table><thead><tr><th>Model</th><th class="num">Requests</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. cost</th><th class="num">Share</th></tr></thead><tbody id="modelBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-model" aria-expanded="false" aria-controls="modelBody">Show more</button>
+    </div>
+    <div id="breakdown-key" hidden>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Usage by API key">
+        <table><thead><tr><th>API key</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. cost</th></tr></thead><tbody id="keyBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-key" aria-expanded="false" aria-controls="keyBody">Show more</button>
+    </div>
+    <div id="breakdown-proj" hidden>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Usage by project">
+        <table><thead><tr><th>Project</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Est. cost</th></tr></thead><tbody id="projBody"></tbody></table>
+      </div>
+      <button class="more-btn hidden" id="more-proj" aria-expanded="false" aria-controls="projBody">Show more</button>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="recentTitle">
+    <div class="section-head"><div><h2 id="recentTitle">Recent requests</h2><p class="section-meta">Latest 50 in the selected period</p></div></div>
+    <div class="table-wrap wide" tabindex="0" role="region" aria-label="Recent requests">
+      <table><thead><tr><th>Time</th><th>Endpoint</th><th>Model</th><th>Account</th><th>Status</th><th class="num">In</th><th class="num">Out</th><th class="num">Cache</th><th class="num">Hit</th><th class="num">Tok/s</th><th class="num">Latency</th></tr></thead><tbody id="recentBody"></tbody></table>
+    </div>
+    <button class="more-btn hidden" id="more-recent" aria-expanded="false" aria-controls="recentBody">Show more</button>
+  </section>
+</main>
+
+<script>
+
+const qs = new URLSearchParams(location.search);
+if (qs.get('key')) {
+  sessionStorage.setItem('apx_key', qs.get('key'));
+  history.replaceState({}, '', location.pathname);
+}
+let apiKey = sessionStorage.getItem('apx_key') || '';
+let chartMode = '24h';
+let periodMode = 'all';
+let autoRefresh = true;
+let lastUsage = null;
+let lastState = null;
+let lastHealth = null;
+let lastQuota = null;
+let pendingRefresh = null;
+let breakdown = 'acct';
+let chartMarkup = '';
+
+const ROW_LIMIT = { acct: 8, model: 8, key: 8, proj: 8, recent: 10 };
+const expanded = { acct: false, model: false, key: false, proj: false, recent: false };
+
+const $ = id => document.getElementById(id);
+const fmtNum = n => {
+  n = Number(n || 0);
+  if (n >= 999950000) return (n / 1e9).toFixed(1) + 'B';
+  if (n >= 999950) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+  return String(n);
+};
+const fmtDur = ms => {
+  ms = Number(ms || 0);
+  if (ms < 1000) return ms + 'ms';
+  if (ms < 59950) return (ms / 1000).toFixed(1) + 's';
+  const sec = Math.round(ms / 1000);
+  if (sec < 3600) return Math.floor(sec / 60) + 'm ' + (sec % 60) + 's';
+  return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+};
+const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Cache hits are prompt tokens served from the prompt cache. The daemon sends
+// cache_hit_rate; older payloads fall back to cache_read_tokens / prompt_tokens.
+const hitRateOf = o => {
+  const prompt = Number(o.prompt_tokens || 0);
+  const read = Number(o.cache_read_tokens || 0);
+  const r = (o.cache_hit_rate != null) ? Number(o.cache_hit_rate) : (prompt > 0 ? read * 100 / prompt : 0);
+  return Math.max(0, Math.min(100, r));
+};
+const fmtHit = o => hitRateOf(o).toFixed(0) + '%';
+const fmtTps = v => {
+  const n = Number(v || 0);
+  if (n <= 0) return '—';
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' tok/s';
+};
+const fmtTpsCell = v => {
+  const n = Number(v || 0);
+  if (n <= 0) return '—';
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + '/s';
+};
+// The shared Input, Output, Cache Hits and hit-rate cells for a breakdown row.
+// A trailing ~ on the input marks an estimated count.
+const tokenCells = (o, estimated) =>
+  '<td class="num">' + fmtNum(o.prompt_tokens) + (estimated ? '~' : '') + '</td>' +
+  '<td class="num">' + fmtNum(o.completion_tokens) + '</td>' +
+  '<td class="num">' + fmtNum(o.cache_read_tokens) + '</td>' +
+  '<td class="num">' + fmtHit(o) + '</td>';
+
+function showAuth(msg) {
+  $('topBar').classList.add('hidden');
+  $('app').classList.add('hidden');
+  $('authBox').classList.remove('hidden');
+  $('authErr').textContent = msg || '';
+}
+
+function showApp() {
+  const wasLocked = !$('authBox').classList.contains('hidden');
+  $('authBox').classList.add('hidden');
+  $('topBar').classList.remove('hidden');
+  $('app').classList.remove('hidden');
+  $('keyInput').value = '';
+  if (wasLocked) $('periodSel').focus();
+}
+
+function lockDashboard(msg) {
+  pendingRefresh?.abort();
+  pendingRefresh = null;
+  sessionStorage.removeItem('apx_key');
+  apiKey = '';
+  lastUsage = lastState = lastHealth = lastQuota = null;
+  $('unlockBtn').disabled = false;
+  $('unlockBtn').textContent = 'Unlock';
+  showAuth(msg);
+  $('keyInput').focus();
+}
+
+function setConnection(message, state) {
+  $('liveDot').textContent = message;
+  $('liveDot').dataset.state = state;
+}
+
+function showFetchError(message) {
+  if (!lastState) showAuth(message);
+  else setConnection(message, 'error');
+}
+
+async function readErrorMessage(res, fallback) {
+  try {
+    const body = await res.json();
+    if (body && body.error && body.error.message) return body.error.message;
+  } catch (_) {}
+  return fallback;
+}
+
+async function fetchData({ replace = false } = {}) {
+  if (!apiKey) { showAuth(); return; }
+  if (pendingRefresh && !replace) return;
+  pendingRefresh?.abort();
+  const request = new AbortController();
+  pendingRefresh = request;
+  const requestOptions = { headers: { 'Authorization': 'Bearer ' + apiKey }, signal: request.signal };
+  const period = periodMode;
+  $('unlockBtn').disabled = true;
+  $('unlockBtn').textContent = 'Unlocking…';
+  try {
+    let sRes;
+    if (!lastState) {
+      // Verify the key with a single request first so a typo doesn't burn 4 rate-limit attempts at once.
+      sRes = await fetch('/admin/state', requestOptions);
+      if (request.signal.aborted) return;
+      if (sRes.status === 401 || sRes.status === 403) {
+        lockDashboard(sRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
+        return;
+      }
+      if (sRes.status === 429) {
+        const msg = await readErrorMessage(sRes, 'Too many failed API key attempts. Please wait and try again.');
+        if (!request.signal.aborted) showAuth(msg);
+        return;
+      }
+      if (!sRes.ok) {
+        showAuth('Dashboard error (HTTP ' + sRes.status + ').');
+        return;
+      }
+    }
+    const [uRes, stateRes, hRes, qRes] = await Promise.all([
+      fetch('/admin/usage?period=' + encodeURIComponent(period), requestOptions),
+      sRes ? Promise.resolve(sRes) : fetch('/admin/state', requestOptions),
+      fetch('/admin/health', requestOptions),
+      fetch('/admin/quota', requestOptions),
+    ]);
+    if (request.signal.aborted) return;
+    if (uRes.status === 401 || stateRes.status === 401 || uRes.status === 403 || stateRes.status === 403) {
+      lockDashboard(uRes.status === 403 || stateRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
+      return;
+    }
+    if (uRes.status === 429 || stateRes.status === 429) {
+      const msg = await readErrorMessage(uRes.status === 429 ? uRes : stateRes, 'Too many failed API key attempts. Please wait and try again.');
+      if (!request.signal.aborted) showFetchError(msg);
+      return;
+    }
+    if (!uRes.ok || !stateRes.ok) {
+      showFetchError('Refresh failed (HTTP ' + (!uRes.ok ? uRes.status : stateRes.status) + ').');
+      return;
+    }
+    const [usage, state, health, quota] = await Promise.all([
+      uRes.json(), stateRes.json(), hRes.ok ? hRes.json() : null, qRes.ok ? qRes.json() : null,
+    ]);
+    if (request.signal.aborted) return;
+    lastUsage = usage;
+    lastState = state;
+    lastHealth = health;
+    lastQuota = quota;
+    showApp();
+    render();
+    setConnection('Updated ' + new Date().toLocaleTimeString(), 'live');
+  } catch (_) {
+    if (!request.signal.aborted) showFetchError('Could not refresh the dashboard. Try again.');
+  } finally {
+    if (pendingRefresh === request) {
+      pendingRefresh = null;
+      $('unlockBtn').disabled = false;
+      $('unlockBtn').textContent = 'Unlock';
+    }
+  }
+}
+
+function stateBadge(st) {
+  const label = (st || 'unknown').replaceAll('_', ' ');
+  const tone = st === 'ready' ? 'ok' : ['busy', 'cooling_down', 'login_needed'].includes(st) ? 'warn' : 'err';
+  return '<span class="badge b-' + tone + '">' + esc(label) + '</span>';
+}
+
+function fmtReset(iso) {
+  if (!iso) return '';
+  const diffMs = new Date(iso).getTime() - Date.now();
+  if (diffMs <= 0) return 'resets now';
+  if (diffMs < 60000) return 'resets in <1m';
+  const mins = Math.ceil(diffMs / 60000);
+  if (mins < 60) return 'resets in ' + mins + 'm';
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 48) return 'resets in ' + hrs + 'h ' + (mins % 60) + 'm';
+  return 'resets in ' + Math.floor(hrs / 24) + 'd ' + (hrs % 24) + 'h';
+}
+
+function renderQuotaWindow(w) {
+  if (!w) return '';
+  const used = Math.max(0, Math.min(100, Number(w.used_percent || 0)));
+  const left = Math.max(0, Math.min(100, Number(w.left_percent != null ? w.left_percent : (100 - used))));
+  const label = esc(w.label || 'Limit');
+  const reset = fmtReset(w.resets_at);
+  const resetTxt = reset ? '<span class="q-reset">' + esc(reset) + '</span>' : '';
+  const countTxt = w.limit_count ? ' (' + fmtNum(w.used_count) + '/' + fmtNum(w.limit_count) + ')' : '';
+  const exhausted = left <= 0;
+  const cls = exhausted ? 'q-spent' : left <= 10 ? 'q-err' : left <= 30 ? 'q-warn' : 'q-ok';
+  const remaining = exhausted ? 'Exhausted' : (left < 1 ? '&lt;1' : Math.round(left)) + '% left';
+  return '<div class="q-row' + (exhausted ? ' exhausted' : '') + '">' +
+    '<div class="q-meta numbers"><span>' + label + countTxt + '</span><strong>' + remaining + '</strong></div>' +
+    '<div class="q-bar" aria-hidden="true"><div class="q-fill ' + cls + '" style="width:' + (exhausted ? 100 : left) + '%"></div></div>' +
+    resetTxt +
+    '</div>';
+}
+
+function quotaBadge(q) {
+  if (q.source === 'unavailable') return '<span class="badge b-err">unavailable</span>';
+  const live = q.source && (q.source.endsWith('-live') || q.source === 'claude-logs');
+  if (live) return '<span class="badge b-ok">' + esc(q.plan_type || (q.source === 'claude-logs' ? 'claude' : 'live')) + '</span>';
+  if (q.source === 'local-budget') return '<span class="badge b-warn">budget</span>';
+  return '<span class="badge b-muted">local</span>';
+}
+
+function quotaDetails(q) {
+  const parts = [];
+  if (q.credits) {
+    parts.push(esc(q.credits));
+  } else if ((q.groups || []).some(g => g.primary)) {
+    const summary = q.groups.filter(g => g.primary).map(g =>
+      esc(g.name || g.id) + ' ' + Math.round(Number(g.primary.left_percent || 0)) + '%'
+    ).join(' · ');
+    if (summary) parts.push(summary);
+  }
+  (q.balances || []).forEach(b => {
+    const amt = Number(b.amount || 0);
+    parts.push(esc(b.currency === 'USD' || !b.currency ? '$' + amt.toFixed(2) : amt.toFixed(2) + ' ' + b.currency));
+  });
+  return parts.length ? '<div class="q-detail">' + parts.join(' · ') + '</div>' : '';
+}
+
+function renderQuotaCard(q) {
+  const windows = renderQuotaWindow(q.primary) + renderQuotaWindow(q.secondary);
+  let body = windows;
+  if (!windows) {
+    body = '<div class="q-empty muted">No live quota</div>';
+  }
+  body += quotaDetails(q);
+  return '<div class="q-card"><div class="quota-heading"><span class="q-name">' + esc(q.account_name) + '</span>' + quotaBadge(q) + '</div>' + body + '</div>';
+}
+
+function renderTable(key, tbodyId, rows, emptyHtml) {
+  const max = ROW_LIMIT[key];
+  const list = expanded[key] ? rows : rows.slice(0, max);
+  $(tbodyId).innerHTML = list.length ? list.join('') : emptyHtml;
+  const btn = $('more-' + key);
+  if (rows.length > max) {
+    btn.classList.remove('hidden');
+    btn.textContent = expanded[key] ? 'Show less' : 'Show more (' + (rows.length - max) + ')';
+    btn.setAttribute('aria-expanded', expanded[key] ? 'true' : 'false');
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function applyRole(role) {
+  const canManage = role !== 'dashboard';
+  $('refreshQuotaBtn').classList.toggle('hidden', !canManage);
+  $('checkHealthBtn').classList.toggle('hidden', !canManage || breakdown !== 'acct');
+}
+
+function bucketDetail(b) {
+  return b.label + ' • ' + fmtNum(b.requests) + ' requests, ' + fmtNum(b.errors) + ' errors • ' +
+    fmtNum(b.prompt_tokens) + ' in, ' + fmtNum(b.completion_tokens) + ' out, ' +
+    fmtNum(b.cache_read_tokens) + ' cached (' + fmtHit(b) + ')';
+}
+
+function renderChart() {
+  const u = lastUsage || {};
+  const buckets = (chartMode === '24h' ? u.hourly_24h : u.daily_14d) || [];
+  const chart = $('chart');
+  const detail = $('chartDetail');
+  const peak = Math.max(0, ...buckets.map(b => b.requests));
+  const total = buckets.reduce((sum, b) => sum + b.requests, 0);
+  const summary = fmtNum(total) + ' requests in the chart window';
+  const step = 10 ** Math.floor(Math.log10(Math.max(1, peak / 2)));
+  const midpoint = Math.ceil(peak / (2 * step)) * step || 1;
+  const top = midpoint * 2;
+  const scale = '<div class="chart-scale" aria-hidden="true"><span>' + fmtNum(top) +
+    '</span><span>' + fmtNum(midpoint) + '</span><span>0</span></div>';
+  const bars = buckets.map((b, i) => {
+    const ok = b.requests - b.errors;
+    const error = b.errors ? '<span class="bucket-error" style="height:' + (b.errors * 100 / top) + '%"></span>' : '';
+    const success = ok ? '<span class="bucket-ok" style="height:' + (ok * 100 / top) + '%"></span>' : '';
+    return '<button class="bucket" type="button" tabindex="-1" data-bucket="' + i +
+      '" aria-label="' + esc(bucketDetail(b)) + '">' + error + success +
+      (b.requests ? '' : '<span class="bucket-zero"></span>') + '</button>';
+  }).join('');
+  const ticks = Array.from(new Set([0, .25, .5, .75, 1].map(f => Math.round(f * (buckets.length - 1)))))
+    .filter(i => buckets[i]).map((i, tick) =>
+      '<span class="' + (tick % 2 ? 'extra-tick' : '') + '" style="grid-column:' + (i + 1) + '">' +
+      esc(buckets[i].label) + '</span>').join('');
+  const markup = scale +
+    '<div class="plot" role="group" aria-label="Requests by ' + (chartMode === '24h' ? 'hour' : 'day') + '">' +
+    (peak ? bars : '<span class="chart-empty">No requests in this window</span>') + '</div>' +
+    '<div class="chart-ticks" aria-hidden="true">' + ticks + '</div>';
+  if (markup === chartMarkup) return;
+
+  const active = document.activeElement;
+  const hadFocus = chart.contains(active);
+  const previous = Number((chart.querySelector('.bucket[tabindex="0"]') || {}).dataset?.bucket);
+  chartMarkup = markup;
+  chart.style.setProperty('--buckets', Math.max(1, buckets.length));
+  chart.innerHTML = markup;
+  detail.textContent = summary;
+  if (!peak) {
+    if (hadFocus) document.querySelector('[data-chart][aria-pressed="true"]').focus();
+    return;
+  }
+
+  const buttons = Array.from(chart.querySelectorAll('.bucket'));
+  const current = buttons[previous] || buttons[buckets.findIndex(b => b.requests > 0)];
+  current.tabIndex = 0;
+  if (hadFocus) current.focus({ preventScroll: true });
+  buttons.forEach((button, i) => {
+    const showDetail = () => { detail.textContent = bucketDetail(buckets[i]); };
+    button.onpointerenter = showDetail;
+    button.onpointerleave = () => {
+      const focused = document.activeElement.dataset.bucket;
+      detail.textContent = buckets[focused] ? bucketDetail(buckets[focused]) : summary;
+    };
+    button.onfocus = () => {
+      chart.querySelector('.bucket[tabindex="0"]').tabIndex = -1;
+      button.tabIndex = 0;
+      showDetail();
+    };
+    button.onblur = () => { detail.textContent = summary; };
+    button.onclick = showDetail;
+    button.onkeydown = event => {
+      const target = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: buttons.length - 1 }[event.key];
+      if (target == null) return;
+      event.preventDefault();
+      buttons[Math.max(0, Math.min(buttons.length - 1, target))].focus();
+    };
+  });
+  if (hadFocus) detail.textContent = bucketDetail(buckets[current.dataset.bucket]);
+}
+
+function render() {
+  const u = lastUsage || {};
+  const s = lastState || {};
+  applyRole(s.role);
+
+  const qList = (lastQuota && lastQuota.accounts) || [];
+  const quotaChecked = lastQuota?.updated_at;
+  $('quotaMeta').textContent = quotaChecked && !quotaChecked.startsWith('0001-')
+    ? 'Checked ' + new Date(quotaChecked).toLocaleTimeString() : '';
+  $('quotaGrid').innerHTML = qList.map(renderQuotaCard).join('') ||
+    '<p class="muted quota-empty">' + (lastQuota ? 'No account limits to show.' : 'Account limits are unavailable.') + '</p>';
+
+  $('banners').innerHTML = (s.banners || []).map(b =>
+    '<div class="err-banner">! ' + esc(b.account_name) + ': ' + esc(b.message) + '</div>'
+  ).join('');
+
+  $('kReq').textContent = fmtNum(u.total_requests);
+  $('kReqSub').textContent = fmtNum(u.requests_24h) + ' in 24h, ' + fmtNum(u.requests_7d) + ' in 7d';
+  $('kRate').textContent = u.total_requests ? u.success_rate.toFixed(1) + '%' : '—';
+  $('kErrSub').textContent = fmtNum(u.error_requests) + (u.error_requests === 1 ? ' error' : ' errors');
+  $('kIn').textContent = fmtNum(u.prompt_tokens);
+  $('kInSub').textContent = fmtHit(u) + ' served from cache';
+  $('kOut').textContent = fmtNum(u.completion_tokens);
+  $('kOutSub').textContent = fmtNum(u.total_tokens) + ' tokens overall';
+  $('kCache').textContent = fmtNum(u.cache_read_tokens);
+  const swSub = u.switch_cache_drops
+    ? ' · ' + fmtNum(u.switch_cache_drops) + ' switch cache ' + (u.switch_cache_drops === 1 ? 'drop' : 'drops')
+    : (u.account_switches ? ' · ' + fmtNum(u.account_switches) + ' account ' + (u.account_switches === 1 ? 'switch' : 'switches') : '');
+  $('kCacheSub').textContent = fmtHit(u) + ' hit rate' +
+    (u.cache_write_tokens ? ' · ' + fmtNum(u.cache_write_tokens) + ' written' : '') +
+    swSub +
+    ' · 24h: ' + fmtNum(u.tokens_24h);
+  const fmtCost = c => {
+    const n = Number(c || 0);
+    if (n <= 0) return '$0.00';
+    if (n < 0.01) return '~$' + n.toFixed(4);
+    return '~$' + n.toFixed(2);
+  };
+  $('kLat').textContent = u.total_requests ? fmtDur(u.avg_latency_ms) : '—';
+  $('kModels').textContent = fmtNum(s.models_count) + ' exposed models' + (s.secrets_backend ? ' · ' + s.secrets_backend : '');
+  $('kTps').textContent = fmtTps(u.avg_tok_per_sec);
+  $('kCost').textContent = fmtCost(u.estimated_cost_usd);
+  $('kCostSub').textContent = 'estimate at list prices' + (u.unpriced_requests ? ' · ' + fmtNum(u.unpriced_requests) + ' requests unpriced' : '');
+
+  renderChart();
+
+  const healthByKey = {};
+  const disabledAccts = new Set();
+  (s.accounts || []).forEach(a => {
+    const k = a.backend + '/' + a.name;
+    healthByKey[k] = a;
+    if (a.enabled === false) disabledAccts.add(k);
+  });
+  const usageAccts = u.by_account || [];
+  const mergedAccts = new Map();
+  (s.accounts || []).forEach(a => {
+    if (a.enabled === false) return;
+    const k = a.backend + '/' + a.name;
+    mergedAccts.set(k, { account: k, state: a.state, requests: 0, errors: 0, total_tokens: 0, avg_latency_ms: 0 });
+  });
+  usageAccts.forEach(a => {
+    if (disabledAccts.has(a.account)) return;
+    const cur = mergedAccts.get(a.account) || { account: a.account, state: (healthByKey[a.account]||{}).state || 'ready' };
+    Object.assign(cur, a);
+    mergedAccts.set(a.account, cur);
+  });
+  const probeByKey = {};
+  (lastHealth && lastHealth.accounts || []).forEach(p => { probeByKey[p.account_name] = p; });
+  const lastSweep = lastHealth?.last_sweep_at;
+  $('healthMeta').textContent = lastHealth ? lastHealth.healthy_count + ' of ' + lastHealth.total_count + ' healthy' +
+    (lastSweep && !lastSweep.startsWith('0001-') ? ' · checked ' + new Date(lastSweep).toLocaleTimeString() : '') : 'Health data unavailable';
+  const probeBadge = p => {
+    if (!p || p.status === 'unknown') return '<span class="muted">—</span>';
+    if (p.status === 'healthy') return '<span class="badge b-ok">' + fmtDur(p.latency_ms) + '</span>';
+    return '<span class="badge b-err" title="' + esc(p.error || '') + '">' + esc(p.status) + '</span>';
+  };
+  const acctRows = Array.from(mergedAccts.values()).map(a =>
+    '<tr><td>' + esc(a.account) + '</td><td>' + stateBadge(a.state) + '</td><td>' + probeBadge(probeByKey[a.account]) + '</td><td class="num">' + fmtNum(a.requests) + '</td><td class="num">' + fmtNum(a.errors) + '</td>' + tokenCells(a) + '<td class="num">' + fmtTpsCell(a.avg_tok_per_sec) + '</td></tr>'
+  );
+  renderTable('acct', 'acctBody', acctRows, '<tr><td colspan="10" class="muted">No accounts yet</td></tr>');
+
+  const totalReq = Math.max(1, u.total_requests || 1);
+  const modelRows = (u.by_model || []).map(m => {
+    const share = Math.round((m.requests / totalReq) * 100);
+    return '<tr><td>' + esc(m.model) + '</td><td class="num">' + fmtNum(m.requests) + '</td>' + tokenCells(m) + '<td class="num">' + fmtTpsCell(m.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(m.estimated_cost_usd)) + '</td><td class="num"><span class="share-bg"><span class="share-fg" style="width:' + share + '%"></span></span> ' + share + '%</td></tr>';
+  });
+  renderTable('model', 'modelBody', modelRows, '<tr><td colspan="9" class="muted">No requests recorded yet</td></tr>');
+
+  const keyRows = (u.by_key || []).map(k =>
+    '<tr><td>' + esc(k.key) + '</td><td class="num">' + fmtNum(k.requests) + '</td><td class="num">' + fmtNum(k.errors) + '</td>' + tokenCells(k) + '<td class="num">' + fmtTpsCell(k.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(k.estimated_cost_usd)) + '</td></tr>'
+  );
+  renderTable('key', 'keyBody', keyRows, '<tr><td colspan="9" class="muted">No API-key traffic yet</td></tr>');
+
+  const projRows = (u.by_project || []).map(p =>
+    '<tr><td>' + esc(p.project) + '</td><td class="num">' + fmtNum(p.requests) + '</td><td class="num">' + fmtNum(p.errors) + '</td>' + tokenCells(p) + '<td class="num">' + fmtTpsCell(p.avg_tok_per_sec) + '</td><td class="num">' + esc(fmtCost(p.estimated_cost_usd)) + '</td></tr>'
+  );
+  renderTable('proj', 'projBody', projRows, '<tr><td colspan="9" class="muted">No project traffic yet</td></tr>');
+
+  const recentRows = (u.recent || []).map(r => {
+    const ok = r.status >= 200 && r.status < 400;
+    const t = new Date(r.time).toLocaleTimeString();
+    const tps = (r.completion_tokens > 0 && r.duration_ms > 0) ? (r.completion_tokens * 1000 / r.duration_ms) : 0;
+    const swDrop = r.account_switched && (r.prompt_tokens || 0) >= 8000 && !(r.cache_read_tokens || 0);
+    const swTitle = r.prev_account ? 'Switched from ' + r.prev_account : 'Account switched';
+    const swBadge = r.account_switched
+      ? ' <span class="badge ' + (swDrop ? 'b-warn' : 'b-muted') + '" title="' + esc(swTitle) + '">' + (swDrop ? 'switch drop' : 'switched') + '</span>'
+      : '';
+    return '<tr><td>' + esc(t) + '</td><td>' + esc(r.endpoint) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.account) + swBadge + '</td><td><span class="badge ' + (ok ? 'b-ok' : 'b-err') + '">' + esc(r.status) + '</span></td>' + tokenCells(r, r.estimated) + '<td class="num">' + fmtTpsCell(tps) + '</td><td class="num">' + fmtDur(r.duration_ms) + '</td></tr>';
+  });
+  renderTable('recent', 'recentBody', recentRows, '<tr><td colspan="11" class="muted">Waiting for traffic...</td></tr>');
+}
+
+$('authForm').onsubmit = event => {
+  event.preventDefault();
+  apiKey = $('keyInput').value.trim();
+  if (apiKey) {
+    sessionStorage.setItem('apx_key', apiKey);
+    lastState = null;
+    fetchData({ replace: true });
+  }
+};
+$('logoutBtn').onclick = () => { sessionStorage.removeItem('apx_key'); apiKey = ''; lastState = null; showAuth(); };
+$('refreshBtn').onclick = fetchData;
+$('refreshQuotaBtn').onclick = async () => {
+  if (!apiKey) return;
+  $('refreshQuotaBtn').textContent = 'Refreshing...';
+  try {
+    const res = await fetch('/admin/quota/refresh', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    if (res.status === 403) applyRole('dashboard');
+    await fetchData();
+  } finally {
+    $('refreshQuotaBtn').textContent = 'Refresh Limits';
+  }
+};
+$('checkHealthBtn').onclick = async () => {
+  if (!apiKey) return;
+  $('checkHealthBtn').textContent = 'Checking...';
+  try {
+    const res = await fetch('/admin/health/check', { method: 'POST', headers: { 'Authorization': 'Bearer ' + apiKey } });
+    if (res.status === 403) applyRole('dashboard');
+    await fetchData();
+  } finally {
+    $('checkHealthBtn').textContent = 'Check Health';
+  }
+};
+$('periodSel').onchange = e => { periodMode = e.target.value; fetchData(); };
+$('[data-chart="24h"]').onclick = () => { chartMode = '24h'; document.querySelectorAll('[data-chart]').forEach(b => b.setAttribute('aria-pressed', b.dataset.chart === chartMode)); render(); };
+$('[data-chart="14d"]').onclick = () => { chartMode = '14d'; document.querySelectorAll('[data-chart]').forEach(b => b.setAttribute('aria-pressed', b.dataset.chart === chartMode)); render(); };
+$('toggleAuto').onclick = () => {
+  autoRefresh = !autoRefresh;
+  $('toggleAuto').setAttribute('aria-pressed', autoRefresh ? 'true' : 'false');
+  $('toggleAuto').textContent = autoRefresh ? 'Auto-refresh on' : 'Auto-refresh off';
+};
+document.querySelectorAll('[data-breakdown]').forEach(button => {
+  button.onclick = () => {
+    breakdown = button.dataset.breakdown;
+    document.querySelectorAll('[data-breakdown]').forEach(b => b.setAttribute('aria-pressed', b === button ? 'true' : 'false'));
+    ['acct', 'model', 'key', 'proj'].forEach(key => $('breakdown-' + key).hidden = key !== breakdown);
+    applyRole(lastState?.role);
+  };
+});
+['acct', 'model', 'key', 'proj', 'recent'].forEach(k => {
+  $('more-' + k).onclick = () => { expanded[k] = !expanded[k]; render(); };
+});
+
+fetchData();
+setInterval(() => { if (autoRefresh && apiKey) fetchData(); }, 3000);
+</script>
+</body>
+</html>
