@@ -70,7 +70,7 @@ func (a *App) openAccountEditor(acct config.AccountConfig) tea.Cmd {
 		makeInput(strconv.Itoa(acct.MaxConcurrency), "max concurrent requests"),
 		makeInput(dailyStr, "daily USD budget (blank = unlimited)"),
 		makeInput(monthlyStr, "monthly USD budget (blank = unlimited)"),
-		makeInput(acct.ActiveHours, "e.g. 16:30-00:30 UTC (blank = always)"),
+		makeInput(acct.ActiveHours, "e.g. 09:00-17:00 UTC or deepseek-off-peak"),
 	}
 	if acct.Kind == config.KindWebChat {
 		inputs[1].CharLimit = 1024

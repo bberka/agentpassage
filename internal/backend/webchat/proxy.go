@@ -26,6 +26,7 @@ type proxyTurnRequest struct {
 	Account       config.AccountConfig `json:"account"`
 	Model         string               `json:"model,omitempty"`
 	UpstreamModel string               `json:"upstream_model,omitempty"`
+	Effort        string               `json:"effort,omitempty"`
 	Messages      []proxyMessage       `json:"messages"`
 	SessionKey    string               `json:"session_key,omitempty"`
 	Conversation  string               `json:"conversation,omitempty"`
@@ -141,15 +142,16 @@ func (m *Manager) ServeProxyTurn(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	req := backend.ChatRequest{
-		Model:         p.Model,
-		UpstreamModel: p.UpstreamModel,
-		Messages:      msgs,
-		SessionKey:    p.SessionKey,
-		Conversation:  p.Conversation,
-		Cwd:           p.Cwd,
-		HasTools:      p.HasTools,
-		Tools:         p.Tools,
-		Stream:        p.Stream,
+		Model:           p.Model,
+		UpstreamModel:   p.UpstreamModel,
+		ReasoningEffort: p.Effort,
+		Messages:        msgs,
+		SessionKey:      p.SessionKey,
+		Conversation:    p.Conversation,
+		Cwd:             p.Cwd,
+		HasTools:        p.HasTools,
+		Tools:           p.Tools,
+		Stream:          p.Stream,
 	}
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -244,6 +246,7 @@ func (m *Manager) streamViaDaemon(ctx context.Context, acct config.AccountConfig
 		Account:       acct,
 		Model:         req.Model,
 		UpstreamModel: req.UpstreamModel,
+		Effort:        req.ReasoningEffort,
 		Messages:      msgs,
 		SessionKey:    req.SessionKey,
 		Conversation:  req.Conversation,

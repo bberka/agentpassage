@@ -387,7 +387,7 @@ type AccountConfig struct {
 	ExtraUsage       bool                 `toml:"extra_usage,omitempty"`    // OpenCode Go pays past its meters with Console credit
 	DailyBudgetUSD   float64              `toml:"daily_budget_usd,omitempty"`
 	MonthlyBudgetUSD float64              `toml:"monthly_budget_usd,omitempty"`
-	ActiveHours      string               `toml:"active_hours,omitempty"` // optional daily time window(s), e.g. "16:30-00:30 UTC" for DeepSeek off-peak
+	ActiveHours      string               `toml:"active_hours,omitempty"` // optional daily windows or a provider schedule (e.g. "deepseek-off-peak")
 	Limits           *LimitsConfig        `toml:"limits,omitempty"`
 
 	// Sandbox limits the files the agent process can reach (Linux only, off

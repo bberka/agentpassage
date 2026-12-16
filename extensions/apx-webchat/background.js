@@ -1,7 +1,7 @@
 // AgentPassage (apx) WebChat Bridge — MV3 Service Worker
 // Maintains a localhost WebSocket to apx and routes turns to real browser tabs.
 
-const EXT_VERSION = "0.2.3";
+const EXT_VERSION = "0.2.4";
 const DEFAULT_GATEWAY = "http://127.0.0.1:8787";
 
 const SITE_HOME = {
@@ -245,7 +245,7 @@ async function handleListModels(msg) {
 }
 
 async function handleRunTurn(msg) {
-  const { turn_id, thread_id, site, model, remote_url, tab_id, title_hint, prompt, attachments, is_new } = msg;
+  const { turn_id, thread_id, site, model, effort, remote_url, tab_id, title_hint, prompt, attachments, is_new } = msg;
   if (!SITE_HOME[site]) {
     sendWS({
       type: "turn_error",
@@ -342,6 +342,7 @@ async function handleRunTurn(msg) {
     thread_id,
     site,
     model,
+    effort,
     title_hint,
     prompt,
     attachments: attachments || [],

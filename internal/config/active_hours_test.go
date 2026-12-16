@@ -114,3 +114,36 @@ func TestMergeDiscoveredModelsReplacesStaleWebChatModels(t *testing.T) {
 		t.Fatalf("expected stale disabled model pruned, got %v", acct.DisabledModels)
 	}
 }
+
+func TestDeepSeekOffPeakHours(t *testing.T) {
+	schedule, err := ParseActiveHours(DeepSeekOffPeakHours)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		wantActive bool
+		now        string
+		opens      string
+	}{
+		{true, "2026-12-16T00:59:59Z", ""},
+		{false, "2026-12-16T01:00:00Z", "2026-12-16T04:00:00Z"},
+		{true, "2026-12-16T04:00:00Z", ""},
+		{false, "2026-12-16T06:00:00Z", "2026-12-16T10:00:00Z"},
+		{true, "2026-12-16T10:00:00Z", ""},
+		{true, "2026-12-19T08:00:00Z", ""},
+		{true, "2027-01-01T08:00:00Z", ""},
+		{false, "2027-01-04T08:00:00Z", "2027-01-04T10:00:00Z"},
+	} {
+		now, err := time.Parse(time.RFC3339, tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := schedule.IsActive(now); got != tc.wantActive {
+			t.Errorf("IsActive(%s) = %t, want %t", tc.now, got, tc.wantActive)
+		}
+		next := schedule.NextActiveAt(now)
+		if (tc.opens == "" && !next.IsZero()) || (tc.opens != "" && next.Format(time.RFC3339) != tc.opens) {
+			t.Errorf("NextActiveAt(%s) = %v, want %q", tc.now, next, tc.opens)
+		}
+	}
+}
