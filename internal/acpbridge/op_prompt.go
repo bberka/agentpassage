@@ -471,7 +471,7 @@ func (b *bridgeServer) runAPIKeyToolLoop(
 	)
 	defer rt.close()
 
-	workMsgs := withWorkspaceBootstrap(spec.reqCwd, append([]backend.Message(nil), spec.histSnap...))
+	workMsgs := withWorkspaceBootstrap(spec.reqCwd, b.gw.UserSkills(spec.reqCwd), append([]backend.Message(nil), spec.histSnap...))
 	tools := rt.tools()
 	var turnMsgs []backend.Message
 	var err error

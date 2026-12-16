@@ -9,18 +9,23 @@ import (
 	"strings"
 
 	"github.com/bberka/agentpassage/internal/backend"
+	"github.com/bberka/agentpassage/internal/skills"
 )
 
 const (
 	maxBootstrapEntries     = 100
 	maxBootstrapDocBytes    = 12 * 1024
 	maxBootstrapTotalDocCap = 16 * 1024
+	maxBootstrapSkills      = 60
+	maxBootstrapSkillBytes  = 6 * 1024
+	maxSkillDescChars       = 140
 )
 
 // withWorkspaceBootstrap prepends a compact system message with cwd, top-level
-// directory listing, and AGENTS.md / CLAUDE.md when running the built-in tool
-// loop inside a workspace and no system message is already present.
-func withWorkspaceBootstrap(cwd string, msgs []backend.Message) []backend.Message {
+// directory listing, AGENTS.md / CLAUDE.md and available skills when running
+// the built-in tool loop inside a workspace and no system message is already
+// present.
+func withWorkspaceBootstrap(cwd string, found []skills.Skill, msgs []backend.Message) []backend.Message {
 	if strings.TrimSpace(cwd) == "" {
 		return msgs
 	}
@@ -29,7 +34,7 @@ func withWorkspaceBootstrap(cwd string, msgs []backend.Message) []backend.Messag
 			return msgs
 		}
 	}
-	ctxText := buildWorkspaceBootstrap(cwd)
+	ctxText := buildWorkspaceBootstrap(cwd, found)
 	if ctxText == "" {
 		return msgs
 	}
@@ -39,7 +44,7 @@ func withWorkspaceBootstrap(cwd string, msgs []backend.Message) []backend.Messag
 	return out
 }
 
-func buildWorkspaceBootstrap(cwd string) string {
+func buildWorkspaceBootstrap(cwd string, found []skills.Skill) string {
 	info, err := os.Stat(cwd)
 	if err != nil || !info.IsDir() {
 		return ""
@@ -93,6 +98,36 @@ func buildWorkspaceBootstrap(cwd string) string {
 		}
 		remaining -= len(text)
 		fmt.Fprintf(&b, "\n--- %s ---\n%s\n", docName, text)
+	}
+
+	if len(found) > 0 {
+		b.WriteString("\nAvailable skills (mention $name to load its SKILL.md and follow it):\n")
+		budget := maxBootstrapSkillBytes
+		limit := len(found)
+		if limit > maxBootstrapSkills {
+			limit = maxBootstrapSkills
+		}
+		shown := 0
+		for _, sk := range found[:limit] {
+			desc := strings.Join(strings.Fields(sk.Description), " ")
+			if r := []rune(desc); len(r) > maxSkillDescChars {
+				desc = string(r[:maxSkillDescChars-3]) + "..."
+			}
+			line := fmt.Sprintf("- $%s", sk.Name)
+			if desc != "" {
+				line += ": " + desc
+			}
+			line += fmt.Sprintf(" (read %s)\n", sk.Path)
+			if len(line) > budget {
+				break
+			}
+			budget -= len(line)
+			b.WriteString(line)
+			shown++
+		}
+		if omitted := len(found) - shown; omitted > 0 {
+			fmt.Fprintf(&b, "...(+%d more skills)\n", omitted)
+		}
 	}
 
 	return strings.TrimSpace(b.String())
