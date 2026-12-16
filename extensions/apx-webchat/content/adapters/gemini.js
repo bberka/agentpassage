@@ -127,11 +127,22 @@ window.__apxAdapter = (() => {
     for (const icon of clone.querySelectorAll("mat-icon, svg, [aria-hidden='true']")) {
       icon.remove();
     }
-    const raw = clone.innerText || clone.textContent || "";
-    return raw
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    // Walk text nodes instead of using innerText on a detached clone:
+    // detached nodes have no CSS layout, so clone.innerText collapses sibling
+    // <div>/<span> lines like "Everyday help" + "4 Hydrogen" into one string.
+    const lines = [];
+    const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parts = (node.nodeValue || "")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const p of parts) {
+        lines.push(p);
+      }
+    }
+    return lines;
   }
 
   function extractModelFromItem(item) {
@@ -145,14 +156,16 @@ window.__apxAdapter = (() => {
     if (lines.some((l) => l.toLowerCase() === "auto")) {
       displayName = "Auto";
     } else {
-      const modelLine = lines.find((l) => MODEL_NAME_RE.test(l));
-      if (!modelLine) {
+      const candidates = lines.filter((l) => MODEL_NAME_RE.test(l) && l.length <= 32);
+      if (candidates.length === 0) {
         return null;
       }
-      displayName = modelLine;
+      // Prefer the shortest matching text node (the model title/version rather than any subtitle).
+      candidates.sort((a, b) => a.length - b.length);
+      displayName = candidates[0];
     }
 
-    if (!displayName || displayName.length > 48) return null;
+    if (!displayName || displayName.length > 32) return null;
     const id = slugifyModel(displayName);
     if (!id) return null;
     return { id, display_name: displayName, allText: lines.join(" ") };
