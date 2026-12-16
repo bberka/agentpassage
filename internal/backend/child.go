@@ -1,15 +1,69 @@
 package backend
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/sandbox"
 )
+
+// MaxReplayPromptBytes caps the single-prompt history replay rendered when a
+// fresh upstream agent session takes over a conversation (after failover,
+// restart, or session expiry). Upstream ACP/CLI agents (e.g. AGY, Codex,
+// Claude) truncate oversized single prompts from the tail (`<truncated N bytes>`),
+// which would otherwise cut off the user's newest message at the end.
+const (
+	MaxReplayPromptBytes = 32 * 1024
+	maxReplaySystemBytes = 8 * 1024
+	maxContinuationBytes = 12 * 1024
+)
+
+func formatMessageBlock(m Message) string {
+	switch m.Role {
+	case "system":
+		return "[System]\n" + m.Content + "\n\n"
+	case "assistant":
+		return "[Assistant]\n" + m.Content + "\n\n"
+	default:
+		return "[User]\n" + m.Content + "\n\n"
+	}
+}
+
+// utf8Tail returns up to maxBytes from the end of s without splitting a UTF-8 rune.
+func utf8Tail(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+// utf8Head returns up to maxBytes from the start of s without splitting a UTF-8 rune.
+func utf8Head(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
 
 // FormatPrompt renders a conversation as one text prompt for an agent.
 func FormatPrompt(messages []Message, reusedSession bool) string {
@@ -28,17 +82,87 @@ func FormatPrompt(messages []Message, reusedSession bool) string {
 	if len(messages) == 1 {
 		return messages[0].Content
 	}
-	var sb strings.Builder
+
+	// Fast path: full history fits comfortably within the single-prompt budget.
+	total := 0
+	blocks := make([]string, len(messages))
+	for i, m := range messages {
+		blocks[i] = formatMessageBlock(m)
+		total += len(blocks[i])
+	}
+	if total <= MaxReplayPromptBytes {
+		var sb strings.Builder
+		sb.Grow(total)
+		for _, blk := range blocks {
+			sb.WriteString(blk)
+		}
+		return strings.TrimSpace(sb.String())
+	}
+
+	// History exceeds MaxReplayPromptBytes: always preserve system instructions
+	// (capped) and the newest message in full, then fill remaining budget from
+	// newest to oldest so upstream tail-truncation never drops the latest turn.
+	var sysBuf strings.Builder
+	var conv []Message
 	for _, m := range messages {
-		switch m.Role {
-		case "system":
-			sb.WriteString("[System]\n" + m.Content + "\n\n")
-		case "assistant":
-			sb.WriteString("[Assistant]\n" + m.Content + "\n\n")
-		default:
-			sb.WriteString("[User]\n" + m.Content + "\n\n")
+		if m.Role == "system" {
+			sysBuf.WriteString(formatMessageBlock(m))
+		} else {
+			conv = append(conv, m)
 		}
 	}
+	sysSection := sysBuf.String()
+	if len(sysSection) > maxReplaySystemBytes {
+		sysSection = utf8Head(sysSection, maxReplaySystemBytes) + "\n...[system context truncated]\n\n"
+	}
+	if len(conv) == 0 {
+		return strings.TrimSpace(sysSection)
+	}
+
+	lastBlock := formatMessageBlock(conv[len(conv)-1])
+	earlier := conv[:len(conv)-1]
+
+	const bannerReserve = 128
+	budget := MaxReplayPromptBytes - len(sysSection) - len(lastBlock) - bannerReserve
+	var keptRev []string
+	omitted := 0
+	for i := len(earlier) - 1; i >= 0; i-- {
+		blk := formatMessageBlock(earlier[i])
+		if len(blk) <= budget {
+			keptRev = append(keptRev, blk)
+			budget -= len(blk)
+			continue
+		}
+		// If even the immediately preceding message is larger than the remaining
+		// budget, keep its tail so the agent still sees what the user is replying to.
+		if len(keptRev) == 0 && budget > 256 {
+			m := earlier[i]
+			header := "[User]\n"
+			if m.Role == "assistant" {
+				header = "[Assistant]\n"
+			}
+			const ellipsis = "...[earlier part omitted]...\n"
+			tailBudget := budget - len(header) - len(ellipsis) - 2
+			if tailBudget > 128 {
+				keptRev = append(keptRev, header+ellipsis+utf8Tail(m.Content, tailBudget)+"\n\n")
+				omitted = i
+				break
+			}
+		}
+		omitted = i + 1
+		break
+	}
+	slices.Reverse(keptRev)
+
+	var sb strings.Builder
+	sb.WriteString(sysSection)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "[Earlier conversation truncated: %d older message(s) omitted to fit prompt limit]\n\n", omitted)
+	}
+	for _, blk := range keptRev {
+		sb.WriteString(blk)
+	}
+	sb.WriteString(lastBlock)
 	return strings.TrimSpace(sb.String())
 }
 
@@ -51,6 +175,9 @@ const MidTurnContinuePrompt = "The previous response stopped mid-way because the
 func AppendContinuation(prompt, partialReply string) string {
 	if strings.TrimSpace(partialReply) == "" {
 		return prompt
+	}
+	if len(partialReply) > maxContinuationBytes {
+		partialReply = "...[earlier part of partial reply omitted]...\n" + utf8Tail(partialReply, maxContinuationBytes)
 	}
 	var sb strings.Builder
 	if prompt != "" {

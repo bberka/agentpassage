@@ -359,3 +359,68 @@ func TestAllAgentsPreserveHostCLIAuth(t *testing.T) {
 		checkEnv(t, "CLI/"+d.ID, d.ID, d.ExpandEnv(profile, "test", nil), false)
 	}
 }
+
+func TestFormatPromptCapsLongHistoryAndPreservesLatestUserTurn(t *testing.T) {
+	msgs := []Message{
+		{Role: "system", Content: "Follow repo rules."},
+		{Role: "user", Content: "OLDEST_TURN_1 " + strings.Repeat("a", 25000)},
+		{Role: "assistant", Content: "OLDEST_REPLY_1 " + strings.Repeat("b", 25000)},
+		{Role: "user", Content: "MIDDLE_TURN_2 " + strings.Repeat("c", 25000)},
+		{Role: "assistant", Content: "Want to add any of those 5, or call the component set done?"},
+		{Role: "user", Content: "yes and we are done"},
+	}
+
+	got := FormatPrompt(msgs, false)
+	if len(got) > MaxReplayPromptBytes {
+		t.Fatalf("FormatPrompt len = %d, want <= %d", len(got), MaxReplayPromptBytes)
+	}
+	if !strings.Contains(got, "Follow repo rules.") {
+		t.Fatalf("missing system message in replayed prompt")
+	}
+	if !strings.Contains(got, "Earlier conversation truncated:") {
+		t.Fatalf("expected truncation notice when old messages are omitted")
+	}
+	if strings.Contains(got, "OLDEST_TURN_1") {
+		t.Fatalf("expected oldest turn to be omitted, still present")
+	}
+	if !strings.Contains(got, "Want to add any of those 5") {
+		t.Fatalf("expected immediately preceding assistant message to be preserved")
+	}
+	if !strings.HasSuffix(got, "[User]\nyes and we are done") {
+		t.Fatalf("expected latest user message intact at end, got tail: %q", got[max(0, len(got)-80):])
+	}
+}
+
+func TestFormatPromptKeepsTailOfHugePrecedingAssistantTurn(t *testing.T) {
+	hugeAssistant := strings.Repeat("audit detail line\n", 3000) + "FINAL_QUESTION: Ready to ship?"
+	msgs := []Message{
+		{Role: "user", Content: "run audit"},
+		{Role: "assistant", Content: hugeAssistant},
+		{Role: "user", Content: "yes ship it"},
+	}
+
+	got := FormatPrompt(msgs, false)
+	if len(got) > MaxReplayPromptBytes {
+		t.Fatalf("FormatPrompt len = %d, want <= %d", len(got), MaxReplayPromptBytes)
+	}
+	if !strings.Contains(got, "FINAL_QUESTION: Ready to ship?") {
+		t.Fatalf("expected tail of huge preceding assistant turn to be preserved")
+	}
+	if !strings.HasSuffix(got, "[User]\nyes ship it") {
+		t.Fatalf("expected latest user message intact at end")
+	}
+}
+
+func TestAppendContinuationCapsHugePartialReply(t *testing.T) {
+	partial := strings.Repeat("x", 30000) + "LAST_LINE_BEFORE_LIMIT"
+	got := AppendContinuation("prompt", partial)
+	if !strings.Contains(got, "LAST_LINE_BEFORE_LIMIT") {
+		t.Fatalf("expected tail of partial reply to be preserved")
+	}
+	if !strings.Contains(got, MidTurnContinuePrompt) {
+		t.Fatalf("expected MidTurnContinuePrompt to be preserved")
+	}
+	if len(got) > maxContinuationBytes+1024 {
+		t.Fatalf("AppendContinuation len = %d, expected capped partial reply", len(got))
+	}
+}
