@@ -42,3 +42,11 @@ T3 Code's Limits view reads apx as a CLIProxyAPI server through `/v0/management/
 | Grok | `xai` | the `v1/billing?format=credits` reply |
 
 T3 Code has no usage reader for other providers, so DeepSeek balances show only in apx. Disabled accounts (`enabled = false`) are never polled for quota and are omitted from `/v0/management/auth-files`, `/v0/management/auth-files/models`, `/v0/management/auth-files/download`, `/v0/management/usage`, `/v0/management/usage-queue`, and `/v0/management/api-call` (which replies 404). Models disabled on an account (`disabled_models`) or hidden globally in the Models screen (`hidden = true`) are omitted from `/v0/management/auth-files/models`, AGY `fetchAvailableModels` / `retrieveUserQuotaSummary` groups, and Claude `oauth/usage` model-scoped windows (`seven_day_*` and `weekly_scoped` entries); an enabled account whose known models are all disabled is reported with `disabled: true`, `unavailable: true`, and `status: "disabled"` in `/v0/management/auth-files`.
+
+Gemini Web model names come from the browser picker. The bridge publishes each
+name in `session/new` under `models.availableModels[].name` and publishes
+discovered thinking levels in `_meta.reasoningEfforts` on that model.
+The selected level is set through `session/set_config_option` with the
+`thought_level` option and applied in the browser before sending the turn.
+After reloading the extension, run `apx models fetch gemini-web/default` and
+reconnect the ACP client to refresh the catalog.

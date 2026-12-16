@@ -326,10 +326,18 @@ func TestACPBridgeCleanModelDisplayNames(t *testing.T) {
 			Models:      []string{"fable", "claude-opus-5-5"},
 			ModelLabels: map[string]string{"fable": "Fable 5.2", "claude-opus-5-5": "Claude Opus 5.5"},
 		},
+		{
+			ID: "gemini-web:default", Name: "default", Kind: config.KindWebChat, Backend: "gemini-web",
+			Enabled: true, ExposeMode: config.ExposePool,
+			Models:       []string{"4-neon"},
+			ModelLabels:  map[string]string{"4-neon": "4 Neon"},
+			ModelEfforts: map[string][]string{"4-neon": {"low", "medium", "high"}},
+		},
 	}
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	var avail []any
 	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
@@ -344,7 +352,22 @@ func TestACPBridgeCleanModelDisplayNames(t *testing.T) {
 	byID := make(map[string]string)
 	for _, raw := range avail {
 		m := raw.(map[string]any)
-		byID[m["modelId"].(string)] = m["name"].(string)
+		id := m["modelId"].(string)
+		byID[id] = m["name"].(string)
+		if id == "gemini-web/4-neon" {
+			meta := m["_meta"].(map[string]any)
+			levels := meta["reasoningEfforts"].([]any)
+			var values []string
+			for _, level := range levels {
+				values = append(values, level.(map[string]any)["value"].(string))
+			}
+			if meta["supportsReasoningEffort"] != true || strings.Join(values, ",") != "low,medium,high" {
+				t.Fatalf("unexpected Gemini Web reasoning metadata: %v", meta)
+			}
+		}
+	}
+	if byID["gemini-web/4-neon"] != "Gemini Web 4 Neon" {
+		t.Fatalf("unexpected Gemini Web name: %q", byID["gemini-web/4-neon"])
 	}
 	if byID["agy/gemini-4-neon"] != "AGY Gemini 4 Neon" {
 		t.Fatalf("expected name 'AGY Gemini 4 Neon', got %q", byID["agy/gemini-4-neon"])

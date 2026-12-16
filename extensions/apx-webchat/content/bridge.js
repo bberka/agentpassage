@@ -29,6 +29,7 @@
       try {
         const res = await adapter.runTurn({
           model: msg.model,
+          effort: msg.effort,
           prompt: msg.prompt,
           attachments: msg.attachments || [],
           isNew: Boolean(msg.is_new),

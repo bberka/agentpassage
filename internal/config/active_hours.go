@@ -5,17 +5,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/usage"
 )
 
 // TimeWindow represents a daily [StartMin, EndMin) window in minutes since
 // midnight (0..1440). When StartMin > EndMin the window wraps past midnight
-// (e.g. 16:30-00:30 UTC for DeepSeek off-peak hours).
+// (e.g. 16:30-00:30 UTC).
 type TimeWindow struct {
 	StartMin int
 	EndMin   int
 }
 
-// ActiveHoursSchedule restricts an account to one or more daily time windows.
+// DeepSeekOffPeakHours follows the direct DeepSeek API's discounted hours.
+const DeepSeekOffPeakHours = "deepseek-off-peak"
+
+// ActiveHoursSchedule restricts an account to configured time windows.
 type ActiveHoursSchedule struct {
 	Raw     string
 	Windows []TimeWindow
@@ -23,7 +28,8 @@ type ActiveHoursSchedule struct {
 }
 
 // ParseActiveHours parses an active_hours specification such as:
-//   - "16:30-00:30 UTC" (DeepSeek off-peak discount window, wraps midnight)
+//   - "deepseek-off-peak" (DeepSeek billing schedule)
+//   - "16:30-00:30 UTC" (wraps midnight)
 //   - "22:00-06:00" (local timezone)
 //   - "09:00-17:00 America/New_York"
 //   - "00:00-06:00, 16:30-24:00 UTC"
@@ -34,6 +40,15 @@ func ParseActiveHours(spec string) (*ActiveHoursSchedule, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return nil, nil
+	}
+
+	if strings.EqualFold(spec, DeepSeekOffPeakHours) {
+		return &ActiveHoursSchedule{
+			Raw: DeepSeekOffPeakHours,
+			Loc: time.UTC,
+			// These openings also determine NextActiveAt during a peak window.
+			Windows: []TimeWindow{{0, 60}, {4 * 60, 6 * 60}, {10 * 60, 24 * 60}},
+		}, nil
 	}
 
 	loc := time.Local
@@ -85,6 +100,9 @@ func ParseActiveHours(spec string) (*ActiveHoursSchedule, error) {
 func (s *ActiveHoursSchedule) IsActive(now time.Time) bool {
 	if s == nil || len(s.Windows) == 0 {
 		return true
+	}
+	if s.Raw == DeepSeekOffPeakHours {
+		return !usage.DeepSeekPeak(now)
 	}
 	t := now.In(s.location())
 	m := t.Hour()*60 + t.Minute()

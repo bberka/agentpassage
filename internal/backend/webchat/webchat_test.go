@@ -423,7 +423,7 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 			"gemini": {
 				{ID: "auto", DisplayName: "Auto"},
 				{ID: "4-hydrogen", DisplayName: "4 Hydrogen"},
-				{ID: "4-neon", DisplayName: "4 Neon"},
+				{ID: "4-neon", DisplayName: "4 Neon", Efforts: []string{"low", "medium", "high"}},
 			},
 		},
 	})
@@ -458,14 +458,14 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 		Models: []ModelInfo{
 			{ID: "auto", DisplayName: "Auto"},
 			{ID: "4-hydrogen", DisplayName: "4 Hydrogen"},
-			{ID: "4-neon", DisplayName: "4 Neon"},
+			{ID: "4-neon", DisplayName: "4 Neon", Efforts: []string{"low", "medium", "high"}},
 		},
 	})
 	if err := <-discErr; err != nil {
 		t.Fatalf("Discover via daemon failed: %v", err)
 	}
 	res := <-discCh
-	if len(res.Models) != 3 || res.Models[2] != "4-neon" || res.Labels["4-neon"] != "4 Neon" {
+	if len(res.Models) != 3 || res.Models[2] != "4-neon" || res.Labels["4-neon"] != "4 Neon" || strings.Join(res.Efforts["4-neon"], ",") != "low,medium,high" {
 		t.Fatalf("unexpected proxied discovery result: %+v", res)
 	}
 
@@ -475,11 +475,12 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 	streamDone := make(chan error, 1)
 	go func() {
 		streamDone <- clientMgr.Stream(context.Background(), acct, backend.ChatRequest{
-			Model:         "4-neon",
-			UpstreamModel: "4-neon",
-			Conversation:  "acp-thread-1",
-			Messages:      []backend.Message{{Role: "user", Content: "Hi"}},
-			Tools:         []backend.Tool{{Name: "read_file", Description: "Read a file"}},
+			Model:           "4-neon",
+			UpstreamModel:   "4-neon",
+			ReasoningEffort: "high",
+			Conversation:    "acp-thread-1",
+			Messages:        []backend.Message{{Role: "user", Content: "Hi"}},
+			Tools:           []backend.Tool{{Name: "read_file", Description: "Read a file"}},
 		}, func(ch backend.StreamChunk) error {
 			streamed.WriteString(ch.Delta)
 			gotCalls = append(gotCalls, ch.ToolCalls...)
@@ -488,7 +489,7 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 	}()
 
 	turnReq := ext.readJSON(t)
-	if turnReq.Type != "run_turn" || turnReq.Site != "gemini" || turnReq.Model != "4-neon" {
+	if turnReq.Type != "run_turn" || turnReq.Site != "gemini" || turnReq.Model != "4-neon" || turnReq.Effort != "high" {
 		t.Fatalf("unexpected proxied run_turn: %+v", turnReq)
 	}
 	ext.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: turnReq.TurnID, Delta: "Checking. "})

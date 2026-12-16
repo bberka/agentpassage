@@ -42,8 +42,17 @@ window.__apxAdapter = (() => {
     '.bard-mode-list-button',
   ];
 
-  const MODEL_NAME_RE = /\b(gemini|hydrogen|neon|carbon|flash|pro|ultra|fast|2\.\d|3\.\d|4)\b/i;
-  const SUBMENU_ICON_RE = /(chevron_right|arrow_right|keyboard_arrow_right|navigate_next)/i;
+  const MODEL_NAME_RE = /^(?:(?:gemini\s+)?\d+(?:\.\d+)?\s+(?:hydrogen|neon|carbon|flash(?: lite)?|pro|ultra)|auto|fast|thinking|flash|pro|ultra)$/i;
+  const EFFORTS = ["low", "medium", "high"];
+  let pickerTask = Promise.resolve();
+
+  // Discovery and turns can land on the same tab. Keep their picker clicks
+  // from closing or changing the menu while the other operation is using it.
+  function withPicker(action) {
+    const result = pickerTask.then(action);
+    pickerTask = result.catch(() => {});
+    return result;
+  }
 
   function detectLoginNeeded() {
     if (window.location.hostname.includes("accounts.google.com")) {
@@ -77,153 +86,187 @@ window.__apxAdapter = (() => {
     if (aria.includes("locked") || aria.includes("upgrade")) {
       return true;
     }
-    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon], svg");
+    const hasLockName = (value) => {
+      const low = String(value || "").toLowerCase();
+      if (!low.includes("lock")) return false;
+      // Avoid matching unrelated class/text tokens like "block".
+      return /\block\b|lock_|_lock|-lock|lock-|lockoutline|lockfilled|lockopen/.test(low);
+    };
+    if (hasLockName(aria)) {
+      return true;
+    }
+    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon], svg, span, i");
     for (const ic of icons) {
-      const name = (
-        (ic.getAttribute("fonticon") || "") +
-        " " +
-        (ic.getAttribute("data-mat-icon-name") || "") +
-        " " +
-        (ic.getAttribute("aria-label") || "") +
-        " " +
-        (ic.textContent || "")
-      ).toLowerCase();
-      if (name.includes("lock")) {
+      if (hasLockName(ic.getAttribute("fonticon")) ||
+          hasLockName(ic.getAttribute("data-mat-icon-name")) ||
+          hasLockName(ic.getAttribute("aria-label")) ||
+          hasLockName((ic.textContent || "").trim())) {
         return true;
       }
-    }
-    return false;
-  }
-
-  function isSubmenuTrigger(item, lines) {
-    if (item.getAttribute("aria-haspopup") === "menu" || item.getAttribute("aria-haspopup") === "true") {
-      return true;
-    }
-    if (item.classList && item.classList.contains("mat-menu-item-submenu-trigger")) {
-      return true;
-    }
-    const icons = item.querySelectorAll("mat-icon, [data-mat-icon-name], [fonticon]");
-    for (const ic of icons) {
-      const name = (
-        (ic.getAttribute("fonticon") || "") +
-        " " +
-        (ic.getAttribute("data-mat-icon-name") || "") +
-        " " +
-        (ic.textContent || "")
-      );
-      if (SUBMENU_ICON_RE.test(name)) {
-        return true;
-      }
-    }
-    const joined = lines.join(" ").toLowerCase();
-    if (joined.includes("thinking level")) {
-      return true;
     }
     return false;
   }
 
   function getCleanTextLines(item) {
-    const clone = item.cloneNode(true);
-    for (const icon of clone.querySelectorAll("mat-icon, svg, [aria-hidden='true']")) {
-      icon.remove();
+    const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        return node.parentElement?.closest("mat-icon, svg, [aria-hidden='true']")
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const lines = [];
+    while (walker.nextNode()) {
+      const text = walker.currentNode.textContent.trim().replace(/\s+/g, " ");
+      if (text) lines.push(text);
     }
-    const raw = clone.innerText || clone.textContent || "";
-    return raw
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    return lines;
   }
 
-  function extractModelFromItem(item) {
-    if (!item || item.offsetParent === null) return null;
-    if (isLockedMenuItem(item)) return null;
-    const lines = getCleanTextLines(item);
-    if (lines.length === 0) return null;
-    if (isSubmenuTrigger(item, lines)) return null;
-
-    let displayName = "";
-    if (lines.some((l) => l.toLowerCase() === "auto")) {
-      displayName = "Auto";
-    } else {
-      const modelLine = lines.find((l) => MODEL_NAME_RE.test(l));
-      if (!modelLine) {
-        return null;
-      }
-      displayName = modelLine;
-    }
-
-    if (!displayName || displayName.length > 48) return null;
-    const id = slugifyModel(displayName);
-    if (!id) return null;
-    return { id, display_name: displayName, allText: lines.join(" ") };
+  function modelName(item) {
+    return getCleanTextLines(item).find((line) => MODEL_NAME_RE.test(line));
   }
 
   function queryModelMenuItems() {
     const overlayItems = document.querySelectorAll(OVERLAY_ITEM_SELECTORS.join(","));
-    if (overlayItems.length > 0) {
-      return Array.from(overlayItems);
-    }
-    return Array.from(document.querySelectorAll(FALLBACK_ITEM_SELECTORS.join(",")));
+    const items = overlayItems.length ? overlayItems : document.querySelectorAll(FALLBACK_ITEM_SELECTORS.join(","));
+    return Array.from(items).filter((item) => item.getClientRects().length > 0);
   }
 
-  async function listModels() {
-    const btn = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
-    if (!btn) {
-      return [];
-    }
-    const found = [];
-    const seen = new Set();
+  function thinkingMenu(items) {
+    return items.find((item) => getCleanTextLines(item).some((line) => line.toLowerCase() === "thinking level"));
+  }
 
-    btn.click();
-    await dom.sleep(450);
-    const items = queryModelMenuItems();
+  function effortItems(items) {
+    const found = new Map();
     for (const item of items) {
-      const parsed = extractModelFromItem(item);
-      if (!parsed || seen.has(parsed.id)) continue;
-      seen.add(parsed.id);
-      found.push({ id: parsed.id, display_name: parsed.display_name });
-    }
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await dom.sleep(150);
-
-    if (found.length === 0) {
-      const current = getCleanTextLines(btn)[0] || "";
-      if (current && (current.toLowerCase() === "auto" || MODEL_NAME_RE.test(current))) {
-        found.push({ id: slugifyModel(current), display_name: current });
-      }
+      if (isLockedMenuItem(item)) continue;
+      const effort = getCleanTextLines(item)[0]?.toLowerCase();
+      if (EFFORTS.includes(effort)) found.set(effort, item);
     }
     return found;
   }
 
-  async function selectModel(modelId) {
-    if (!modelId || modelId === "auto") return;
-    const btn = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
-    if (!btn) return;
+  async function openThinkingMenu(trigger) {
+    if (!trigger || isLockedMenuItem(trigger)) return new Map();
+    trigger.click();
+    await dom.sleep(250);
+    return effortItems(queryModelMenuItems());
+  }
 
-    const currentSlug = slugifyModel(getCleanTextLines(btn)[0] || "");
-    if (currentSlug && (currentSlug === modelId || currentSlug.includes(modelId) || modelId.endsWith("-" + currentSlug))) {
+  async function closePicker(button) {
+    const backdrops = document.querySelectorAll(".cdk-overlay-backdrop.cdk-overlay-backdrop-showing");
+    if (backdrops.length) {
+      for (const backdrop of backdrops) {
+        try {
+          backdrop.click();
+        } catch {}
+      }
+    }
+    // Also send Escape twice (closes submenu + parent menu if no backdrop matched).
+    for (let i = 0; i < 2; i++) {
+      const target = document.activeElement || button || document.body;
+      target.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Escape",
+        code: "Escape",
+        bubbles: true,
+      }));
+      await dom.sleep(80);
+    }
+    await dom.sleep(150);
+  }
+
+  async function listModels() {
+    const button = document.querySelector(MODEL_BUTTON_SELECTORS.join(","));
+    if (!button) return [];
+
+    button.click();
+    await dom.sleep(450);
+    try {
+      const items = queryModelMenuItems();
+      const found = new Map();
+      for (const item of items) {
+        if (isLockedMenuItem(item)) continue;
+        const name = modelName(item);
+        if (!name) continue;
+        const id = slugifyModel(name);
+        found.set(id, { id, display_name: name });
+      }
+      if (!found.size) return [];
+
+      const choices = await openThinkingMenu(thinkingMenu(items));
+      const efforts = EFFORTS.filter((level) => choices.has(level));
+      for (const model of found.values()) {
+        if (efforts.length) model.efforts = efforts;
+      }
+      return [...found.values()];
+    } finally {
+      await closePicker(button);
+    }
+  }
+
+  async function selectModel(button, modelId) {
+    button.click();
+    await dom.sleep(450);
+    const target = queryModelMenuItems().find((item) => {
+      if (isLockedMenuItem(item)) return false;
+      const name = modelName(item);
+      if (!name) return false;
+      const id = slugifyModel(name);
+      // Accept the saved IDs from older pickers that included a description.
+      return modelId === id || modelId.endsWith("-" + id) || (id === "auto" && modelId === "autoadapts-to-your-needs");
+    });
+    if (!target) {
+      await closePicker(button);
+      throw new Error(`Gemini model "${modelId}" is unavailable in the web picker.`);
+    }
+    if (target.getAttribute("aria-checked") === "true" || target.getAttribute("aria-selected") === "true") {
+      await closePicker(button);
       return;
     }
+    target.click();
+    await dom.sleep(250);
+  }
 
-    btn.click();
+  async function selectEffort(button, effort) {
+    button.click();
     await dom.sleep(450);
-    const items = queryModelMenuItems();
-    const target = items.find((item) => {
-      const parsed = extractModelFromItem(item);
-      if (!parsed) return false;
-      const allSlug = slugifyModel(parsed.allText);
-      return (
-        parsed.id === modelId ||
-        parsed.id.includes(modelId) ||
-        modelId.includes(parsed.id) ||
-        allSlug.includes(modelId)
-      );
-    });
-    if (target) {
-      target.click();
-      await dom.sleep(250);
-    } else {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const choices = await openThinkingMenu(thinkingMenu(queryModelMenuItems()));
+    const target = choices.get(effort);
+    if (!target) {
+      await closePicker(button);
+      throw new Error(`Gemini thinking level "${effort}" is unavailable for the selected model.`);
+    }
+    target.click();
+    await dom.sleep(250);
+  }
+
+  async function writePrompt(composer, prompt) {
+    const text = prompt.replace(/\r\n?/g, "\n");
+    // A native edit updates Quill's document and Gemini's form. A synthetic
+    // paste or direct DOM assignment can leave the form holding the first line.
+    const body = document.createElement("div");
+    for (const line of text.split("\n")) {
+      const paragraph = document.createElement("p");
+      if (line) paragraph.textContent = line;
+      else paragraph.appendChild(document.createElement("br"));
+      body.appendChild(paragraph);
+    }
+    composer.focus();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(composer);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (!document.execCommand("insertHTML", false, body.innerHTML)) {
+      throw new Error("Gemini rejected the prompt edit.");
+    }
+    await dom.sleep(200);
+
+    // Quill renders one block per line, with an empty BR for blank lines.
+    const actual = Array.from(composer.childNodes, (node) => node.textContent).join("\n");
+    if (actual.replace(/\u00a0/g, " ") !== text.replace(/\u00a0/g, " ")) {
+      throw new Error("Gemini kept only part of the prompt. Nothing was sent.");
     }
   }
 
@@ -232,7 +275,7 @@ window.__apxAdapter = (() => {
     return Array.from(nodes);
   }
 
-  async function runTurn({ model, prompt, attachments, isNew, titleHint, onDelta, signal }) {
+  async function runTurn({ model, effort, prompt, attachments, titleHint, onDelta, signal }) {
     const login = detectLoginNeeded();
     if (login) {
       const err = new Error(login.message);
@@ -246,8 +289,17 @@ window.__apxAdapter = (() => {
       throw err;
     }
 
-    if (isNew && model) {
-      await selectModel(model);
+    if (model || effort) {
+      await withPicker(async () => {
+        if (model) {
+          const button = await dom.waitForAny(MODEL_BUTTON_SELECTORS, 5000, signal);
+          await selectModel(button, model);
+        }
+        if (effort) {
+          const button = await dom.waitForAny(MODEL_BUTTON_SELECTORS, 5000, signal);
+          await selectEffort(button, effort);
+        }
+      });
     }
 
     const composer = await dom.waitForAny(COMPOSER_SELECTORS, 15000, signal);
@@ -256,10 +308,13 @@ window.__apxAdapter = (() => {
     if (attachments?.length) {
       await dom.attachFiles(attachments);
     }
-    dom.setComposerText(composer, prompt);
-    await dom.sleep(200);
+    await writePrompt(composer, prompt);
 
-    const sendBtn = await dom.waitForAny(SEND_SELECTORS, 5000, signal);
+    const sendBtn = await dom.waitForAny(
+      SEND_SELECTORS.map((selector) => selector + ':not(:disabled):not([aria-disabled="true"])'),
+      5000,
+      signal,
+    );
     sendBtn.click();
 
     const text = await dom.streamAssistantResponse({
@@ -285,5 +340,5 @@ window.__apxAdapter = (() => {
     };
   }
 
-  return { id: "gemini", listModels, runTurn };
+  return { id: "gemini", listModels: () => withPicker(listModels), runTurn };
 })();

@@ -20,8 +20,9 @@ import (
 
 // ModelInfo describes one model reported by a browser site's model selector.
 type ModelInfo struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name,omitempty"`
+	ID          string   `json:"id"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Efforts     []string `json:"efforts,omitempty"`
 }
 
 // BridgeStatus summarizes the live browser extension connection and tracked threads.
@@ -50,6 +51,7 @@ type wireEnvelope struct {
 	TurnID      string           `json:"turn_id,omitempty"`
 	ThreadID    string           `json:"thread_id,omitempty"`
 	Model       string           `json:"model,omitempty"`
+	Effort      string           `json:"effort,omitempty"`
 	RemoteURL   string           `json:"remote_url,omitempty"`
 	TabID       int              `json:"tab_id,omitempty"`
 	Title       string           `json:"title,omitempty"`
@@ -359,7 +361,8 @@ func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ bac
 	}
 
 	res := backend.DiscoveryResult{
-		Labels: make(map[string]string),
+		Labels:  make(map[string]string),
+		Efforts: make(map[string][]string),
 	}
 	if len(infos) > 0 {
 		for _, mi := range infos {
@@ -370,6 +373,9 @@ func (m *Manager) Discover(ctx context.Context, acct config.AccountConfig, _ bac
 			res.Models = append(res.Models, id)
 			if mi.DisplayName != "" {
 				res.Labels[id] = mi.DisplayName
+			}
+			if len(mi.Efforts) > 0 {
+				res.Efforts[id] = mi.Efforts
 			}
 		}
 		return res, nil
@@ -584,6 +590,7 @@ func (m *Manager) streamLocal(ctx context.Context, acct config.AccountConfig, re
 		ThreadID:    threadID,
 		Site:        siteDef.Site,
 		Model:       modelID,
+		Effort:      req.ReasoningEffort,
 		RemoteURL:   rec.RemoteURL,
 		TabID:       rec.TabID,
 		TitleHint:   titleHint,

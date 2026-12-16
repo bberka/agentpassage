@@ -114,7 +114,7 @@ func cmdAccounts(args []string) error {
 
 	case "edit":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: apx accounts edit <id|name> [--expose pool|prefix|both] [--prefix p-] [--hourly-limit N] [--daily-limit N] [--weekly-limit N] [--concurrency N] [--permission deny|auto-approve|ask]")
+			return fmt.Errorf("usage: apx accounts edit <id|name> [--expose pool|prefix|both] [--prefix p-] [--hourly-limit N] [--daily-limit N] [--weekly-limit N] [--concurrency N] [--active-hours SCHEDULE] [--permission deny|auto-approve|ask]")
 		}
 		target := args[0]
 		dataDir, _, _, _, logs, err := loadRuntime(0, "", false)
@@ -167,6 +167,15 @@ func cmdAccounts(args []string) error {
 						return fmt.Errorf("invalid --concurrency %q", val)
 					}
 					acct.MaxConcurrency = n
+				case "--active-hours":
+					if i+1 == len(args) || strings.HasPrefix(val, "--") {
+						return fmt.Errorf("--active-hours requires a schedule (pass an empty string for always active)")
+					}
+					i++
+					if _, err := config.ParseActiveHours(val); err != nil {
+						return err
+					}
+					acct.ActiveHours = strings.TrimSpace(val)
 				case "--permission":
 					i++
 					acct.PermissionMode = val

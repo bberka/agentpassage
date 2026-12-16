@@ -31,7 +31,7 @@ type Tokens struct {
 // Image and audio models are billed per image, per minute or per 1,000
 // characters rather than per token; requestPrice below carries their flat
 // reference prices.
-const PricesChecked = "2026-11-29"
+const PricesChecked = "2026-12-16"
 
 func flat(in, cacheRead, cacheWrite, out float64) Rate {
 	return Rate{Input: in, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: out}
@@ -122,7 +122,7 @@ var prices = map[string]Rate{
 	"gemini-2.5-flash":       flat(0.30, 0.03, 0.30, 2.50),
 	"gemini-2.5-flash-lite":  flat(0.10, 0.01, 0.10, 0.40),
 
-	// DeepSeek, off-peak (see deepSeekPeak)
+	// DeepSeek, off-peak (see DeepSeekPeak)
 	"deepseek-flash":  flat(0.15, 0.003, 0.15, 0.60),
 	"deepseek-v4-pro": flat(0.66, 0.022, 0.66, 1.98),
 
@@ -190,15 +190,15 @@ func canonicalModel(model string) string {
 	}
 }
 
-// deepSeekPeak reports DeepSeek's double-price hours: 01:00-04:00 and
-// 06:00-10:00 UTC on weekdays. Chinese public holidays are not tracked.
-func deepSeekPeak(at time.Time) bool {
+// DeepSeekPeak reports DeepSeek's double-price hours: 01:00-04:00 and
+// 06:00-10:00 UTC on weekdays, excluding Chinese public holidays.
+func DeepSeekPeak(at time.Time) bool {
 	u := at.UTC()
 	if wd := u.Weekday(); wd == time.Saturday || wd == time.Sunday {
 		return false
 	}
 	h := u.Hour()
-	return (h >= 1 && h < 4) || (h >= 6 && h < 10)
+	return ((h >= 1 && h < 4) || (h >= 6 && h < 10)) && !deepSeekHoliday(u)
 }
 
 // EstimateCostUSD prices one request made at the given time at public list
@@ -220,7 +220,7 @@ func EstimateCostUSD(model string, t Tokens, at time.Time) (float64, bool) {
 	fresh := max(t.Prompt-t.CacheRead-t.CacheWrite, 0)
 	usd := (float64(fresh)*rate.Input + float64(t.CacheRead)*rate.CacheRead +
 		float64(t.CacheWrite)*rate.CacheWrite + float64(t.Completion)*rate.Output) / 1e6
-	if strings.HasPrefix(id, "deepseek-") && deepSeekPeak(at) {
+	if strings.HasPrefix(id, "deepseek-") && DeepSeekPeak(at) {
 		usd *= 2
 	}
 	return usd, true
