@@ -7,7 +7,7 @@ AgentPassage (`apx`) can expose consumer web chat interfaces (ChatGPT, Gemini, a
 1. `apx` hosts a **localhost-only** WebSocket endpoint (`ws://127.0.0.1:<port>/_apx/webchat/ws`) authenticated with `server.local_key`.
 2. The Chromium Manifest V3 extension in `extensions/apx-webchat/` runs inside your real, logged-in browser (Chrome, Edge, Brave, etc.).
 3. Each conversation (`thread_id`) gets its own browser tab, tagged with `[apx:<short_id>]` and persisted in `<dataDir>/webchat_threads.json` (`remote_url`, `tab_id`, `last_msg_count`).
-4. On Turn 1, `apx` compiles the system prompt, workspace context (`AGENTS.md`, `CLAUDE.md`, top-level `ls` when running under `apx acp`), and available workspace + MCP tool schemas into the initial prompt.
+4. On Turn 1, `apx` compiles the system prompt, workspace context (`AGENTS.md`, `CLAUDE.md`, top-level `ls`, and available `skills` from `.agents/skills` / `.claude/skills` when running under `apx acp`), and available workspace + MCP tool schemas into the initial prompt. Mentioning `$skill-name` in a prompt tells the model which `SKILL.md` to read.
 5. As the web chat streams its reply, `apx` parses `<apx_tool_call>{"name":"...","arguments":{...}}</apx_tool_call>` blocks incrementally into real OpenAI/ACP tool calls, executes them locally with your host's permission rules, and sends **delta-only** `<apx_tool_result>` messages back to the same tab.
 
 ## Quick start
