@@ -73,7 +73,7 @@
   .metrics .value { font-size: clamp(22px, 3vw, 32px); line-height: 1.2; letter-spacing: -.04em; font-weight: 700; }
   .metrics .note { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
-  .overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr); gap: 20px; align-items: start; }
+  .overview { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); gap: 16px; align-items: start; }
   .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
   .section-head { padding: 15px 16px; justify-content: space-between; flex-wrap: wrap; }
   .section-head p { margin-top: 4px; }
@@ -114,7 +114,8 @@
   .chart-detail { margin-top: 9px; color: var(--muted); font-size: 12px; min-height: 1.5em; }
   .chart-empty { grid-column: 1 / -1; place-self: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--muted); pointer-events: none; }
 
-  .q-grid { padding-inline: 16px; }
+  .q-grid { max-block-size: 15rem; overflow: auto; padding-inline: 20px; }
+  .q-grid:focus-visible, .table-wrap:focus-visible { outline-offset: -2px; }
   .q-card { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
   .quota-heading { justify-content: space-between; }
   .q-name { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
@@ -144,7 +145,6 @@
   .breakdown-nav button { min-height: 36px; padding-block: 5px; }
   .breakdown-nav button[aria-pressed="true"] { color: var(--accent-dark); border-color: var(--accent); background: var(--accent-wash); }
   .table-wrap { overflow: auto; }
-  .table-wrap:focus-visible { outline-offset: -2px; }
   table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: 13px; }
   .wide table { min-width: 850px; }
   th, td { text-align: left; padding: 8px 10px; border-block: 1px solid var(--line); white-space: nowrap; }
@@ -233,13 +233,11 @@
   .section-head { padding: 18px 20px; border-bottom: 1px solid rgba(38,58,62,.65); }
   .section-head h2 { font-size: 18px; }
   .section-head p, .section-meta { color: var(--muted); }
-  .overview { gap: 16px; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); }
   .chart-frame { padding: 10px 20px 18px; }
   .plot { border-color: var(--line); background: linear-gradient(to bottom, transparent calc(50% - .5px), rgba(140,242,195,.12) calc(50% - .5px), rgba(140,242,195,.12) calc(50% + .5px), transparent calc(50% + .5px)); }
   .bucket-ok { background: var(--accent); box-shadow: 0 0 12px rgba(140,242,195,.18); }
   .bucket-error { background: var(--error-bar); }
   .legend { font-family: var(--mono); font-size: 10px; }
-  .q-grid { padding-inline: 20px; }
   .q-card { padding: 15px 0; }
   .q-name { font-size: 13px; }
   .q-bar { height: 7px; background: #0d181c; }
@@ -349,7 +347,7 @@
         <div><h2 id="quotaTitle">Account limits</h2><p id="quotaMeta" class="section-meta"></p></div>
         <button id="refreshQuotaBtn" class="hidden">Refresh limits</button>
       </div>
-      <div id="quotaGrid" class="q-grid"></div>
+      <div id="quotaGrid" class="q-grid" tabindex="0" role="region" aria-label="Account quota details"></div>
     </section>
   </div>
 
