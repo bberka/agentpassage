@@ -73,7 +73,6 @@
   .metrics .value { font-size: clamp(22px, 3vw, 32px); line-height: 1.2; letter-spacing: -.04em; font-weight: 700; }
   .metrics .note { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
-  .overview { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(20rem, 1fr); gap: 16px; align-items: start; }
   .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
   .section-head { padding: 15px 16px; justify-content: space-between; flex-wrap: wrap; }
   .section-head p { margin-top: 4px; }
@@ -114,15 +113,24 @@
   .chart-detail { margin-top: 9px; color: var(--muted); font-size: 12px; min-height: 1.5em; }
   .chart-empty { grid-column: 1 / -1; place-self: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--muted); pointer-events: none; }
 
-  .q-grid { max-block-size: 15rem; overflow: auto; padding-inline: 20px; }
+  .quota-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+  .quota-actions input { width: min(100%, 14rem); min-height: 34px; padding-block: 4px; }
+  .q-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
+    align-content: start; gap: 8px; max-block-size: 17rem; overflow: auto; padding: 12px 20px;
+  }
   .q-grid:focus-visible, .table-wrap:focus-visible { outline-offset: -2px; }
-  .q-card { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .q-card {
+    display: grid; align-content: start; gap: 8px; padding: 10px;
+    min-width: 0; border: 1px solid var(--line); border-radius: 6px;
+  }
   .quota-heading { justify-content: space-between; }
   .q-name { font-weight: 700; font-size: 14px; overflow-wrap: anywhere; }
   .q-row { display: grid; gap: 4px; }
   .q-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
   .q-meta strong { flex-shrink: 0; }
   .q-reset, .q-detail, .q-empty { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .q-detail strong { color: var(--ink); }
   .q-bar { height: 6px; background: var(--canvas); border-radius: 4px; overflow: hidden; }
   .q-fill { height: 100%; border-radius: inherit; }
   .q-ok { background: var(--accent); }
@@ -130,7 +138,7 @@
   .q-err { background: var(--error-bar); }
   .q-spent { background: repeating-linear-gradient(135deg, var(--error-bar) 0 4px, var(--err-wash) 4px 8px); }
   .q-row.exhausted strong { color: var(--err); }
-  .quota-empty { padding: 0 0 16px; }
+  .quota-empty { grid-column: 1 / -1; }
 
   .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; }
   .b-ok { background: var(--accent-wash); color: var(--accent-dark); }
@@ -166,16 +174,9 @@
   #authBox button { margin-top: 4px; }
   #authErr { margin-top: 10px; }
   .hidden, [hidden] { display: none !important; }
-  @media (max-width: 900px) {
-    .overview { grid-template-columns: minmax(0, 1fr); }
-    .q-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
-    .quota-empty { grid-column: 1 / -1; }
-  }
   @media (max-width: 550px) {
     #app { padding-block: 22px 32px; gap: 14px; }
     .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .overview { gap: 14px; }
-    .q-grid { grid-template-columns: minmax(0, 1fr); }
     .chart-ticks .extra-tick { display: none; }
     .chart { grid-template-rows: 135px auto; }
     .masthead .shell { flex-wrap: wrap; }
@@ -238,7 +239,6 @@
   .bucket-ok { background: var(--accent); box-shadow: 0 0 12px rgba(140,242,195,.18); }
   .bucket-error { background: var(--error-bar); }
   .legend { font-family: var(--mono); font-size: 10px; }
-  .q-card { padding: 15px 0; }
   .q-name { font-size: 13px; }
   .q-bar { height: 7px; background: #0d181c; }
   .breakdown-nav { padding: 14px 20px; border-bottom: 1px solid rgba(38,58,62,.65); }
@@ -324,32 +324,33 @@
     <div><dt>Average speed</dt><dd class="value" id="kTps"></dd><dd class="note">Effective output speed</dd></div>
   </dl>
 
-  <div class="overview">
-    <section class="panel" aria-labelledby="chartTitle">
-      <div class="section-head">
-        <h2 id="chartTitle">Request activity</h2>
-        <div class="traffic-controls">
-          <div class="legend"><span>Successful</span><span class="failures">Errors</span></div>
-          <div class="switch" role="group" aria-label="Chart time range">
-            <button data-chart="24h" aria-pressed="true" aria-label="Last 24 hours">24h</button>
-            <button data-chart="14d" aria-pressed="false" aria-label="Last 14 days">14d</button>
-          </div>
+  <section class="panel" aria-labelledby="chartTitle">
+    <div class="section-head">
+      <h2 id="chartTitle">Request activity</h2>
+      <div class="traffic-controls">
+        <div class="legend"><span>Successful</span><span class="failures">Errors</span></div>
+        <div class="switch" role="group" aria-label="Chart time range">
+          <button data-chart="24h" aria-pressed="true" aria-label="Last 24 hours">24h</button>
+          <button data-chart="14d" aria-pressed="false" aria-label="Last 14 days">14d</button>
         </div>
       </div>
-      <div class="chart-frame">
-        <div id="chart" class="chart"></div>
-        <p id="chartDetail" class="chart-detail numbers"></p>
-      </div>
-    </section>
+    </div>
+    <div class="chart-frame">
+      <div id="chart" class="chart"></div>
+      <p id="chartDetail" class="chart-detail numbers"></p>
+    </div>
+  </section>
 
-    <section class="panel" aria-labelledby="quotaTitle">
-      <div class="section-head">
-        <div><h2 id="quotaTitle">Account limits</h2><p id="quotaMeta" class="section-meta"></p></div>
+  <section class="panel" aria-labelledby="quotaTitle">
+    <div class="section-head">
+      <div><h2 id="quotaTitle">Account limits</h2><p id="quotaMeta" class="section-meta"></p></div>
+      <div class="quota-actions">
+        <input id="quotaSearch" type="search" aria-label="Search accounts" placeholder="Search accounts" aria-controls="quotaGrid">
         <button id="refreshQuotaBtn" class="hidden">Refresh limits</button>
       </div>
-      <div id="quotaGrid" class="q-grid" tabindex="0" role="region" aria-label="Account quota details"></div>
-    </section>
-  </div>
+    </div>
+    <div id="quotaGrid" class="q-grid" tabindex="0" role="region" aria-label="Account quota details"></div>
+  </section>
 
   <section class="panel" aria-labelledby="breakdownTitle">
     <div class="section-head">
@@ -485,6 +486,7 @@ function lockDashboard(msg) {
   sessionStorage.removeItem('apx_key');
   apiKey = '';
   lastUsage = lastState = lastHealth = lastQuota = null;
+  $('quotaSearch').value = '';
   $('unlockBtn').disabled = false;
   $('unlockBtn').textContent = 'Unlock';
   showAuth(msg);
@@ -626,30 +628,46 @@ function quotaBadge(q) {
 }
 
 function quotaDetails(q) {
-  const parts = [];
-  if (q.credits) {
-    parts.push(esc(q.credits));
-  } else if ((q.groups || []).some(g => g.primary)) {
-    const summary = q.groups.filter(g => g.primary).map(g =>
-      esc(g.name || g.id) + ' ' + Math.round(Number(g.primary.left_percent || 0)) + '%'
-    ).join(' · ');
-    if (summary) parts.push(summary);
+  const credits = q.credits || '';
+  if (credits && !credits.startsWith('bal: ')) {
+    return '<div class="q-detail">' + esc(credits) + '</div>';
   }
-  (q.balances || []).forEach(b => {
-    const amt = Number(b.amount || 0);
-    parts.push(esc(b.currency === 'USD' || !b.currency ? '$' + amt.toFixed(2) : amt.toFixed(2) + ' ' + b.currency));
-  });
-  return parts.length ? '<div class="q-detail">' + parts.join(' · ') + '</div>' : '';
+  if (q.balances?.length) {
+    const balances = q.balances.map(b => {
+      const amount = Number(b.amount).toFixed(2);
+      return esc(b.currency === 'USD' || !b.currency ? '$' + amount : amount + ' ' + b.currency);
+    });
+    return '<div class="q-detail numbers">Balance <strong>' + balances.join(' · ') + '</strong></div>';
+  }
+  const summary = credits ? esc(credits.replace(/^bal: /, 'Balance ')) : (q.groups || [])
+    .filter(g => g.primary)
+    .map(g => esc(g.name || g.id) + ' ' + Math.round(Number(g.primary.left_percent || 0)) + '%')
+    .join(' · ');
+  return summary ? '<div class="q-detail">' + summary + '</div>' : '';
 }
 
 function renderQuotaCard(q) {
-  const windows = renderQuotaWindow(q.primary) + renderQuotaWindow(q.secondary);
-  let body = windows;
-  if (!windows) {
-    body = '<div class="q-empty muted">No live quota</div>';
-  }
-  body += quotaDetails(q);
+  const body = (renderQuotaWindow(q.primary) + renderQuotaWindow(q.secondary) + quotaDetails(q)) ||
+    '<div class="q-empty">No limit data</div>';
   return '<div class="q-card"><div class="quota-heading"><span class="q-name">' + esc(q.account_name) + '</span>' + quotaBadge(q) + '</div>' + body + '</div>';
+}
+
+function renderQuotas() {
+  const accounts = lastQuota?.accounts || [];
+  const query = $('quotaSearch').value.trim().toLowerCase();
+  const matches = query ? accounts.filter(q =>
+    [q.account_name, q.backend].some(value => (value || '').toLowerCase().includes(query))
+  ) : accounts;
+  const count = query ? matches.length + ' of ' + accounts.length : accounts.length;
+  const checked = lastQuota?.updated_at;
+  const checkedLabel = checked && !checked.startsWith('0001-')
+    ? ' · Checked ' + new Date(checked).toLocaleTimeString() : '';
+  $('quotaMeta').textContent = count + (count === 1 ? ' account' : ' accounts') + checkedLabel;
+
+  let empty = 'Account limits are unavailable.';
+  if (lastQuota) empty = accounts.length ? 'No matching accounts.' : 'No account limits to show.';
+  $('quotaGrid').innerHTML = matches.map(renderQuotaCard).join('') ||
+    '<p class="muted quota-empty">' + empty + '</p>';
 }
 
 function renderTable(key, tbodyId, rows, emptyHtml) {
@@ -754,12 +772,7 @@ function render() {
   const s = lastState || {};
   applyRole(s.role);
 
-  const qList = (lastQuota && lastQuota.accounts) || [];
-  const quotaChecked = lastQuota?.updated_at;
-  $('quotaMeta').textContent = quotaChecked && !quotaChecked.startsWith('0001-')
-    ? 'Checked ' + new Date(quotaChecked).toLocaleTimeString() : '';
-  $('quotaGrid').innerHTML = qList.map(renderQuotaCard).join('') ||
-    '<p class="muted quota-empty">' + (lastQuota ? 'No account limits to show.' : 'Account limits are unavailable.') + '</p>';
+  renderQuotas();
 
   $('banners').innerHTML = (s.banners || []).map(b =>
     '<div class="err-banner">! ' + esc(b.account_name) + ': ' + esc(b.message) + '</div>'
@@ -895,6 +908,10 @@ $('checkHealthBtn').onclick = async () => {
   }
 };
 $('periodSel').onchange = e => { periodMode = e.target.value; fetchData(); };
+$('quotaSearch').oninput = () => {
+  renderQuotas();
+  $('quotaGrid').scrollTop = 0;
+};
 const chartButtons = document.querySelectorAll('[data-chart]');
 chartButtons.forEach(button => {
   button.onclick = () => {
