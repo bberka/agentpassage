@@ -61,19 +61,20 @@ An ACP or CLI account continues its own session for a conversation only when the
 
 ### Auto compact
 
-Off by default. Set `auto_compact_percent` (50 to 95) or `auto_compact_tokens` to shrink a conversation before its context fills:
+Off by default. Set `auto_compact_percent` (50 to 95), `auto_compact_tokens`, or `auto_compact_idle_seconds` to shrink a conversation before its context fills or its prompt cache expires:
 
 ```toml
 [sessions]
   auto_compact_percent = 80
-  auto_compact_tokens = 150000   # or a fixed number of context tokens
+  auto_compact_tokens = 150000      # or a fixed number of context tokens
+  auto_compact_idle_seconds = 240   # optional: compact after idle (e.g. 4m) while cache is warm
 ```
 
-Set either or both; whichever is reached first compacts. `auto_compact_tokens` needs no `context_window`.
+Set either or both of the size thresholds; whichever is reached first compacts. `auto_compact_tokens` needs no `context_window`. When `auto_compact_idle_seconds` is set, apx arms a one-shot idle timer after each turn (once the conversation has enough context to be worth compacting, at least 8,000 tokens or the configured threshold if smaller) and compacts in the background while the provider's prompt cache is still warm.
 
-- **ACP agent sessions:** when the agent has reported its context at or past that fill and offers a `/compact` command, apx runs `/compact` before the next turn and drops its output. Agents that report no usage or have no `/compact` are left alone.
-- **CLI accounts:** only the Claude Code CLI so far, because it reports its context use. apx reads it from the stream, and before the next resumed turn it runs `claude --resume <id> "/compact"` and drops the output. The percent uses the context window Claude reports. Other CLI agents are left alone.
-- **API-key accounts:** the percent needs `context_window` (tokens) in the account's entry; `auto_compact_tokens` does not. When a request is estimated (about 4 characters a token) at or past the limit, apx asks the same model for a summary of the older messages and sends the system messages, that summary and the current turn. The summary is kept in memory per conversation and reused until it is needed again. If the summary call fails, the request goes unchanged. This changes what the model sees, so leave it off if you need exact history.
+- **ACP agent sessions:** when the agent has reported its context at or past that fill and offers a `/compact` command, apx runs `/compact` before the next turn and drops its output. With `auto_compact_idle_seconds`, apx runs `/compact` in the background after the idle delay and holds any incoming turn until compaction finishes. Agents that report no usage or have no `/compact` are left alone.
+- **CLI accounts:** only the Claude Code CLI so far, because it reports its context use. apx reads it from the stream, and before the next resumed turn (or after `auto_compact_idle_seconds` of idle time) it runs `claude --resume <id> "/compact"` and drops the output. The percent uses the context window Claude reports. Other CLI agents are left alone.
+- **API-key accounts:** the percent needs `context_window` (tokens) in the account's entry; `auto_compact_tokens` does not. When a request is estimated (about 4 characters a token) at or past the limit, apx asks the same model for a summary of the older messages and sends the system messages, that summary and the current turn. With `auto_compact_idle_seconds`, apx appends the summarize instruction to the last turn's exact message prefix so the provider's prompt cache is hit, stores the summary in memory, and reuses it on the next turn. If the summary call fails, the request goes unchanged. This changes what the model sees, so leave it off if you need exact history.
 
 ## Health & protection rules
 

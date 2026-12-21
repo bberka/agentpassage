@@ -114,6 +114,19 @@ type SessionsConfig struct {
 	// needs no context_window. When both are set, whichever is reached first
 	// compacts. 0 is off.
 	AutoCompactTokens int `toml:"auto_compact_tokens,omitempty" json:"auto_compact_tokens,omitempty"`
+	// AutoCompactIdleSeconds compacts an idle conversation after this many
+	// seconds so summarization runs while the provider's prompt cache is still
+	// warm (for example, 240s for a 5-minute cache). 0 is off.
+	AutoCompactIdleSeconds int `toml:"auto_compact_idle_seconds,omitempty" json:"auto_compact_idle_seconds,omitempty"`
+}
+
+// AutoCompactIdle returns how long a conversation sits idle before apx
+// compacts it proactively. Zero means disabled.
+func (s SessionsConfig) AutoCompactIdle() time.Duration {
+	if s.AutoCompactIdleSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(s.AutoCompactIdleSeconds) * time.Second
 }
 
 type CacheConfig struct {
@@ -1156,6 +1169,7 @@ func (c *Config) Normalize() {
 	c.ACP.APIKeyHarnessDir = strings.TrimSpace(c.ACP.APIKeyHarnessDir)
 	c.ACP.APIKeyHarnessCommand = strings.TrimSpace(c.ACP.APIKeyHarnessCommand)
 	c.Sessions.AutoCompactTokens = max(c.Sessions.AutoCompactTokens, 0)
+	c.Sessions.AutoCompactIdleSeconds = max(c.Sessions.AutoCompactIdleSeconds, 0)
 	if c.Sessions.AutoCompactPercent != 0 {
 		c.Sessions.AutoCompactPercent = min(max(c.Sessions.AutoCompactPercent, 50), 95)
 	}

@@ -525,11 +525,17 @@ func (c *Client) Complete(ctx context.Context, acct config.AccountConfig, apiKey
 	if err := checkChat(acct, req); err != nil {
 		return nil, err
 	}
+	origReq := req
 	req = c.compactRequest(ctx, acct, apiKey, req)
 	if acct.AuthStyle == config.AuthAnthropic {
-		return c.completeAnthropic(ctx, acct, apiKey, req)
+		resp, err = c.completeAnthropic(ctx, acct, apiKey, req)
+	} else {
+		resp, err = c.completeOpenAI(ctx, acct, apiKey, req)
 	}
-	return c.completeOpenAI(ctx, acct, apiKey, req)
+	if err == nil && resp != nil {
+		c.scheduleIdleCompact(acct, apiKey, origReq, req, resp.Content, len(resp.ToolCalls) > 0)
+	}
+	return resp, err
 }
 
 func (c *Client) Stream(ctx context.Context, acct config.AccountConfig, apiKey string, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
@@ -541,11 +547,31 @@ func (c *Client) Stream(ctx context.Context, acct config.AccountConfig, apiKey s
 	if err := checkChat(acct, req); err != nil {
 		return err
 	}
+	origReq := req
 	req = c.compactRequest(ctx, acct, apiKey, req)
-	if acct.AuthStyle == config.AuthAnthropic {
-		return c.streamAnthropic(ctx, acct, apiKey, req, cb)
+	var assistantText strings.Builder
+	var hasToolCalls bool
+	wrappedCB := cb
+	if req.SessionKey != "" {
+		wrappedCB = func(chunk backend.StreamChunk) error {
+			if chunk.Delta != "" {
+				assistantText.WriteString(chunk.Delta)
+			}
+			if len(chunk.ToolCalls) > 0 {
+				hasToolCalls = true
+			}
+			return cb(chunk)
+		}
 	}
-	return c.streamOpenAI(ctx, acct, apiKey, req, cb)
+	if acct.AuthStyle == config.AuthAnthropic {
+		err = c.streamAnthropic(ctx, acct, apiKey, req, wrappedCB)
+	} else {
+		err = c.streamOpenAI(ctx, acct, apiKey, req, wrappedCB)
+	}
+	if err == nil {
+		c.scheduleIdleCompact(acct, apiKey, origReq, req, assistantText.String(), hasToolCalls)
+	}
+	return err
 }
 
 func buildOpenAIPayload(req backend.ChatRequest, stream bool) ([]byte, error) {

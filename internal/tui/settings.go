@@ -15,7 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 36
+const settingsCount = 37
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -794,6 +794,22 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			}
 			return nil
 		})
+	case 36: // Edit Auto-Compact Idle Seconds
+		return a.openEditModal("Auto-Compact Idle", "Compact after this many idle seconds to hit warm cache (e.g. 240 for 4m; blank or 0 = off)", strconv.Itoa(cfg.Sessions.AutoCompactIdleSeconds), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("enter 0 (off) or a positive number of seconds")
+			}
+			c := a.srv.Config()
+			c.Sessions.AutoCompactIdleSeconds = v
+			_ = a.srv.ReloadConfig(c)
+			if v == 0 {
+				a.setStatus("Auto-compact on idle disabled", false)
+			} else {
+				a.setStatus("Auto-compact on idle set to "+formatAutoCompactIdle(v), false)
+			}
+			return nil
+		})
 	}
 	return nil
 }
@@ -950,6 +966,7 @@ func (a *App) settingsRows() []settingRow {
 		{"Custom Usage Limits", limitsSummary(cfg.Limits), 20},
 		{"Auto-Compact %", autoCompactPctVal, 21},
 		{"Auto-Compact Tokens", autoCompactTokVal, 22},
+		{"Auto-Compact Idle", formatAutoCompactIdle(cfg.Sessions.AutoCompactIdleSeconds), 36},
 		{"Allow Remote", allowRemoteVal, 23},
 		{"Agent Timeout", formatSilenceTimeout(cfg.Server.AgentSilenceTimeoutSeconds), 24},
 		{"ACP Mode Menu", acpModesVal, 25},
@@ -1020,4 +1037,14 @@ func formatSilenceTimeout(sec int) string {
 		return fmt.Sprintf("%dm", sec/60)
 	}
 	return fmt.Sprintf("%ds", sec)
+}
+
+func formatAutoCompactIdle(sec int) string {
+	if sec <= 0 {
+		return "off"
+	}
+	if sec%60 == 0 {
+		return fmt.Sprintf("%dm idle", sec/60)
+	}
+	return fmt.Sprintf("%ds idle", sec)
 }

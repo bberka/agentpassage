@@ -6,10 +6,15 @@ import (
 	"encoding/hex"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
 )
+
+// minIdleCompactTokens avoids compacting tiny chats on idle when no smaller
+// auto-compact threshold is configured.
+const minIdleCompactTokens = 8000
 
 const compactPrompt = "Summarize the conversation so far for yourself so it can continue after the " +
 	"earlier messages are dropped. Keep the user's goals, decisions, facts, file names, " +
@@ -24,11 +29,29 @@ type compactSummary struct {
 	text string
 }
 
+type idleCompactEntry struct {
+	timer  *time.Timer
+	done   chan struct{}
+	cancel context.CancelFunc
+}
+
+type idleCompactSnapshot struct {
+	acct       config.AccountConfig
+	apiKey     string
+	model      string
+	upstream   string
+	coveredN   int
+	coveredSum string
+	sentMsgs   []backend.Message
+}
+
 type compactState struct {
 	mu        sync.Mutex
 	percent   int
 	tokens    int
-	summaries map[string]compactSummary // conversation key -> latest summary
+	idleDelay time.Duration
+	summaries map[string]compactSummary    // conversation key -> latest summary
+	idle      map[string]*idleCompactEntry // conversation key -> pending/running idle compact
 }
 
 // SetAutoCompact sets when a request gets its older messages replaced by a
@@ -39,6 +62,194 @@ func (c *Client) SetAutoCompact(percent, tokens int) {
 	defer c.compact.mu.Unlock()
 	c.compact.percent = percent
 	c.compact.tokens = tokens
+}
+
+// SetAutoCompactIdle sets how long a conversation sits idle before apx
+// compacts it proactively while the provider's prompt cache is still warm.
+// 0 turns it off and cancels any armed timers.
+func (c *Client) SetAutoCompactIdle(idle time.Duration) {
+	c.compact.mu.Lock()
+	c.compact.idleDelay = idle
+	if idle <= 0 {
+		for k, e := range c.compact.idle {
+			if e.timer != nil {
+				e.timer.Stop()
+				e.timer = nil
+			}
+			if e.done == nil {
+				delete(c.compact.idle, k)
+			}
+		}
+	}
+	c.compact.mu.Unlock()
+}
+
+func (c *Client) stopIdleCompacts() {
+	c.compact.mu.Lock()
+	var cancels []context.CancelFunc
+	for k, e := range c.compact.idle {
+		if e.timer != nil {
+			e.timer.Stop()
+			e.timer = nil
+		}
+		if e.cancel != nil {
+			cancels = append(cancels, e.cancel)
+		}
+		delete(c.compact.idle, k)
+	}
+	c.compact.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func idleCompactFloor(window, percent, tokens int) int {
+	floor := minIdleCompactTokens
+	if tokens > 0 && tokens < floor {
+		floor = tokens
+	}
+	if percent > 0 && window > 0 {
+		if byPct := window * percent / 100; byPct > 0 && byPct < floor {
+			floor = byPct
+		}
+	}
+	return floor
+}
+
+// waitOrCancelIdleCompact cancels any armed idle timer for key, or waits for
+// an in-flight idle compaction to finish so the next turn can reuse its summary.
+func (c *Client) waitOrCancelIdleCompact(ctx context.Context, key string) {
+	c.compact.mu.Lock()
+	e := c.compact.idle[key]
+	if e == nil {
+		c.compact.mu.Unlock()
+		return
+	}
+	if e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+	done := e.done
+	if done == nil {
+		delete(c.compact.idle, key)
+	}
+	c.compact.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// scheduleIdleCompact arms a one-shot timer to summarize the completed turn
+// while the provider's prompt cache is still warm.
+func (c *Client) scheduleIdleCompact(acct config.AccountConfig, apiKey string, origReq, sentReq backend.ChatRequest, assistantText string, hasToolCalls bool) {
+	if origReq.SessionKey == "" || hasToolCalls || strings.TrimSpace(assistantText) == "" {
+		return
+	}
+	c.compact.mu.Lock()
+	percent, tokens, idle := c.compact.percent, c.compact.tokens, c.compact.idleDelay
+	c.compact.mu.Unlock()
+	if idle <= 0 {
+		return
+	}
+
+	assistantMsg := backend.Message{Role: "assistant", Content: assistantText}
+	sentMsgs := make([]backend.Message, 0, len(sentReq.Messages)+1)
+	sentMsgs = append(sentMsgs, sentReq.Messages...)
+	sentMsgs = append(sentMsgs, assistantMsg)
+	if estimateTokens(sentMsgs) < idleCompactFloor(acct.ContextWindow, percent, tokens) {
+		return
+	}
+
+	start := 0
+	for start < len(origReq.Messages) && origReq.Messages[start].Role == "system" {
+		start++
+	}
+	covered := make([]backend.Message, 0, len(origReq.Messages)-start+1)
+	covered = append(covered, origReq.Messages[start:]...)
+	covered = append(covered, assistantMsg)
+	if len(covered) == 0 {
+		return
+	}
+
+	snap := idleCompactSnapshot{
+		acct:       acct,
+		apiKey:     apiKey,
+		model:      origReq.Model,
+		upstream:   origReq.UpstreamModel,
+		coveredN:   len(covered),
+		coveredSum: hashMessages(covered),
+		sentMsgs:   sentMsgs,
+	}
+	key := origReq.SessionKey + "|" + acct.ID
+
+	c.compact.mu.Lock()
+	if c.compact.idleDelay <= 0 {
+		c.compact.mu.Unlock()
+		return
+	}
+	if prev := c.compact.idle[key]; prev != nil && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	if c.compact.idle == nil {
+		c.compact.idle = make(map[string]*idleCompactEntry)
+	}
+	entry := &idleCompactEntry{}
+	c.compact.idle[key] = entry
+	entry.timer = time.AfterFunc(idle, func() {
+		c.runIdleCompact(key, entry, snap)
+	})
+	c.compact.mu.Unlock()
+}
+
+func (c *Client) runIdleCompact(key string, entry *idleCompactEntry, snap idleCompactSnapshot) {
+	c.compact.mu.Lock()
+	if c.compact.idleDelay <= 0 || c.compact.idle[key] != entry || entry.done != nil {
+		entry.timer = nil
+		c.compact.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	done := make(chan struct{})
+	entry.timer = nil
+	entry.done = done
+	entry.cancel = cancel
+	c.compact.mu.Unlock()
+
+	defer func() {
+		cancel()
+		c.compact.mu.Lock()
+		if c.compact.idle[key] == entry {
+			delete(c.compact.idle, key)
+		}
+		c.compact.mu.Unlock()
+		close(done)
+	}()
+
+	// Append the summarize instruction to the exact prefix sent on the last
+	// turn so the provider's prompt cache is hit.
+	msgs := make([]backend.Message, 0, len(snap.sentMsgs)+1)
+	msgs = append(msgs, snap.sentMsgs...)
+	msgs = append(msgs, backend.Message{Role: "user", Content: compactPrompt})
+
+	resp, err := c.Complete(ctx, snap.acct, snap.apiKey, backend.ChatRequest{
+		Model:         snap.model,
+		UpstreamModel: snap.upstream,
+		MaxTokens:     2000,
+		Messages:      msgs,
+	})
+	if err != nil || resp == nil || strings.TrimSpace(resp.Content) == "" {
+		return
+	}
+	text := strings.TrimSpace(resp.Content)
+	c.compact.mu.Lock()
+	if c.compact.summaries == nil || len(c.compact.summaries) > 256 {
+		c.compact.summaries = make(map[string]compactSummary)
+	}
+	c.compact.summaries[key] = compactSummary{n: snap.coveredN, sum: snap.coveredSum, text: text}
+	c.compact.mu.Unlock()
 }
 
 // estimateTokens is a rough count: about four characters a token.
@@ -68,8 +279,15 @@ func hashMessages(msgs []backend.Message) string {
 // nears the account's context window. The system messages and the last user
 // turn onward stay as they are. Any failure returns req unchanged.
 func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, apiKey string, req backend.ChatRequest) backend.ChatRequest {
+	if req.SessionKey == "" {
+		return req
+	}
+	key := req.SessionKey + "|" + acct.ID
+	c.waitOrCancelIdleCompact(ctx, key)
+
 	c.compact.mu.Lock()
 	percent, tokens := c.compact.percent, c.compact.tokens
+	prev, hit := c.compact.summaries[key]
 	c.compact.mu.Unlock()
 	limit := 0
 	if percent > 0 && acct.ContextWindow > 0 {
@@ -78,10 +296,7 @@ func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, 
 	if tokens > 0 && (limit == 0 || tokens < limit) {
 		limit = tokens
 	}
-	if limit <= 0 || req.SessionKey == "" {
-		return req
-	}
-	if estimateTokens(req.Messages) < limit {
+	if !hit && (limit <= 0 || estimateTokens(req.Messages) < limit) {
 		return req
 	}
 
@@ -104,10 +319,6 @@ func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, 
 	}
 	head, body, tail := req.Messages[:start], req.Messages[start:last], req.Messages[last:]
 
-	key := req.SessionKey + "|" + acct.ID
-	c.compact.mu.Lock()
-	prev, hit := c.compact.summaries[key]
-	c.compact.mu.Unlock()
 	if hit && (prev.n > len(body) || prev.sum != hashMessages(body[:prev.n])) {
 		hit = false
 	}
@@ -116,9 +327,12 @@ func (c *Client) compactRequest(ctx context.Context, acct config.AccountConfig, 
 	if hit {
 		text, covered = prev.text, prev.n
 		rest := append([]backend.Message{{Role: "system", Content: text}}, body[covered:]...)
-		if estimateTokens(head)+estimateTokens(rest)+estimateTokens(tail) < limit {
+		if limit <= 0 || estimateTokens(head)+estimateTokens(rest)+estimateTokens(tail) < limit {
 			return withSummary(req, head, text, body[covered:], tail)
 		}
+	}
+	if limit <= 0 || estimateTokens(req.Messages) < limit {
+		return req
 	}
 
 	var sb strings.Builder
