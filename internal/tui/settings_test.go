@@ -51,8 +51,9 @@ func TestAutoCompactSettings(t *testing.T) {
 
 	pctRow := findRow("Auto-Compact %")
 	tokRow := findRow("Auto-Compact Tokens")
-	if pctRow.value != "off" || tokRow.value != "off" {
-		t.Fatalf("initial values = (%q, %q), want (off, off)", pctRow.value, tokRow.value)
+	idleRow := findRow("Auto-Compact Idle")
+	if pctRow.value != "off" || tokRow.value != "off" || idleRow.value != "off" {
+		t.Fatalf("initial values = (%q, %q, %q), want (off, off, off)", pctRow.value, tokRow.value, idleRow.value)
 	}
 
 	// Auto-Compact %: validation, set, and disable.
@@ -105,6 +106,38 @@ func TestAutoCompactSettings(t *testing.T) {
 	}
 	if got := app.srv.Config().Sessions.AutoCompactTokens; got != 0 {
 		t.Fatalf("AutoCompactTokens after 0 = %d, want 0", got)
+	}
+
+	// Auto-Compact Idle: validation, set, and disable.
+	app.runSetting(idleRow.idx)
+	if app.modal != modalEditText || app.editTitle != "Auto-Compact Idle" {
+		t.Fatalf("opened modal %v %q", app.modal, app.editTitle)
+	}
+	for _, bad := range []string{"-1", "abc"} {
+		if err := app.editOnSubmit(bad); err == nil {
+			t.Errorf("Auto-Compact Idle accepted invalid input %q", bad)
+		}
+	}
+	if err := app.editOnSubmit("240"); err != nil {
+		t.Fatalf("Auto-Compact Idle save 240: %v", err)
+	}
+	if got := app.srv.Config().Sessions.AutoCompactIdleSeconds; got != 240 {
+		t.Fatalf("AutoCompactIdleSeconds = %d, want 240", got)
+	}
+	if got := findRow("Auto-Compact Idle").value; got != "4m idle" {
+		t.Fatalf("Auto-Compact Idle display = %q, want 4m idle", got)
+	}
+	if err := app.editOnSubmit("90"); err != nil {
+		t.Fatalf("Auto-Compact Idle save 90: %v", err)
+	}
+	if got := findRow("Auto-Compact Idle").value; got != "90s idle" {
+		t.Fatalf("Auto-Compact Idle display = %q, want 90s idle", got)
+	}
+	if err := app.editOnSubmit("0"); err != nil {
+		t.Fatalf("Auto-Compact Idle save 0: %v", err)
+	}
+	if got := app.srv.Config().Sessions.AutoCompactIdleSeconds; got != 0 {
+		t.Fatalf("AutoCompactIdleSeconds after 0 = %d, want 0", got)
 	}
 }
 

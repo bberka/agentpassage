@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -123,5 +124,68 @@ func TestClaudeCLICompactsBeforeTheTurnNearTheLimit(t *testing.T) {
 func TestClaudeCLIDoesNotCompactWhenOff(t *testing.T) {
 	if log := fakeClaudeLog(t, 0, 0); strings.Contains(log, "/compact") {
 		t.Fatalf("compacted with the setting off:\n%s", log)
+	}
+}
+
+func TestClaudeCLIIdleCompactsBeforeNextTurn(t *testing.T) {
+	bin := t.TempDir()
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	src, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logFile := filepath.Join(t.TempDir(), "claude.log")
+
+	dir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dir)
+	mgr := NewManager(dir, reg, nil)
+	t.Cleanup(mgr.Close)
+	mgr.SetAutoCompact(0, 50)
+	mgr.SetAutoCompactIdle(40 * time.Millisecond)
+
+	acct := config.AccountConfig{
+		ID: "c", Name: "c", Kind: config.KindCLI, Backend: "claude", UseHostProfile: true,
+		CustomEnv: map[string]string{"APX_TEST_FAKE_CLAUDE": logFile},
+	}
+	first := backend.Message{Role: "user", Content: "first"}
+	if _, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{SessionKey: "conv", Cwd: dir, Messages: []backend.Message{first}}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		b, _ := os.ReadFile(logFile)
+		if strings.Contains(string(b), "prompt /compact") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(b), "prompt /compact") {
+		t.Fatalf("expected idle /compact before second turn:\n%s", string(b))
+	}
+
+	// Next turn should not double-compact immediately.
+	mgr.SetAutoCompactIdle(0)
+	resp, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{
+		SessionKey: "conv", Cwd: dir,
+		Messages: []backend.Message{first, {Role: "assistant", Content: "reply"}, {Role: "user", Content: "second"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(resp.Content, "compact") {
+		t.Fatalf("compact output reached caller: %q", resp.Content)
+	}
+	b, _ = os.ReadFile(logFile)
+	if count := strings.Count(string(b), "prompt /compact"); count != 1 {
+		t.Fatalf("expected 1 /compact, got %d:\n%s", count, string(b))
 	}
 }

@@ -448,15 +448,18 @@ func (s *Server) applyRuntimeConfig(cfg *config.Config) {
 	if s.httpBE != nil {
 		s.httpBE.SetIdleAccounts(cfg.Accounts)
 		s.httpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+		s.httpBE.SetAutoCompactIdle(cfg.Sessions.AutoCompactIdle())
 	}
 	if s.acpBE != nil {
 		s.acpBE.SetToolActivity(cfg.ACP.ToolActivity)
 		s.acpBE.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 		s.acpBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+		s.acpBE.SetAutoCompactIdle(cfg.Sessions.AutoCompactIdle())
 	}
 	if s.cliBE != nil {
 		s.cliBE.SetSilenceTimeout(cfg.Server.AgentSilenceTimeout())
 		s.cliBE.SetAutoCompact(cfg.Sessions.AutoCompactPercent, cfg.Sessions.AutoCompactTokens)
+		s.cliBE.SetAutoCompactIdle(cfg.Sessions.AutoCompactIdle())
 	}
 	if s.webchatBE != nil {
 		s.webchatBE.SetConfig(cfg.WebChat, cfg.Sessions)
@@ -1091,6 +1094,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.running = false
 	s.mu.Unlock()
 	s.acpBE.Close()
+	s.cliBE.Close()
 	s.httpBE.Close()
 	if s.health != nil {
 		s.health.Stop()

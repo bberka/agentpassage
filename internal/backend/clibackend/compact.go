@@ -61,6 +61,32 @@ func needsCompact(c cliContext, percent, tokens int) bool {
 	return percent > 0 && c.window > 0 && c.used*100 >= c.window*percent
 }
 
+// minIdleCompactTokens avoids compacting tiny chats on idle when no smaller
+// auto-compact threshold is configured.
+const minIdleCompactTokens = 8000
+
+func idleCompactFloor(window, percent, tokens int) int {
+	floor := minIdleCompactTokens
+	if tokens > 0 && tokens < floor {
+		floor = tokens
+	}
+	if percent > 0 && window > 0 {
+		if byPct := window * percent / 100; byPct > 0 && byPct < floor {
+			floor = byPct
+		}
+	}
+	return floor
+}
+
+// needsIdleCompact reports whether an idle CLI session has enough context to
+// compact before its prompt cache expires.
+func needsIdleCompact(c cliContext, percent, tokens int) bool {
+	if c.used <= 0 {
+		return false
+	}
+	return c.used >= idleCompactFloor(c.window, percent, tokens)
+}
+
 // drain reads r to the end, so the process writing to it can finish.
 func drain(ctx context.Context, sc *bufio.Scanner) {
 	for ctx.Err() == nil && sc.Scan() {

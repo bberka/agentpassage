@@ -29,9 +29,14 @@ import (
 
 // cliSession is a CLI conversation that later turns can resume.
 type cliSession struct {
-	id      string
-	history string // see backend.ContinueSession
-	ctx     cliContext
+	id            string
+	history       string // see backend.ContinueSession
+	ctx           cliContext
+	idleTimer     *time.Timer
+	compacting    bool
+	compactDone   chan struct{}
+	compactCancel context.CancelFunc
+	idleCompacted bool
 }
 
 // Manager executes direct CLI proxy requests (claude -p, codex exec, agy --print, opencode run, etc.)
@@ -41,11 +46,13 @@ type Manager struct {
 	dataDir    string
 	registry   *descriptors.Registry
 	logs       *logbuf.Buffer
-	sessions   map[string]cliSession // by "<accountID>:<sessionKey>"
+	sessions   map[string]*cliSession // by "<accountID>:<sessionKey>"
 	silence    time.Duration
 	builtInMCP func() (string, string)
+	closed     bool
 
-	compactPct, compactTokens int // see SetAutoCompact
+	compactPct, compactTokens int           // see SetAutoCompact
+	compactIdle               time.Duration // see SetAutoCompactIdle
 }
 
 // SetAutoCompact sets when a resumed session is compacted before its next
@@ -57,12 +64,41 @@ func (m *Manager) SetAutoCompact(percent, tokens int) {
 	m.compactPct, m.compactTokens = percent, tokens
 }
 
+// SetAutoCompactIdle sets how long a CLI session sits idle before apx compacts
+// it proactively while the provider's prompt cache is still warm. Zero turns
+// it off.
+func (m *Manager) SetAutoCompactIdle(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	m.compactIdle = d
+}
+
+// Close stops pending idle-compact timers and cancels any running background
+// compaction.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	for _, s := range m.sessions {
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+			s.idleTimer = nil
+		}
+		if s.compactCancel != nil {
+			s.compactCancel()
+		}
+	}
+}
+
 func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer) *Manager {
 	return &Manager{
 		dataDir:  dataDir,
 		registry: reg,
 		logs:     logs,
-		sessions: make(map[string]cliSession),
+		sessions: make(map[string]*cliSession),
 		silence:  config.DefaultAgentSilenceTimeout,
 	}
 }
@@ -337,18 +373,49 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	sessMapKey := ""
 	if req.SessionKey != "" {
 		sessMapKey = acct.ID + ":" + req.SessionKey
-		m.mu.Lock()
-		if backend.AnsweredElsewhere(req.SessionKey, acct.ID) {
-			delete(m.sessions, sessMapKey)
-		}
-		if kept := m.sessions[sessMapKey]; kept.id != "" {
-			if _, ok := backend.ContinueSession(kept.history, req); ok {
-				existingSID, history, lastCtx = kept.id, kept.history, kept.ctx
-			} else {
+		for {
+			m.mu.Lock()
+			if backend.AnsweredElsewhere(req.SessionKey, acct.ID) {
+				if prev := m.sessions[sessMapKey]; prev != nil && prev.idleTimer != nil {
+					prev.idleTimer.Stop()
+					prev.idleTimer = nil
+				}
 				delete(m.sessions, sessMapKey)
 			}
+			kept := m.sessions[sessMapKey]
+			if kept != nil && kept.compacting && kept.compactDone != nil {
+				done := kept.compactDone
+				m.mu.Unlock()
+				select {
+				case <-done:
+					continue
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if kept != nil {
+				if kept.idleTimer != nil {
+					kept.idleTimer.Stop()
+					kept.idleTimer = nil
+				}
+				if kept.id != "" {
+					if _, ok := backend.ContinueSession(kept.history, req); ok {
+						existingSID, history, lastCtx = kept.id, kept.history, kept.ctx
+					} else {
+						delete(m.sessions, sessMapKey)
+					}
+				}
+			}
+			m.mu.Unlock()
+			break
 		}
-		m.mu.Unlock()
+	}
+	effectiveAcct := acct
+	switch {
+	case req.PermissionMode != "":
+		effectiveAcct.PermissionMode = req.PermissionMode
+	case req.HostDecidesPermissions && !acct.PermissionModeExplicit:
+		effectiveAcct.PermissionMode = config.PermAsk
 	}
 	var discoveredSID string
 	defer func() {
@@ -356,12 +423,28 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			return
 		}
 		m.mu.Lock()
+		if prev := m.sessions[sessMapKey]; prev != nil && prev.idleTimer != nil {
+			prev.idleTimer.Stop()
+			prev.idleTimer = nil
+		}
 		if err != nil {
 			// The session may not hold this turn; replay full history next time.
 			delete(m.sessions, sessMapKey)
 		} else if discoveredSID != "" {
 			next, _ := backend.ContinueSession(history, req)
-			m.sessions[sessMapKey] = cliSession{id: discoveredSID, history: next, ctx: lastCtx}
+			s := &cliSession{id: discoveredSID, history: next, ctx: lastCtx}
+			m.sessions[sessMapKey] = s
+			if !m.closed && m.compactIdle > 0 && desc.CompactCmd != "" && len(acct.CustomCommand) == 0 && needsIdleCompact(lastCtx, m.compactPct, m.compactTokens) {
+				reqCopy := backend.ChatRequest{
+					UpstreamModel:   req.UpstreamModel,
+					ReasoningEffort: req.ReasoningEffort,
+					ACPMode:         req.ACPMode,
+				}
+				envCopy := append([]string(nil), extraEnv...)
+				s.idleTimer = time.AfterFunc(m.compactIdle, func() {
+					m.runIdleCompact(sessMapKey, s, desc, effectiveAcct, reqCopy, cwd, profileDir, envCopy)
+				})
+			}
 		}
 		m.mu.Unlock()
 		if err == nil {
@@ -371,13 +454,6 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 
 	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, existingSID != ""), req.PartialReply)
 	promptText += attachmentNotes(ctx, backend.PromptAttachments(req.Messages, existingSID != ""))
-	effectiveAcct := acct
-	switch {
-	case req.PermissionMode != "":
-		effectiveAcct.PermissionMode = req.PermissionMode
-	case req.HostDecidesPermissions && !acct.PermissionModeExplicit:
-		effectiveAcct.PermissionMode = config.PermAsk
-	}
 	m.mu.Lock()
 	pct, tokens := m.compactPct, m.compactTokens
 	m.mu.Unlock()
@@ -561,6 +637,10 @@ func buildCLIArgs(desc descriptors.CLIDescriptor, acct config.AccountConfig, mod
 // compactSession resumes the session with the agent's compact command and
 // drops what it prints. A failure is logged, and the turn goes on without it.
 func (m *Manager) compactSession(ctx context.Context, desc descriptors.CLIDescriptor, acct config.AccountConfig, req backend.ChatRequest, sid, cwd, profileDir string, extraEnv []string) {
+	m.compactSessionWithReason(ctx, desc, acct, req, sid, cwd, profileDir, extraEnv, "auto compacted a session near its context limit")
+}
+
+func (m *Manager) compactSessionWithReason(ctx context.Context, desc descriptors.CLIDescriptor, acct config.AccountConfig, req backend.ChatRequest, sid, cwd, profileDir string, extraEnv []string, reason string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	argv, err := buildCLIArgs(desc, acct, req.UpstreamModel, req.ReasoningEffort, desc.CompactCmd, sid, cwd, profileDir, req.ACPMode)
@@ -585,7 +665,36 @@ func (m *Manager) compactSession(ctx context.Context, desc descriptors.CLIDescri
 		m.logs.Warn("cli", "auto compact failed: "+err.Error())
 		return
 	}
-	m.logs.Info("cli", "auto compacted a session near its context limit")
+	m.logs.Info("cli", reason)
+}
+
+func (m *Manager) runIdleCompact(sessMapKey string, s *cliSession, desc descriptors.CLIDescriptor, acct config.AccountConfig, req backend.ChatRequest, cwd, profileDir string, extraEnv []string) {
+	m.mu.Lock()
+	if m.closed || m.compactIdle <= 0 || m.sessions[sessMapKey] != s || s.compacting || s.idleCompacted || !needsIdleCompact(s.ctx, m.compactPct, m.compactTokens) {
+		s.idleTimer = nil
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	done := make(chan struct{})
+	s.compacting = true
+	s.idleTimer = nil
+	s.compactDone = done
+	s.compactCancel = cancel
+	sid := s.id
+	m.mu.Unlock()
+
+	m.compactSessionWithReason(ctx, desc, acct, req, sid, cwd, profileDir, extraEnv, "auto compacted an idle session before cache expiry")
+	cancel()
+
+	m.mu.Lock()
+	s.compacting = false
+	s.idleCompacted = true
+	s.ctx.used = 0
+	s.compactCancel = nil
+	s.compactDone = nil
+	close(done)
+	m.mu.Unlock()
 }
 
 // startProcess starts one agent run inside the account's sandbox rules and

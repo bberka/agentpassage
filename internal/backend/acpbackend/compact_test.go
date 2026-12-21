@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 )
@@ -54,5 +55,62 @@ func TestAutoCompactAtATokenCount(t *testing.T) {
 	}
 	if log := compactLog(t, 0, 91); strings.Contains(log, "/compact") {
 		t.Fatalf("compacted below the token count:\n%s", log)
+	}
+}
+
+func TestAutoCompactIdleCompactsBeforeNextTurn(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "agent.log")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", map[string]string{
+		"APX_TEST_COMPACT":    "1",
+		"APX_TEST_RESUME_LOG": logFile,
+	})
+	// Fake agent reports 90/100 tokens; set token floor to 50 and short idle delay.
+	mgr.SetAutoCompact(0, 50)
+	mgr.SetAutoCompactIdle(40 * time.Millisecond)
+
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+	_, ref := resumeTurn(t, mgr, acct, req)
+	if ref == nil {
+		t.Fatal("first turn left no session")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		b, _ := os.ReadFile(logFile)
+		if strings.Contains(string(b), "prompt /compact") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(b), "prompt /compact") {
+		t.Fatalf("expected idle /compact before any second turn:\n%s", string(b))
+	}
+
+	// Next turn should reuse the same session without re-compacting immediately.
+	req.Messages = users("first", "second")
+	reply, _ := resumeTurn(t, mgr, acct, req)
+	if strings.Contains(reply, "/compact") {
+		t.Fatalf("compact output reached caller: %q", reply)
+	}
+	b, _ = os.ReadFile(logFile)
+	if count := strings.Count(string(b), "prompt /compact"); count != 1 {
+		t.Fatalf("expected 1 /compact before second turn, got %d:\n%s", count, string(b))
+	}
+}
+
+func TestAutoCompactIdleOffByDefault(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "agent.log")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", map[string]string{
+		"APX_TEST_COMPACT":    "1",
+		"APX_TEST_RESUME_LOG": logFile,
+	})
+	mgr.SetAutoCompact(0, 50)
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+	_, _ = resumeTurn(t, mgr, acct, req)
+	time.Sleep(80 * time.Millisecond)
+	b, _ := os.ReadFile(logFile)
+	if strings.Contains(string(b), "prompt /compact") {
+		t.Fatalf("idle compact fired when disabled:\n%s", string(b))
 	}
 }

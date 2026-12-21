@@ -73,6 +73,7 @@ func (c *Client) SetServerLog(fn func(acct config.AccountConfig, message string,
 // check. A command that already returned, such as systemctl, has nothing
 // left to stop: its server stays up.
 func (c *Client) Close() {
+	c.stopIdleCompacts()
 	c.start.mu.Lock()
 	defer c.start.mu.Unlock()
 	if c.start.idleStop != nil {

@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -104,5 +106,105 @@ func TestCompactAtATokenCountNeedsNoWindow(t *testing.T) {
 	}})
 	if calls.Load() != 1 || len(out.Messages) != 2 {
 		t.Fatalf("calls = %d, messages = %+v", calls.Load(), out.Messages)
+	}
+}
+
+func TestIdleCompactSummarizesPrefixAndReusesOnNextTurn(t *testing.T) {
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		n := calls.Add(1)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		reply := "FIRST REPLY"
+		if n == 2 {
+			reply = "IDLE SUMMARY"
+		} else if n == 3 {
+			reply = "SECOND REPLY"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": reply}, "finish_reason": "stop"}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New()
+	defer c.Close()
+	c.SetAutoCompactIdle(40 * time.Millisecond)
+
+	acct := config.AccountConfig{ID: "a", Kind: config.KindAPIKey, BaseURL: srv.URL, AuthStyle: "none"}
+	big := strings.Repeat("x", 36000) // ~9000 tokens, above minIdleCompactTokens
+	turn1 := backend.ChatRequest{
+		Model: "m", UpstreamModel: "m", SessionKey: "conv-idle",
+		Messages: []backend.Message{
+			{Role: "system", Content: "be brief"},
+			{Role: "user", Content: big},
+		},
+	}
+	resp, err := c.Complete(context.Background(), acct, "", turn1)
+	if err != nil || resp == nil || resp.Content != "FIRST REPLY" {
+		t.Fatalf("turn 1 = %+v, err = %v", resp, err)
+	}
+
+	// Wait for the idle compaction call to fire.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && calls.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls after idle = %d, want 2", calls.Load())
+	}
+
+	// Verify the idle compaction request preserved the exact conversation prefix
+	// (system + big user message + FIRST REPLY) and appended compactPrompt.
+	mu.Lock()
+	compactBody := bodies[1]
+	mu.Unlock()
+	var parsed struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(compactBody), &parsed); err != nil {
+		t.Fatalf("unmarshal compact body: %v", err)
+	}
+	if len(parsed.Messages) != 4 ||
+		parsed.Messages[0].Content != "be brief" ||
+		parsed.Messages[1].Content != big ||
+		parsed.Messages[2].Role != "assistant" || parsed.Messages[2].Content != "FIRST REPLY" ||
+		parsed.Messages[3].Role != "user" || !strings.Contains(parsed.Messages[3].Content, "Summarize the conversation") {
+		t.Fatalf("idle compact messages = %+v", parsed.Messages)
+	}
+
+	// Turn 2 should reuse the proactively computed summary without another
+	// summary call, even with AutoCompactPercent and AutoCompactTokens off.
+	turn2 := backend.ChatRequest{
+		Model: "m", UpstreamModel: "m", SessionKey: "conv-idle",
+		Messages: []backend.Message{
+			{Role: "system", Content: "be brief"},
+			{Role: "user", Content: big},
+			{Role: "assistant", Content: "FIRST REPLY"},
+			{Role: "user", Content: "next question"},
+		},
+	}
+	// Disable further idle compaction before turn 2 so call count stays exact.
+	c.SetAutoCompactIdle(0)
+	resp, err = c.Complete(context.Background(), acct, "", turn2)
+	if err != nil || resp == nil || resp.Content != "SECOND REPLY" {
+		t.Fatalf("turn 2 = %+v, err = %v", resp, err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("calls after turn 2 = %d, want 3 (no extra summary call)", calls.Load())
+	}
+	mu.Lock()
+	turn2Body := bodies[2]
+	mu.Unlock()
+	if !strings.Contains(turn2Body, "IDLE SUMMARY") || strings.Contains(turn2Body, big) {
+		t.Fatalf("turn 2 body did not reuse idle summary: len=%d", len(turn2Body))
 	}
 }

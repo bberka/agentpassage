@@ -37,18 +37,19 @@ type PermissionHandler func(ctx context.Context, req backend.PermissionRequest) 
 
 // Manager manages isolated ACP child processes per account.
 type Manager struct {
-	mu           sync.Mutex
-	dataDir      string
-	registry     *descriptors.Registry
-	logs         *logbuf.Buffer
-	toolActivity string
-	autoCompact  int // percent of the context window that triggers /compact, 0 = off
-	compactAt    int // context tokens that trigger /compact, 0 = off
-	permHandler  PermissionHandler
-	builtInMCP   func() (string, string)
-	silence      time.Duration
-	workers      map[string]*worker
-	starting     sync.Map // account ID -> *sync.Mutex held while its process starts
+	mu              sync.Mutex
+	dataDir         string
+	registry        *descriptors.Registry
+	logs            *logbuf.Buffer
+	toolActivity    string
+	autoCompact     int           // percent of the context window that triggers /compact, 0 = off
+	compactAt       int           // context tokens that trigger /compact, 0 = off
+	autoCompactIdle time.Duration // idle time before proactive /compact, 0 = off
+	permHandler     PermissionHandler
+	builtInMCP      func() (string, string)
+	silence         time.Duration
+	workers         map[string]*worker
+	starting        sync.Map // account ID -> *sync.Mutex held while its process starts
 }
 
 func NewManager(dataDir string, reg *descriptors.Registry, logs *logbuf.Buffer, toolActivity string) *Manager {
@@ -87,6 +88,24 @@ func (m *Manager) SetAutoCompact(percent, tokens int) {
 	defer m.mu.Unlock()
 	m.autoCompact = percent
 	m.compactAt = tokens
+}
+
+// SetAutoCompactIdle sets how long a session sits idle before apx compacts it
+// proactively while the provider's prompt cache is still warm. Zero turns it
+// off.
+func (m *Manager) SetAutoCompactIdle(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	m.autoCompactIdle = d
+}
+
+func (m *Manager) autoCompactSettings() (percent, tokens int, idle time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.autoCompact, m.compactAt, m.autoCompactIdle
 }
 
 func (m *Manager) SetToolActivity(mode string) {
@@ -700,11 +719,15 @@ type acpSession struct {
 	modelLabels      map[string]string
 
 	// Guarded by worker.sessMu.
-	history  string // sum of the user turns sent, see backend.ContinueSession
-	busy     bool   // a turn is running
-	host     bool   // belongs to a local ACP host, which keeps it open
-	fresh    bool   // no turn has run in it yet
-	lastUsed time.Time
+	history       string // sum of the user turns sent, see backend.ContinueSession
+	busy          bool   // a turn is running
+	host          bool   // belongs to a local ACP host, which keeps it open
+	fresh         bool   // no turn has run in it yet
+	lastUsed      time.Time
+	idleTimer     *time.Timer
+	compacting    bool
+	compactDone   chan struct{}
+	idleCompacted bool
 }
 
 type worker struct {
@@ -882,6 +905,14 @@ func (w *worker) close() {
 	if w.closed.Load() {
 		return
 	}
+	w.sessMu.Lock()
+	for _, s := range w.sessions {
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+			s.idleTimer = nil
+		}
+	}
+	w.sessMu.Unlock()
 	_ = w.stdin.Close()
 	if w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
@@ -1869,6 +1900,7 @@ func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bo
 	kept = req.SessionKey != "" && w.sessions[req.SessionKey] == sess
 	if kept && ok {
 		sess.fresh = false
+		sess.idleCompacted = false
 		sess.history, _ = backend.ContinueSession(sess.history, req)
 		sess.lastUsed = time.Now()
 		ref = backend.AgentSession{
@@ -1882,6 +1914,10 @@ func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bo
 			UpdatedAt: sess.lastUsed,
 		}
 	} else if kept {
+		if sess.idleTimer != nil {
+			sess.idleTimer.Stop()
+			sess.idleTimer = nil
+		}
 		delete(w.sessions, req.SessionKey)
 	}
 	w.sessMu.Unlock()
@@ -1889,12 +1925,17 @@ func (w *worker) releaseSession(req backend.ChatRequest, sess *acpSession, ok bo
 		w.closeSession(sess)
 		return backend.AgentSession{}, false
 	}
+	w.scheduleIdleCompact(req.SessionKey, sess)
 	return ref, true
 }
 
 // closeSession frees a session apx will not use again.
 func (w *worker) closeSession(sess *acpSession) {
 	w.sessMu.Lock()
+	if sess.idleTimer != nil {
+		sess.idleTimer.Stop()
+		sess.idleTimer = nil
+	}
 	delete(w.permByID, sess.id)
 	delete(w.acpModeByID, sess.id)
 	delete(w.permHandlerByID, sess.id)
@@ -1913,11 +1954,17 @@ func (w *worker) closeSession(sess *acpSession) {
 
 // takeSession returns the session to continue req in, or nil when it needs a
 // new one. keep says whether that new one may be stored for the conversation.
-func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) (sess *acpSession, keep bool) {
+// If background idle compaction holds the session, waitDone is non-nil so the
+// caller can wait for it and retry.
+func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) (sess *acpSession, keep bool, waitDone <-chan struct{}) {
 	var closing []*acpSession
 	w.sessMu.Lock()
 	for key, s := range w.sessions {
 		if key != req.SessionKey && !s.busy && !s.host && time.Since(s.lastUsed) > sessionIdleLimit {
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
 			delete(w.sessions, key)
 			closing = append(closing, s)
 		}
@@ -1925,14 +1972,24 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) 
 	keep = req.SessionKey != ""
 	if s, ok := w.sessions[req.SessionKey]; ok && keep {
 		switch {
+		case s.compacting && s.compactDone != nil:
+			waitDone = s.compactDone
 		case s.busy:
 			// Another turn holds it; two prompts can't share a session.
 			keep = false
 		case s.cwd == cwd && (prepare || continues(s.history, req, false)):
 			// A prepare sends nothing, so it takes the session as it is; the
 			// prompt that follows checks the history.
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
 			s.busy, sess = true, s
 		default:
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
 			delete(w.sessions, req.SessionKey)
 			closing = append(closing, s)
 		}
@@ -1941,7 +1998,7 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) 
 	for _, s := range closing {
 		w.closeSession(s)
 	}
-	return sess, keep
+	return sess, keep, waitDone
 }
 
 // continues reports whether a session that saw the turns summed in history may
@@ -1979,7 +2036,20 @@ func steerable(sess *acpSession, ref *backend.AgentSession, req backend.ChatRequ
 
 func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cwd string, mcpServers []any, prepare bool) (*acpSession, bool, error) {
 	upstreamModel, reasoningEffort, acpMode := req.UpstreamModel, req.ReasoningEffort, req.ACPMode
-	sess, keep := w.takeSession(req, cwd, prepare)
+	var sess *acpSession
+	var keep bool
+	for {
+		var waitDone <-chan struct{}
+		sess, keep, waitDone = w.takeSession(req, cwd, prepare)
+		if waitDone == nil {
+			break
+		}
+		select {
+		case <-waitDone:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
 	reused := sess != nil && !sess.fresh
 
 	if ref := req.ResumeSession; sess == nil && keep && w.resumable(ref, req, cwd, prepare) {
