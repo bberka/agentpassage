@@ -77,11 +77,15 @@ func BuiltInACP() []ACPDescriptor {
 			// runs over SSH. SSH_CONNECTION makes it keep the login in the profile's own
 			// token file, which is how T3 Code separates Antigravity accounts too. Signing
 			// in then asks for the code the Google page shows.
+			// AGY_CLI_DISABLE_AUTO_UPDATE=true stops agy.exe from spawning a detached
+			// `--bg-updater` child without CREATE_NO_WINDOW, which flashes visible
+			// Windows Terminal / console windows on Windows.
 			ProfileArgs: []string{"--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			ProfileEnv: map[string]string{
-				"AGY_ACP_FORCE_FILE_STORAGE": "1",
-				"DBUS_SESSION_BUS_ADDRESS":   "disabled:",
-				"SSH_CONNECTION":             "127.0.0.1 0 127.0.0.1 0",
+				"AGY_ACP_FORCE_FILE_STORAGE":  "1",
+				"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+				"DBUS_SESSION_BUS_ADDRESS":    "disabled:",
+				"SSH_CONNECTION":              "127.0.0.1 0 127.0.0.1 0",
 			},
 			Login:       []string{"agy", "acp", "--login", "--gemini-dir", "{profile}/.gemini", "--app-data-dir", "antigravity-cli"},
 			InstallNote: "Install Google Antigravity CLI (agy) from your Antigravity installer.",

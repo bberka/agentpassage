@@ -46,6 +46,7 @@ default_models: ["m1", "m2"]
 	gotEnv := agy.ExpandEnv("/tmp/prof", nil)
 	wantEnv := []string{
 		"AGY_ACP_FORCE_FILE_STORAGE=1",
+		"AGY_CLI_DISABLE_AUTO_UPDATE=true",
 		"DBUS_SESSION_BUS_ADDRESS=disabled:",
 		"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
 	}
@@ -140,5 +141,8 @@ func TestAgyCLIProfileKeepsItsHomeOutOfTheHost(t *testing.T) {
 	}
 	if env["AGY_ACP_FORCE_FILE_STORAGE"] != "1" || env["SSH_CONNECTION"] == "" {
 		t.Errorf("agy CLI would use the shared keyring entry: %v", env)
+	}
+	if env["AGY_CLI_DISABLE_AUTO_UPDATE"] != "true" {
+		t.Errorf("agy CLI missing AGY_CLI_DISABLE_AUTO_UPDATE=true: %v", env)
 	}
 }

@@ -52,10 +52,11 @@ func BuiltInCLI() []CLIDescriptor {
 				"XDG_CONFIG_HOME": "{profile}/.config",
 				// Windows reads the home from USERPROFILE, so agy would otherwise keep
 				// its .gemini and its sign-in in the host account.
-				"USERPROFILE":                "{profile}",
-				"AGY_ACP_FORCE_FILE_STORAGE": "1",
-				"DBUS_SESSION_BUS_ADDRESS":   "disabled:",
-				"SSH_CONNECTION":             "127.0.0.1 0 127.0.0.1 0",
+				"USERPROFILE":                 "{profile}",
+				"AGY_ACP_FORCE_FILE_STORAGE":  "1",
+				"AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+				"DBUS_SESSION_BUS_ADDRESS":    "disabled:",
+				"SSH_CONNECTION":              "127.0.0.1 0 127.0.0.1 0",
 			},
 			DefaultModels: []string{"default"},
 		},
