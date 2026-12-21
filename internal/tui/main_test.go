@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
 	// Nor may they write the clipboard, open a browser or change the service.
 	clipboardWrite = func(text string) error { testClipboard = append(testClipboard, text); return nil }
 	openBrowser = func(url string) error { testOpenedURLs = append(testOpenedURLs, url); return nil }

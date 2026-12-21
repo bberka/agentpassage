@@ -72,6 +72,7 @@ const (
 	modalLimits
 	modalFreeSources
 	modalDeviceSetup
+	modalUpdate
 )
 
 type tickMsg time.Time
@@ -121,6 +122,7 @@ type App struct {
 
 	limitsEditor *limitsEditorState
 	deviceSetup  *deviceSetupState
+	updater      *updateModalState
 
 	toolChoices   sharing.Choices
 	toolItems     []sharing.Item
@@ -430,6 +432,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case installEventMsg:
 		return a.handleInstallEvent(msg)
 
+	case updateEventMsg:
+		return a.handleUpdateEvent(msg)
+
 	case registrySyncMsg:
 		if msg.err != nil {
 			a.setStatus("Registry sync failed: "+msg.err.Error(), true)
@@ -664,6 +669,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
 				return a, a.healthCheckAll()
 			}
+		case "U":
+			if a.screen == ScreenDashboard || a.screen == ScreenAccounts {
+				a.openUpdateModal()
+				return a, nil
+			}
 		case "1":
 			a.switchScreen(ScreenDashboard)
 			return a, nil
@@ -763,6 +773,8 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalDeviceSetup:
 		return a.updateDeviceSetupModal(msg)
+	case modalUpdate:
+		return a.updateUpdateModal(msg)
 
 	case modalLimits:
 		return a.updateLimitsModal(msg)
@@ -1003,6 +1015,21 @@ func (a *App) renderFooter() string {
 				a.styles.KeyHint("enter", "select"),
 				a.styles.KeyHint("esc", back),
 			}
+		case modalUpdate:
+			if a.updater != nil && a.updater.running {
+				hints = []string{
+					a.styles.KeyHint("esc", "cancel"),
+				}
+			} else {
+				hints = []string{
+					a.styles.KeyHint("j/k", "move"),
+					a.styles.KeyHint("space", "on/off"),
+					a.styles.KeyHint("a", "all/none"),
+					a.styles.KeyHint("enter", "update"),
+					a.styles.KeyHint("r", "rescan"),
+					a.styles.KeyHint("esc", "close"),
+				}
+			}
 		default:
 			esc := "close"
 			if a.menu != nil {
@@ -1158,6 +1185,8 @@ func (a *App) viewModal() string {
 
 	case modalDeviceSetup:
 		return a.viewDeviceSetupModal()
+	case modalUpdate:
+		return a.viewUpdateModal()
 
 	case modalLimits:
 		return a.viewLimitsModal()

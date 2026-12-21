@@ -355,11 +355,11 @@ var commonKeys = []keyHelp{
 // the rest are shown in the action menu and here in help.
 var screenKeys = map[Screen][]keyHelp{
 	ScreenDashboard: {
-		{"a", "add account"}, {"i", "install tools"}, {"f", "free sources"}, {"C", "connect apps"}, {"S", "service"},
+		{"a", "add account"}, {"i", "install tools"}, {"U", "update all CLIs"}, {"f", "free sources"}, {"C", "connect apps"}, {"S", "service"},
 		{"T", "health check"}, {"c", "copy URL"}, {"k", "copy key"}, {"v", "show key"},
 	},
 	ScreenAccounts: {
-		{"a", "add"}, {"i", "install tools"}, {"f", "free sources"}, {"c", "host logins"}, {"C", "connect apps"},
+		{"a", "add"}, {"i", "install tools"}, {"U", "update all CLIs"}, {"f", "free sources"}, {"c", "host logins"}, {"C", "connect apps"},
 		{"T", "health check"}, {"M", "models"}, {"e", "edit"}, {"t", "test"}, {"l", "sign in"},
 		{"s", "tools"}, {"L", "limits"}, {"d", "on/off"}, {"m", "model names"}, {"P", "prefix"},
 		{"p", "permissions"}, {"H", "host profile"}, {"S", "sandbox"}, {"r", "rename"}, {"x", "delete"}, {"/", "filter"},

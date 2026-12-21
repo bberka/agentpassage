@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/selfupdate"
 	"github.com/bberka/agentpassage/internal/service"
@@ -37,6 +38,8 @@ type updateDeps struct {
 	waitServiceReady func(ctx context.Context, commit string) bool
 	findOldProcesses func(targetPath string, replacedAt time.Time, selfPID int) ([]selfupdate.ProcessInfo, error)
 	terminateProcess func(pid int) error
+	discoverTools    func(includeRegistry bool) ([]selfupdate.ToolTarget, error)
+	runToolUpdate    func(ctx context.Context, target selfupdate.ToolTarget, logFn func(string)) error
 	now              func() time.Time
 }
 
@@ -71,7 +74,24 @@ func defaultUpdateDeps() updateDeps {
 		waitServiceReady: waitLocalGatewayCommit,
 		findOldProcesses: selfupdate.FindOldProcesses,
 		terminateProcess: selfupdate.TerminateProcess,
-		now:              time.Now,
+		discoverTools: func(includeRegistry bool) ([]selfupdate.ToolTarget, error) {
+			dataDir, err := config.DataDir()
+			if err != nil {
+				return nil, err
+			}
+			reg, _ := descriptors.LoadRegistry(dataDir)
+			return selfupdate.DiscoverToolTargets(reg, selfupdate.DiscoverOptions{
+				IncludeRegistry: includeRegistry,
+			}), nil
+		},
+		runToolUpdate: func(ctx context.Context, target selfupdate.ToolTarget, logFn func(string)) error {
+			dataDir, err := config.DataDir()
+			if err != nil {
+				return err
+			}
+			return selfupdate.RunToolUpdate(ctx, dataDir, target, logFn)
+		},
+		now: time.Now,
 	}
 }
 
@@ -89,12 +109,29 @@ func runUpdate(args []string, deps updateDeps) error {
 		defaultBranch = selfupdate.DefaultBranch
 	}
 
+	// Support ergonomic subcommands before flags: `apx update all ...` / `apx update tools ...`.
+	subAll := false
+	subTools := false
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch strings.ToLower(args[0]) {
+		case "all":
+			subAll = true
+			args = args[1:]
+		case "tools", "clis", "cli":
+			subTools = true
+			args = args[1:]
+		}
+	}
+
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(deps.stdout)
-	checkOnly := fs.Bool("check", false, "only check if a newer version is available")
+	checkOnly := fs.Bool("check", false, "only check if updates are available")
 	yes := fs.Bool("yes", false, "install and restart service without prompting (keeps other old processes unless --close-old)")
 	yesShort := fs.Bool("y", false, "alias for --yes")
-	force := fs.Bool("force", false, "reinstall even if already on the latest commit")
+	force := fs.Bool("force", false, "reinstall apx even if already on the latest commit")
+	updateAll := fs.Bool("all", false, "update apx, sync the ACP registry, and update all installed CLIs and ACP adapters")
+	toolsOnly := fs.Bool("tools", false, "sync the ACP registry and update installed CLIs and ACP adapters (skip apx self-update)")
+	noRegistry := fs.Bool("no-registry", false, "skip syncing the official ACP registry when updating tools")
 	doRestart := fs.Bool("restart", false, "restart the background service after updating without prompting")
 	noRestart := fs.Bool("no-restart", false, "do not restart the background service after updating")
 	closeOld := fs.Bool("close-old", false, "close all old apx processes after updating without prompting")
@@ -106,6 +143,12 @@ func runUpdate(args []string, deps updateDeps) error {
 		return err
 	}
 
+	wantAll := *updateAll || subAll
+	wantTools := *toolsOnly || subTools
+	if wantAll && wantTools {
+		return fmt.Errorf("cannot combine --all and --tools")
+	}
+
 	assumeYes := *yes || *yesShort
 	if *doRestart && *noRestart {
 		return fmt.Errorf("cannot combine --restart and --no-restart")
@@ -114,7 +157,60 @@ func runUpdate(args []string, deps updateDeps) error {
 		return fmt.Errorf("cannot combine --close-old and --keep-old")
 	}
 
-	targetPath := strings.TrimSpace(*dest)
+	reader := bufio.NewReader(deps.stdin)
+	var selfErr error
+	if !wantTools {
+		selfErr = runSelfUpdate(deps, reader, selfUpdateOpts{
+			checkOnly: *checkOnly,
+			assumeYes: assumeYes,
+			force:     *force,
+			doRestart: *doRestart,
+			noRestart: *noRestart,
+			closeOld:  *closeOld,
+			keepOld:   *keepOld,
+			repo:      *repo,
+			branch:    *branch,
+			dest:      strings.TrimSpace(*dest),
+		})
+		if !wantAll {
+			return selfErr
+		}
+		if selfErr != nil {
+			fmt.Fprintf(deps.stdout, "Warning: apx self-update failed: %v\n", selfErr)
+		}
+		fmt.Fprintln(deps.stdout)
+	}
+
+	toolsErr := runToolsUpdate(deps, reader, toolsUpdateOpts{
+		checkOnly:       *checkOnly,
+		assumeYes:       assumeYes,
+		includeRegistry: !*noRegistry,
+		filterIDs:       fs.Args(),
+	})
+	if selfErr != nil && toolsErr != nil {
+		return fmt.Errorf("apx self-update failed (%v) and %w", selfErr, toolsErr)
+	}
+	if selfErr != nil {
+		return selfErr
+	}
+	return toolsErr
+}
+
+type selfUpdateOpts struct {
+	checkOnly bool
+	assumeYes bool
+	force     bool
+	doRestart bool
+	noRestart bool
+	closeOld  bool
+	keepOld   bool
+	repo      string
+	branch    string
+	dest      string
+}
+
+func runSelfUpdate(deps updateDeps, reader *bufio.Reader, opts selfUpdateOpts) error {
+	targetPath := opts.dest
 	if targetPath == "" {
 		var err error
 		targetPath, err = deps.resolveExe()
@@ -124,7 +220,7 @@ func runUpdate(args []string, deps updateDeps) error {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	latest, err := deps.checkLatest(ctx, *repo, *branch)
+	latest, err := deps.checkLatest(ctx, opts.repo, opts.branch)
 	cancel()
 	if err != nil {
 		return err
@@ -135,14 +231,14 @@ func runUpdate(args []string, deps updateDeps) error {
 	if latest.Subject != "" {
 		latestLine += " — " + latest.Subject
 	}
-	fmt.Fprintf(deps.stdout, "Latest:  %s (%s@%s)\n", latestLine, *repo, *branch)
+	fmt.Fprintf(deps.stdout, "Latest:  %s (%s@%s)\n", latestLine, opts.repo, opts.branch)
 
 	upToDate := selfupdate.SameCommit(deps.currentCommit, latest.SHA)
-	if upToDate && !*force {
+	if upToDate && !opts.force {
 		fmt.Fprintln(deps.stdout, "apx is already up to date.")
 		return nil
 	}
-	if *checkOnly {
+	if opts.checkOnly {
 		if upToDate {
 			fmt.Fprintln(deps.stdout, "apx is already up to date.")
 		} else {
@@ -151,8 +247,7 @@ func runUpdate(args []string, deps updateDeps) error {
 		return nil
 	}
 
-	reader := bufio.NewReader(deps.stdin)
-	if !assumeYes {
+	if !opts.assumeYes {
 		if !promptConfirm(deps.stdout, reader, fmt.Sprintf("Install update to %s?", targetPath)) {
 			fmt.Fprintln(deps.stdout, "Update cancelled.")
 			return nil
@@ -166,9 +261,9 @@ func runUpdate(args []string, deps updateDeps) error {
 	defer os.RemoveAll(tmpDir)
 
 	srcDir := filepath.Join(tmpDir, "src")
-	fmt.Fprintf(deps.stdout, "Downloading %s@%s...\n", *repo, *branch)
+	fmt.Fprintf(deps.stdout, "Downloading %s@%s...\n", opts.repo, opts.branch)
 	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	clonedCommit, err := deps.fetchSource(fetchCtx, *repo, *branch, srcDir)
+	clonedCommit, err := deps.fetchSource(fetchCtx, opts.repo, opts.branch, srcDir)
 	fetchCancel()
 	if err != nil {
 		return err
@@ -214,9 +309,9 @@ func runUpdate(args []string, deps updateDeps) error {
 	if st.Installed {
 		shouldRestart := false
 		switch {
-		case *noRestart:
+		case opts.noRestart:
 			fmt.Fprintln(deps.stdout, "Skipped restarting apx service (--no-restart). Run 'apx service restart' when ready.")
-		case *doRestart || assumeYes:
+		case opts.doRestart || opts.assumeYes:
 			shouldRestart = true
 		default:
 			if promptConfirm(deps.stdout, reader, "Restart the apx background service now?") {
@@ -262,11 +357,11 @@ func runUpdate(args []string, deps updateDeps) error {
 
 	shouldClose := false
 	switch {
-	case *closeOld:
+	case opts.closeOld:
 		shouldClose = true
-	case *keepOld:
+	case opts.keepOld:
 		fmt.Fprintln(deps.stdout, "Keeping old apx processes running (--keep-old).")
-	case assumeYes:
+	case opts.assumeYes:
 		fmt.Fprintln(deps.stdout, "Keeping old apx processes running (pass --close-old to terminate them).")
 	default:
 		shouldClose = promptKeepOrClose(deps.stdout, reader)
@@ -287,6 +382,90 @@ func runUpdate(args []string, deps updateDeps) error {
 		fmt.Fprintf(deps.stdout, "Closed %d/%d old apx process(es).\n", closed, len(oldProcs))
 	}
 
+	return nil
+}
+
+type toolsUpdateOpts struct {
+	checkOnly       bool
+	assumeYes       bool
+	includeRegistry bool
+	filterIDs       []string
+}
+
+func runToolsUpdate(deps updateDeps, reader *bufio.Reader, opts toolsUpdateOpts) error {
+	if deps.discoverTools == nil || deps.runToolUpdate == nil {
+		return fmt.Errorf("tool updater is not configured")
+	}
+
+	allTargets, err := deps.discoverTools(opts.includeRegistry)
+	if err != nil {
+		return fmt.Errorf("discover installed CLIs and tools: %w", err)
+	}
+	targets, missing := selfupdate.FilterToolTargets(allTargets, opts.filterIDs)
+	if len(missing) > 0 {
+		return fmt.Errorf("no installed updatable tool matching: %s", strings.Join(missing, ", "))
+	}
+	if len(targets) == 0 {
+		fmt.Fprintln(deps.stdout, "No installed CLIs or ACP adapters found to update.")
+		return nil
+	}
+
+	fmt.Fprintf(deps.stdout, "Installed CLIs & tools (%d):\n", len(targets))
+	for _, t := range targets {
+		fmt.Fprintf(deps.stdout, "  %-14s %-24s %s\n", t.ID, t.Name, t.Method)
+	}
+	if opts.checkOnly {
+		fmt.Fprintln(deps.stdout, "Run 'apx update all' or 'apx update tools' to update them.")
+		return nil
+	}
+
+	if !opts.assumeYes {
+		if !promptConfirm(deps.stdout, reader, fmt.Sprintf("Update %d tool(s)?", len(targets))) {
+			fmt.Fprintln(deps.stdout, "Tool updates cancelled.")
+			return nil
+		}
+	}
+
+	succeeded := 0
+	var failed []string
+	for i := 0; i < len(targets); i++ {
+		t := targets[i]
+		fmt.Fprintf(deps.stdout, "\n[%d/%d] Updating %s (%s)...\n", i+1, len(targets), t.Name, t.Method)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		err := deps.runToolUpdate(ctx, t, func(line string) {
+			fmt.Fprintf(deps.stdout, "  %s\n", line)
+		})
+		cancel()
+		if err != nil {
+			fmt.Fprintf(deps.stdout, "✗ %s failed: %v\n", t.Name, err)
+			failed = append(failed, t.ID)
+			continue
+		}
+		fmt.Fprintf(deps.stdout, "✓ %s updated.\n", t.Name)
+		succeeded++
+
+		// After syncing the registry, refresh remaining ACP targets so they pick up newly synced URLs/versions.
+		if t.IsRegistry && i+1 < len(targets) {
+			if refreshedAll, rErr := deps.discoverTools(opts.includeRegistry); rErr == nil {
+				if refreshed, _ := selfupdate.FilterToolTargets(refreshedAll, opts.filterIDs); len(refreshed) > 0 {
+					byID := make(map[string]selfupdate.ToolTarget, len(refreshed))
+					for _, rt := range refreshed {
+						byID[rt.ID] = rt
+					}
+					for j := i + 1; j < len(targets); j++ {
+						if updated, ok := byID[targets[j].ID]; ok {
+							targets[j] = updated
+						}
+					}
+				}
+			}
+		}
+	}
+
+	fmt.Fprintf(deps.stdout, "\nUpdated %d/%d tool(s).\n", succeeded, len(targets))
+	if len(failed) > 0 {
+		return fmt.Errorf("%d tool update(s) failed (%s)", len(failed), strings.Join(failed, ", "))
+	}
 	return nil
 }
 

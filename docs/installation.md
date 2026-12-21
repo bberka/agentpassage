@@ -43,12 +43,30 @@ go install github.com/bberka/agentpassage/cmd/apx@latest
 Check for and install updates in place:
 
 ```sh
-apx update --check      # check whether a newer commit is available on main
-apx update              # rebuild from source, replace the binary, and prompt before restarting the service or closing old processes
-apx update --yes        # install and restart the service without prompting (keeps host-owned apx acp processes unless --close-old is passed)
+apx update --check        # check whether a newer commit is available on main
+apx update                # rebuild apx from source, replace binary, and prompt before restarting
+apx update --yes          # update apx and restart the service without prompting
+apx update all            # update apx, sync the ACP registry, and update all installed CLIs & ACP adapters
+apx update all --yes      # run the full global update non-interactively
+apx update tools          # sync the ACP registry and update installed CLIs & ACP adapters only
+apx update tools agy claude  # update specific CLIs/adapters only
 ```
 
-Flags: `--force` (reinstall the current commit), `--restart` / `--no-restart`, `--close-old` / `--keep-old`, `--repo`, `--branch`, `--dest`.
+Flags: `--all`, `--tools`, `--no-registry`, `--force` (reinstall the current commit), `--restart` / `--no-restart`, `--close-old` / `--keep-old`, `--repo`, `--branch`, `--dest`.
+
+You can also run the standalone global update scripts (or press `U` in the TUI):
+
+**Linux / macOS:**
+
+```sh
+./scripts/update-all.sh --yes
+```
+
+**Windows (PowerShell):**
+
+```powershell
+.\scripts\update-all.ps1 -Yes
+```
 
 ## Background service
 

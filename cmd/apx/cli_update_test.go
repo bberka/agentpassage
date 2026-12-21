@@ -19,6 +19,8 @@ type updateTestHarness struct {
 	replaced       bool
 	restarted      bool
 	terminatedPIDs []int
+	updatedTools   []string
+	failToolID     string
 }
 
 func newUpdateTestHarness(stdin string) *updateTestHarness {
@@ -70,6 +72,45 @@ func newUpdateTestHarness(stdin string) *updateTestHarness {
 		},
 		terminateProcess: func(pid int) error {
 			h.terminatedPIDs = append(h.terminatedPIDs, pid)
+			return nil
+		},
+		discoverTools: func(includeRegistry bool) ([]selfupdate.ToolTarget, error) {
+			var out []selfupdate.ToolTarget
+			if includeRegistry {
+				out = append(out, selfupdate.ToolTarget{
+					ID:         "registry",
+					Name:       "ACP Agent Registry",
+					Kind:       selfupdate.ToolKindRegistry,
+					Method:     "sync official registry.json",
+					IsRegistry: true,
+				})
+			}
+			out = append(out,
+				selfupdate.ToolTarget{
+					ID:      "agy",
+					Name:    "Google Antigravity CLI",
+					Kind:    selfupdate.ToolKindCLI,
+					Method:  "agy update",
+					Command: []string{"agy", "update"},
+				},
+				selfupdate.ToolTarget{
+					ID:      "claude-cli",
+					Name:    "Claude Code CLI",
+					Kind:    selfupdate.ToolKindCLI,
+					Method:  "claude update",
+					Command: []string{"claude", "update"},
+				},
+			)
+			return out, nil
+		},
+		runToolUpdate: func(ctx context.Context, target selfupdate.ToolTarget, logFn func(string)) error {
+			h.updatedTools = append(h.updatedTools, target.ID)
+			if h.failToolID != "" && target.ID == h.failToolID {
+				return context.DeadlineExceeded
+			}
+			if logFn != nil {
+				logFn("ok " + target.ID)
+			}
 			return nil
 		},
 		now: func() time.Time {
@@ -214,5 +255,67 @@ func TestRunUpdateConflictingFlags(t *testing.T) {
 	}
 	if err := runUpdate([]string{"--close-old", "--keep-old"}, h.deps); err == nil {
 		t.Fatal("expected error for --close-old + --keep-old")
+	}
+	if err := runUpdate([]string{"--all", "--tools"}, h.deps); err == nil {
+		t.Fatal("expected error for --all + --tools")
+	}
+}
+
+func TestRunUpdateAllUpdatesApxAndTools(t *testing.T) {
+	h := newUpdateTestHarness("")
+	if err := runUpdate([]string{"all", "--yes"}, h.deps); err != nil {
+		t.Fatalf("runUpdate all --yes: %v", err)
+	}
+	if !h.replaced || !h.restarted {
+		t.Fatalf("expected apx replace and restart, got replaced=%v restarted=%v", h.replaced, h.restarted)
+	}
+	wantTools := []string{"registry", "agy", "claude-cli"}
+	if strings.Join(h.updatedTools, ",") != strings.Join(wantTools, ",") {
+		t.Fatalf("updatedTools = %v, want %v", h.updatedTools, wantTools)
+	}
+	if !strings.Contains(h.stdout.String(), "Updated 3/3 tool(s).") {
+		t.Errorf("missing summary in output:\n%s", h.stdout.String())
+	}
+}
+
+func TestRunUpdateToolsOnlyWithFilter(t *testing.T) {
+	h := newUpdateTestHarness("")
+	if err := runUpdate([]string{"tools", "--yes", "--no-registry", "agy"}, h.deps); err != nil {
+		t.Fatalf("runUpdate tools: %v", err)
+	}
+	if h.fetched || h.replaced {
+		t.Fatal("tools mode must not rebuild apx")
+	}
+	if len(h.updatedTools) != 1 || h.updatedTools[0] != "agy" {
+		t.Fatalf("updatedTools = %v, want [agy]", h.updatedTools)
+	}
+}
+
+func TestRunUpdateToolsCheckOnlyDoesNotRun(t *testing.T) {
+	h := newUpdateTestHarness("")
+	if err := runUpdate([]string{"--all", "--check"}, h.deps); err != nil {
+		t.Fatalf("runUpdate --all --check: %v", err)
+	}
+	if h.fetched || h.replaced || len(h.updatedTools) != 0 {
+		t.Fatalf("--check must not modify anything, updatedTools=%v", h.updatedTools)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "Installed CLIs & tools (3):") {
+		t.Errorf("expected tool list in output:\n%s", out)
+	}
+}
+
+func TestRunUpdateToolsContinuesAfterFailure(t *testing.T) {
+	h := newUpdateTestHarness("")
+	h.failToolID = "agy"
+	err := runUpdate([]string{"tools", "--yes"}, h.deps)
+	if err == nil {
+		t.Fatal("expected error when a tool update fails")
+	}
+	if len(h.updatedTools) != 3 {
+		t.Fatalf("expected all 3 tools attempted despite failure, got %v", h.updatedTools)
+	}
+	if !strings.Contains(h.stdout.String(), "Updated 2/3 tool(s).") {
+		t.Errorf("expected partial success summary:\n%s", h.stdout.String())
 	}
 }

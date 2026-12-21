@@ -198,7 +198,8 @@ Usage:
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
   apx agent-guide                 Print compact CLI automation reference for AI agents
-  apx update [--check] [--yes]    Check for updates, rebuild from source, and optionally restart/close old processes
+  apx update [all|tools] [--check] [--yes]
+                                  Update apx, sync ACP registry, and update all installed CLIs/adapters
   apx version                     Print version
 
 Flags (root / serve):
