@@ -917,6 +917,10 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	defer cancel()
 
 	env := checkEnv(acct)
+	// Stop agy.exe from spawning a detached `--bg-updater` child without
+	// CREATE_NO_WINDOW (which flashes visible console/Windows Terminal windows
+	// on Windows). Applied before CustomEnv so users can still override it.
+	env = setEnvVar(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 	agyArgs := []string{"--print", "/usage", "--output-format", "json"}
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)

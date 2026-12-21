@@ -210,6 +210,12 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 		preserveHostCLIConfig(baseEnv, overrides)
 		preserveGHKeyringShim(baseEnv, overrides)
 	}
+	// Stop agy.exe from spawning a detached `--bg-updater` child without
+	// CREATE_NO_WINDOW (which flashes visible console/Windows Terminal windows
+	// on Windows), even when UseHostProfile is true or CustomCommand is set.
+	if acct.Backend == "agy" && !hasEnvKeyFold(overrides, "AGY_CLI_DISABLE_AUTO_UPDATE") {
+		overrides["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+	}
 	overrides["APX_IN_CHILD"] = "1"
 	overrides["APX_CHILD_BACKEND"] = acct.Backend
 	overrides["APX_CHILD_ACCOUNT"] = acct.ID
@@ -221,6 +227,9 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 			continue
 		}
 		if _, replaced := overrides[k]; replaced {
+			continue
+		}
+		if acct.Backend == "agy" && strings.EqualFold(k, "AGY_CLI_DISABLE_AUTO_UPDATE") {
 			continue
 		}
 		switch k {
@@ -436,4 +445,13 @@ func prependPath(pathEnv, dir string) string {
 
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func hasEnvKeyFold(m map[string]string, target string) bool {
+	for k := range m {
+		if strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
 }

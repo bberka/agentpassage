@@ -424,3 +424,26 @@ func TestAppendContinuationCapsHugePartialReply(t *testing.T) {
 		t.Fatalf("AppendContinuation len = %d, expected capped partial reply", len(got))
 	}
 }
+
+func TestSanitizeChildEnvDisablesAgyAutoUpdate(t *testing.T) {
+	acct := config.AccountConfig{ID: "agy-host", Backend: "agy", UseHostProfile: true}
+	got := SanitizeChildEnv([]string{"PATH=/usr/bin", "agy_cli_disable_auto_update=false"}, nil, acct)
+	if v, ok := envLookup(got, "AGY_CLI_DISABLE_AUTO_UPDATE"); !ok || v != "true" {
+		t.Fatalf("AGY_CLI_DISABLE_AUTO_UPDATE = %q (ok=%v), want true", v, ok)
+	}
+	if _, dup := envLookup(got, "agy_cli_disable_auto_update"); dup {
+		t.Fatalf("expected case-variant agy_cli_disable_auto_update to be dropped: %v", got)
+	}
+
+	// Explicit override in extraEnv (e.g. CustomEnv) is respected.
+	overridden := SanitizeChildEnv([]string{"PATH=/usr/bin"}, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=false"}, acct)
+	if v, ok := envLookup(overridden, "AGY_CLI_DISABLE_AUTO_UPDATE"); !ok || v != "false" {
+		t.Fatalf("explicit override AGY_CLI_DISABLE_AUTO_UPDATE = %q (ok=%v), want false", v, ok)
+	}
+
+	// Non-agy backends are untouched.
+	other := SanitizeChildEnv([]string{"PATH=/usr/bin"}, nil, config.AccountConfig{ID: "codex-1", Backend: "codex"})
+	if _, ok := envLookup(other, "AGY_CLI_DISABLE_AUTO_UPDATE"); ok {
+		t.Fatalf("did not expect AGY_CLI_DISABLE_AUTO_UPDATE for non-agy backend")
+	}
+}
