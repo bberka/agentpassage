@@ -95,6 +95,56 @@ func ParseActiveHours(spec string) (*ActiveHoursSchedule, error) {
 	}, nil
 }
 
+// IsDeepSeekModel reports whether a model ID (plain or vendor-prefixed,
+// e.g. "deepseek-chat" or "deepseek/deepseek-v4.1-flash") is a DeepSeek model.
+func IsDeepSeekModel(model string) bool {
+	low := strings.ToLower(strings.TrimSpace(model))
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "deepseek/") || strings.HasPrefix(low, "deepseek-") || low == "deepseek" {
+		return true
+	}
+	if idx := strings.LastIndex(low, "/"); idx >= 0 && idx+1 < len(low) {
+		tail := low[idx+1:]
+		return strings.HasPrefix(tail, "deepseek-") || tail == "deepseek"
+	}
+	return false
+}
+
+// AppliesTo reports whether this schedule restricts a request for upstreamModel
+// on backend. Standard time windows restrict the whole account; "deepseek-off-peak"
+// restricts the whole account for pure DeepSeek accounts, and only DeepSeek models
+// on multi-vendor accounts (such as vercel-token-pass or openrouter).
+func (s *ActiveHoursSchedule) AppliesTo(backend, upstreamModel string) bool {
+	if s == nil {
+		return false
+	}
+	if s.Raw != DeepSeekOffPeakHours || strings.EqualFold(strings.TrimSpace(backend), "deepseek") || strings.TrimSpace(upstreamModel) == "" {
+		return true
+	}
+	return IsDeepSeekModel(upstreamModel)
+}
+
+// BlocksWholeAccount reports whether this schedule blocks every model on acct.
+func (s *ActiveHoursSchedule) BlocksWholeAccount(acct *AccountConfig) bool {
+	if s == nil {
+		return false
+	}
+	if s.Raw != DeepSeekOffPeakHours || acct == nil || strings.EqualFold(strings.TrimSpace(acct.Backend), "deepseek") {
+		return true
+	}
+	if len(acct.Models) == 0 {
+		return false
+	}
+	for _, m := range acct.Models {
+		if !IsDeepSeekModel(m) {
+			return false
+		}
+	}
+	return true
+}
+
 // IsActive reports whether now falls inside any configured window.
 // A nil schedule is always active.
 func (s *ActiveHoursSchedule) IsActive(now time.Time) bool {
