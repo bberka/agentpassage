@@ -331,7 +331,9 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		} `json:"cost"`
 		// OpenRouter says which request fields each model honors.
 		SupportedParameters []string `json:"supported_parameters"`
-		Go                  *struct {
+		// Vercel AI Gateway reports reasoning levels in reasoning_options.
+		ReasoningOptions []reasoningOption `json:"reasoning_options"`
+		Go               *struct {
 			Training bool `json:"training"`
 		} `json:"go"`
 	}
@@ -350,6 +352,9 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 	seen := make(map[string]bool)
 	add := func(m listed, id string) {
 		if id == "" || seen[id] {
+			return
+		}
+		if preset.DefaultModelsOnly && !slices.Contains(preset.DefaultModels, id) {
 			return
 		}
 		// A provider that types its list gets its chat models, plus any model it
@@ -397,11 +402,17 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 			} `json:"reasoning"`
 		}
 		// Any other shape means the list names no reasoning levels.
+		efforts := []string(nil)
 		if json.Unmarshal(m.Capabilities, &caps) == nil && len(caps.Reasoning.Effort) > 0 {
+			efforts = caps.Reasoning.Effort
+		} else if parsed := parseReasoningOptions(m.ReasoningOptions); len(parsed) > 0 {
+			efforts = parsed
+		}
+		if len(efforts) > 0 {
 			if res.Efforts == nil {
 				res.Efforts = make(map[string][]string)
 			}
-			res.Efforts[id] = caps.Reasoning.Effort
+			res.Efforts[id] = efforts
 		}
 	}
 	for _, m := range parsed.Data {
@@ -412,6 +423,40 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 	}
 	sort.Strings(res.Models)
 	return res, nil
+}
+
+type reasoningOption struct {
+	Type   string          `json:"type"`
+	Values json.RawMessage `json:"values"`
+}
+
+// parseReasoningOptions extracts reasoning effort levels from Vercel AI
+// Gateway's reasoning_options entries, where values may be a JSON string array
+// or a space-separated string.
+func parseReasoningOptions(opts []reasoningOption) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, opt := range opts {
+		if !strings.EqualFold(strings.TrimSpace(opt.Type), "effort") || len(opt.Values) == 0 {
+			continue
+		}
+		var raw []string
+		if err := json.Unmarshal(opt.Values, &raw); err != nil {
+			var joined string
+			if err2 := json.Unmarshal(opt.Values, &joined); err2 == nil {
+				raw = strings.Fields(joined)
+			}
+		}
+		for _, v := range raw {
+			v = strings.ToLower(strings.TrimSpace(v))
+			if v == "" || v == "none" || v == "off" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // presetEfforts returns the reasoning levels a preset gives a model when the

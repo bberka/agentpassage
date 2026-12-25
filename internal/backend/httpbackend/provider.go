@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -71,6 +72,16 @@ func (c *Client) checkKey(ctx context.Context, acct config.AccountConfig, apiKey
 		return sendError(acct, err)
 	}
 	defer resp.Body.Close()
+	if p.KeyCheckAllow403 && resp.StatusCode == http.StatusForbidden {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			return &backend.BackendError{Kind: backend.ErrKindTransient, Message: readErr.Error(), Cause: readErr}
+		}
+		if backend.ClassifyHTTPStatus(resp.StatusCode, string(body)) == backend.ErrKindRestricted {
+			return makeHTTPError(resp, body)
+		}
+		return nil
+	}
 	_, err = readBody(resp, 1<<20)
 	return err
 }

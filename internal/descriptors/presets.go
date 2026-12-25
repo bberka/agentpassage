@@ -32,9 +32,16 @@ type ProviderPreset struct {
 	// KeyCheckURL is an endpoint that answers 2xx only for a valid key, for a
 	// provider whose model list is public. It is resolved like ModelsURL.
 	KeyCheckURL string `json:"key_check_url,omitempty"`
+	// KeyCheckAllow403 treats a non-restricted HTTP 403 on KeyCheckURL as valid
+	// authentication (for keys scoped away from team billing/credits endpoints,
+	// such as Vercel Token Pass-scoped keys on /v1/credits).
+	KeyCheckAllow403 bool `json:"key_check_allow_403,omitempty"`
 	// ModelType is set when the provider's list gives each model a "type". Only
 	// models of this type are listed, with the list's names and reasoning levels.
 	ModelType string `json:"model_type,omitempty"`
+	// DefaultModelsOnly restricts discovered models to DefaultModels. Used for
+	// plans whose provider catalog lists many models the plan does not cover.
+	DefaultModelsOnly bool `json:"default_models_only,omitempty"`
 	// ModelEfforts gives reasoning levels per model ID for a provider whose list
 	// names none. A key may be an exact ID, a glob such as "gpt-5*", or "*" for
 	// every other model, except those in NoEfforts.
@@ -175,6 +182,29 @@ func presetList() []ProviderPreset {
 			OwnUserAgent:  true,
 			Subscription:  true,
 			Warning:       "monitored; keep failover",
+		},
+		{
+			// Checked against vercel.com/docs/ai-gateway/token-pass and
+			// https://ai-gateway.vercel.sh/v1/models on 2026-12-25.
+			ID:        "vercel-token-pass",
+			Name:      "Vercel Token Pass",
+			BaseURL:   "https://ai-gateway.vercel.sh/v1",
+			AuthStyle: config.AuthBearer,
+			DefaultModels: []string{
+				"amazon/ergo-1.0",
+				"deepseek/deepseek-v4.1-flash",
+				"deepseek/deepseek-v4.1-flash-1017",
+				"deepseek/deepseek-v4.1-flash-1214",
+				"moonshotai/kimi-k3",
+				"moonshotai/kimi-k3.1-pro",
+				"zai/glm-5.3",
+				"zai/glm-5.3-flash",
+			},
+			KeyCheckURL:       "credits",
+			KeyCheckAllow403:  true,
+			ModelType:         "language",
+			DefaultModelsOnly: true,
+			Subscription:      true,
 		},
 		{
 			ID:        "openai",

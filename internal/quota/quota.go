@@ -537,6 +537,23 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 		} else {
 			q.Source = "local-tracked"
 		}
+	case "vercel-token-pass":
+		if acct.Kind == config.KindAPIKey && secretKey != "" {
+			live, err := fetchVercelQuota(ctx, acct, secretKey)
+			if err != nil {
+				q.Source = "local-tracked"
+				q.Error = err.Error()
+			} else {
+				q = live
+				q.AccountID = acct.ID
+				q.AccountName = acct.Backend + "/" + acct.Name
+				q.Backend = acct.Backend
+				q.Kind = acct.Kind
+				q.CheckedAt = time.Now()
+			}
+		} else {
+			q.Source = "local-tracked"
+		}
 	default:
 		q.Source = "local-tracked"
 	}

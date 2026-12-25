@@ -237,6 +237,10 @@ func ClassifyHTTPStatus(status int, body string) ErrorKind {
 	// 402 is an account that is out of credit, which another account may cover.
 	case status == 402 || status == 429:
 		return ErrKindRateLimit
+	case status == 403 && quotaExhausted403Re.MatchString(body):
+		return ErrKindRateLimit
+	case status == 403 && modelScope403Re.MatchString(body):
+		return ErrKindClient
 	case status == 401 || status == 403:
 		return ErrKindAuth
 	case status >= 500:

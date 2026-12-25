@@ -15,7 +15,11 @@ var (
 		`|\b(restricted|suspended|banned|disabled|terminated)\b.{0,80}\bterms of service\b` +
 		`|\bterms of service\b.{0,80}\b(restricted|suspended|banned|disabled|terminated)\b`)
 	rateLimitRe = regexp.MustCompile(`(?i)\b429\b|rate.?limit|too many requests|quota|(usage|weekly|daily|hourly|5[- ]?hour) limit|resource.?exhausted|out of (quota|usage|credits)`)
-	signedOutRe = regexp.MustCompile(`(?i)\b40[13]\b|unauthenticated|unauthori[sz]ed|not (logged|signed) in` +
+	// Some flat-rate plans (e.g. Vercel Token Pass) return HTTP 403 rather than
+	// 429/402 when a scoped key exhausts its allowance or requests an unsupported model.
+	quotaExhausted403Re = regexp.MustCompile(`(?i)(token.?pass|allowance|credits?).{0,40}(used up|exhausted|depleted|exceeded|limit)|out of (quota|usage|credits)`)
+	modelScope403Re     = regexp.MustCompile(`(?i)can only be used with token.?pass models|not (available|supported|allowed) (on|for|with) token.?pass`)
+	signedOutRe         = regexp.MustCompile(`(?i)\b40[13]\b|unauthenticated|unauthori[sz]ed|not (logged|signed) in` +
 		`|(log|sign)[ -]?in required|please (log|sign) ?in|authentication.?(required|failed|error|fails)` +
 		`|invalid.{0,20}(api.?key|credentials|auth\w*|access token|refresh token)|(token|session|credentials?) (has |have |is )?(expired|revoked)` +
 		`|auth_required`)
