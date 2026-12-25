@@ -163,13 +163,46 @@ func TestOpenCodeGoPreset(t *testing.T) {
 	}
 }
 
+// Vercel Token Pass is a flat-rate subscription on Vercel AI Gateway whose
+// public /v1/models catalog holds hundreds of non-Token-Pass models.
+func TestVercelTokenPassPreset(t *testing.T) {
+	p := presetByID(t, "vercel-token-pass")
+	if p.Name != "Vercel Token Pass" || p.AuthStyle != config.AuthBearer || p.KeyOptional {
+		t.Errorf("preset = %+v, want Vercel Token Pass with a required bearer key", p)
+	}
+	if p.BaseURL != "https://ai-gateway.vercel.sh/v1" {
+		t.Errorf("BaseURL = %q", p.BaseURL)
+	}
+	if p.KeyCheckURL != "credits" || !p.KeyCheckAllow403 {
+		t.Errorf("KeyCheckURL = %q KeyCheckAllow403 = %v, want credits and true", p.KeyCheckURL, p.KeyCheckAllow403)
+	}
+	if p.ModelType != "language" || !p.DefaultModelsOnly {
+		t.Errorf("ModelType = %q DefaultModelsOnly = %v, want language and true", p.ModelType, p.DefaultModelsOnly)
+	}
+	if !p.Subscription {
+		t.Errorf("vercel-token-pass should be marked Subscription")
+	}
+	if len(p.DefaultModels) == 0 {
+		t.Errorf("vercel-token-pass should list featured DefaultModels")
+	}
+	if p.BackendID() != "vercel-token-pass" {
+		t.Errorf("BackendID = %q", p.BackendID())
+	}
+}
+
 // Only OpenCode Go asks for a session header, its own user agent, or another model list.
 func TestOnlyOpenCodeGoChangesWhatIsSent(t *testing.T) {
 	for _, p := range BuiltInPresets() {
 		if p.ID == "opencode-go" {
 			continue
 		}
-		if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" || p.KeyCheckURL != "" || p.ModelType != "" || p.Subscription {
+		if p.ID == "vercel-token-pass" {
+			if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" {
+				t.Errorf("%s: unexpected request customization: %+v", p.ID, p)
+			}
+			continue
+		}
+		if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" || p.KeyCheckURL != "" || p.KeyCheckAllow403 || p.ModelType != "" || p.DefaultModelsOnly || p.Subscription {
 			t.Errorf("%s: requests to it would change: %+v", p.ID, p)
 		}
 	}
@@ -186,6 +219,7 @@ func TestIsSubscription(t *testing.T) {
 		{config.AccountConfig{Kind: config.KindACP, Backend: "opencode"}, true},
 		{config.AccountConfig{Kind: config.KindCLI, Backend: "claude"}, true},
 		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "opencode-go"}, true},
+		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "vercel-token-pass"}, true},
 		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "openrouter"}, false},
 		{config.AccountConfig{Kind: config.KindAPIKey, Backend: "my-own-proxy"}, false},
 	} {

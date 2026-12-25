@@ -63,3 +63,44 @@ func TestParseResetDurationSeconds(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyHTTPStatusVercelTokenPass(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   ErrorKind
+	}{
+		{
+			name:   "token pass allowance exhausted",
+			status: 403,
+			body:   `{"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}`,
+			want:   ErrKindRateLimit,
+		},
+		{
+			name:   "token pass non-featured model",
+			status: 403,
+			body:   `{"error":{"message":"This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.","type":"no_providers_available"}}`,
+			want:   ErrKindClient,
+		},
+		{
+			name:   "generic 403 remains auth",
+			status: 403,
+			body:   `{"error":{"message":"Forbidden.","type":"access_denied"}}`,
+			want:   ErrKindAuth,
+		},
+		{
+			name:   "suspended account remains restricted",
+			status: 403,
+			body:   `{"error":{"message":"Account suspended for terms of service violation"}}`,
+			want:   ErrKindRestricted,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClassifyHTTPStatus(tc.status, tc.body); got != tc.want {
+				t.Errorf("ClassifyHTTPStatus(%d, %q) = %q, want %q", tc.status, tc.body, got, tc.want)
+			}
+		})
+	}
+}

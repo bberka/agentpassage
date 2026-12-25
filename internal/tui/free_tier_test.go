@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -71,8 +72,8 @@ func TestAddPickerMarksFreeTierRowsAndWarnsOnTraining(t *testing.T) {
 			t.Fatalf("%s: no picker row visible", p.ID)
 		}
 		if p.FreeTier == nil {
-			if strings.Contains(row, "Free tier") || strings.Contains(row, "Warning:") != p.Subscription {
-				t.Errorf("%s: paid row marked free: %q", p.ID, row)
+			if strings.Contains(row, "Free tier") || strings.Contains(row, "Warning:") != (p.Warning != "") {
+				t.Errorf("%s: paid row marked free or wrong warning: %q", p.ID, row)
 			}
 			continue
 		}
@@ -227,8 +228,13 @@ func TestAddPickerOpenCodeGoRow(t *testing.T) {
 	}
 
 	app.addSearch.SetValue("subscription")
-	if got := app.filteredAddPresets(); len(got) != 1 || got[0].ID != "opencode-go" {
-		t.Errorf("search for subscription = %v", got)
+	got := app.filteredAddPresets()
+	var ids []string
+	for _, item := range got {
+		ids = append(ids, item.ID)
+	}
+	if !slices.Equal(ids, []string{"opencode-go", "vercel-token-pass"}) {
+		t.Errorf("search for subscription = %v, want [opencode-go vercel-token-pass]", ids)
 	}
 
 	cfg := app.srv.Config()

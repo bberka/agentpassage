@@ -591,7 +591,7 @@ func cmdAdd(args []string) error {
 
 	if *backendID == "" {
 		if *kind == config.KindAPIKey {
-			*backendID = prompt("Provider preset (deepseek, openrouter, openai, anthropic, google, groq, opencode-go, ollama, custom)", "deepseek")
+			*backendID = prompt("Provider preset (deepseek, openrouter, openai, anthropic, google, groq, opencode-go, vercel-token-pass, ollama, custom)", "deepseek")
 		} else if *kind == config.KindCLI {
 			*backendID = prompt("Direct CLI (claude, codex, agy, opencode, gemini, grok, cursor, custom-cli)", "claude")
 		} else {

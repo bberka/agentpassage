@@ -34,7 +34,8 @@ var brandNames = map[string]string{
 	"moonshot": "Moonshot AI", "moonshotai": "Moonshot AI", "nvidia": "NVIDIA", "ollama": "Ollama",
 	"ollama-cloud": "Ollama Cloud", "openai": "OpenAI", "openrouter": "OpenRouter",
 	"perplexity": "Perplexity", "qwen": "Qwen", "tencent": "Tencent", "together": "Together AI",
-	"togetherai": "Together AI", "venice": "Venice", "vercel": "Vercel", "vllm": "vLLM",
+	"togetherai": "Together AI", "venice": "Venice", "vercel": "Vercel",
+	"vercel-token-pass": "Vercel Token Pass", "vllm": "vLLM",
 	"x-ai": "xAI", "xai": "xAI", "xiaomi": "Xiaomi", "z-ai": "Z.AI", "zai": "Z.AI",
 	"zai-org": "Z.AI", "zhipuai": "Zhipu AI",
 

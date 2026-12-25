@@ -96,6 +96,7 @@ export const ECOSYSTEM_ITEMS: EcoItem[] = [
   { id: "kilo", cat: "http", name: "Kilo Gateway", meta: "kilo", icon: acp("kilo", "#FACC15") },
   { id: "kilo-free", cat: "http", name: "Kilo Free", meta: "kilo-free", icon: acp("kilo", "#34D399") },
   { id: "opencode-go", cat: "http", name: "OpenCode Go", meta: "opencode-go", icon: acp("opencode", "#38BDF8") },
+  { id: "vercel-token-pass", cat: "http", name: "Vercel Token Pass", meta: "vercel-token-pass", icon: si("vercel", "E6EDF3") },
   { id: "openai", cat: "http", name: "OpenAI", meta: "openai", icon: acp("codex-acp", "#10A37F") },
   { id: "anthropic", cat: "http", name: "Anthropic", meta: "anthropic", icon: si("anthropic", "D97757") },
   { id: "google", cat: "http", name: "Google AI Studio", meta: "google", icon: si("googlegemini", "8E75B2") },
