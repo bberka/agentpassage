@@ -510,8 +510,15 @@ func TestAccountWideAgentKeepsDefaultAndLabelAliasEfforts(t *testing.T) {
 			t.Fatalf("bridge.Serve(%s) failed: %v", modelID, err)
 		}
 		var resp map[string]any
-		if err := json.Unmarshal(bytes.TrimSpace(bOut.Bytes()), &resp); err != nil {
-			t.Fatalf("decode bridge response for %s: %v (%s)", modelID, err, bOut.String())
+		for line := range strings.SplitSeq(strings.TrimSpace(bOut.String()), "\n") {
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil && m["id"] == float64(3) {
+				resp = m
+				break
+			}
+		}
+		if resp == nil {
+			t.Fatalf("missing bridge response for %s (%s)", modelID, bOut.String())
 		}
 		resObj := resp["result"].(map[string]any)
 		var gotVals []string

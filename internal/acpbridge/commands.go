@@ -88,11 +88,12 @@ func (s *Server) commandReceiver(bs *bridgeSession, notify func(string, any)) fu
 		hasModel := bs.model != ""
 		s.sessMu.Unlock()
 		bs.cmdMu.Lock()
-		defer bs.cmdMu.Unlock()
 		if model != bs.cmdModel {
+			bs.cmdMu.Unlock()
 			return
 		}
 		bs.commands = list
+		bs.cmdMu.Unlock()
 		sendCommands(notify, bs.id, list, s.gw.UserSkills(cwd), hasModel)
 	}
 }
@@ -164,8 +165,9 @@ func (s *Server) sendSkillsIfNoCommands(bs *bridgeSession, gen int, notify func(
 	hasModel := bs.model != ""
 	s.sessMu.Unlock()
 	bs.cmdMu.Lock()
-	defer bs.cmdMu.Unlock()
-	if gen != bs.cmdModel || len(bs.commands) > 0 {
+	skip := gen != bs.cmdModel || len(bs.commands) > 0
+	bs.cmdMu.Unlock()
+	if skip {
 		return
 	}
 	found := s.gw.UserSkills(cwd)

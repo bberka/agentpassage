@@ -23,7 +23,29 @@ func runBridgeInteractive(t *testing.T, gw *gateway.Server, fn func(send func(st
 	runBridge(t, New(gw), fn)
 }
 
+func runBridgeInteractiveRaw(t *testing.T, gw *gateway.Server, fn func(send func(string), readLine func() map[string]any)) {
+	t.Helper()
+	runBridgeWithFilter(t, New(gw), false, fn)
+}
+
 func runBridge(t *testing.T, bridge *Server, fn func(send func(string), readLine func() map[string]any)) {
+	t.Helper()
+	runBridgeWithFilter(t, bridge, true, fn)
+}
+
+func isAvailableCommandsUpdate(m map[string]any) bool {
+	if m["method"] != "session/update" {
+		return false
+	}
+	params, ok := m["params"].(map[string]any)
+	if !ok {
+		return false
+	}
+	upd, ok := params["update"].(map[string]any)
+	return ok && upd["sessionUpdate"] == "available_commands_update"
+}
+
+func runBridgeWithFilter(t *testing.T, bridge *Server, skipAvailableCommands bool, fn func(send func(string), readLine func() map[string]any)) {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -34,26 +56,50 @@ func runBridge(t *testing.T, bridge *Server, fn func(send func(string), readLine
 		_ = outW.Close()
 	}()
 
-	sc := bufio.NewScanner(outR)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	lines := make(chan map[string]any, 64)
+	scanErr := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				scanErr <- fmt.Errorf("invalid JSON-RPC line %q: %w", sc.Text(), err)
+				_, _ = io.Copy(io.Discard, outR)
+				close(lines)
+				return
+			}
+			lines <- m
+		}
+		scanErr <- sc.Err()
+		close(lines)
+	}()
+
 	send := func(line string) {
 		if _, err := io.WriteString(inW, line+"\n"); err != nil {
 			t.Fatalf("write rpc line: %v", err)
 		}
 	}
 	readLine := func() map[string]any {
-		if !sc.Scan() {
-			t.Fatalf("unexpected EOF reading bridge output (err=%v)", sc.Err())
+		for {
+			m, ok := <-lines
+			if !ok {
+				t.Fatalf("unexpected EOF reading bridge output (err=%v)", <-scanErr)
+			}
+			if skipAvailableCommands && isAvailableCommandsUpdate(m) {
+				continue
+			}
+			return m
 		}
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			t.Fatalf("invalid JSON-RPC line %q: %v", sc.Text(), err)
-		}
-		return m
 	}
 
 	fn(send, readLine)
 	_ = inW.Close()
+	for range lines {
+	}
+	if err := <-scanErr; err != nil {
+		t.Fatalf("read bridge output: %v", err)
+	}
 	if err := <-done; err != nil {
 		t.Fatalf("bridge.Serve failed: %v", err)
 	}
@@ -90,14 +136,24 @@ func TestACPBridgeStdioServerEndToEnd(t *testing.T) {
 	// Send initialize, session/new, set model to b-gemini-4-neon, and prompt over stdio
 	var allOut bytes.Buffer
 	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+		readResp := func(wantID float64) map[string]any {
+			for {
+				m := readLine()
+				raw, _ := json.Marshal(m)
+				allOut.Write(raw)
+				allOut.WriteByte('\n')
+				if id, ok := m["id"].(float64); ok && id == wantID {
+					return m
+				}
+			}
+		}
+
 		send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
-		_ = readLine()
+		_ = readResp(1)
 
 		send(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp"}}`)
-		newRes := readLine()
+		newRes := readResp(2)
 		rawNew, _ := json.Marshal(newRes)
-		allOut.Write(rawNew)
-		allOut.WriteByte('\n')
 		resMap := newRes["result"].(map[string]any)
 		sid, _ := resMap["sessionId"].(string)
 		if sid == "" {
@@ -105,10 +161,8 @@ func TestACPBridgeStdioServerEndToEnd(t *testing.T) {
 		}
 
 		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":%q,"configId":"model","value":"b-gemini-4-neon"}}`, sid))
-		setRes := readLine()
+		setRes := readResp(3)
 		rawSet, _ := json.Marshal(setRes)
-		allOut.Write(rawSet)
-		allOut.WriteByte('\n')
 		res, _ := setRes["result"].(map[string]any)
 		opts, okOpts := res["configOptions"].([]any)
 		if !okOpts || len(opts) == 0 {
@@ -120,15 +174,7 @@ func TestACPBridgeStdioServerEndToEnd(t *testing.T) {
 		}
 
 		send(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"hello"}]}}`, sid))
-		for {
-			m := readLine()
-			raw, _ := json.Marshal(m)
-			allOut.Write(raw)
-			allOut.WriteByte('\n')
-			if id, ok := m["id"].(float64); ok && id == 4 {
-				break
-			}
-		}
+		_ = readResp(4)
 	})
 
 	got := allOut.String()

@@ -84,7 +84,7 @@ func TestAgentCommandsPassThrough(t *testing.T) {
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
 	defer gw.ACP().Close()
 
-	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+	runBridgeInteractiveRaw(t, gw, func(send func(string), readLine func() map[string]any) {
 		// read returns the next update of a kind, or the reply to a request.
 		read := func(want string) map[string]any {
 			for {
@@ -205,7 +205,7 @@ func TestSyntheticCompactSummarizesAndResetsUpstreamSession(t *testing.T) {
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
 	defer gw.ACP().Close()
 
-	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+	runBridgeInteractiveRaw(t, gw, func(send func(string), readLine func() map[string]any) {
 		read := func(want string) map[string]any {
 			for {
 				msg := readLine()
