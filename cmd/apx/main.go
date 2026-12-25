@@ -41,6 +41,7 @@ import (
 func main() {
 	config.PrependPrivateBin()
 	sandbox.MaybeRunHelper()
+	registerProfileSyncHook()
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "apx: %v\n", err)
 		os.Exit(1)
@@ -104,6 +105,8 @@ func run(args []string) error {
 			return cmdRemote(args[1:])
 		case "setup":
 			return cmdSetup(args[1:])
+		case "sync":
+			return cmdSync(args[1:])
 		case "bench":
 			return cmdBench(args[1:])
 		case "decision":
@@ -190,6 +193,7 @@ Usage:
   apx install <tool|all>          Install an ACP agent from the 45+ agent registry
   apx remote                      Show Tailscale Serve & Cloudflare Tunnel setup guide
   apx setup [copy|remote]         Set up this device from an existing apx install
+  apx sync [--check] [--json]     Sync shared rules, settings, and skills across profiles
   apx doctor                      Check CLIs, profiles, storage, and config
   apx registry sync               Fetch latest official ACP Registry JSON
   apx export-env [--shell sh]     Print shell exports for OpenAI/Anthropic clients

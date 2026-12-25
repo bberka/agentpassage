@@ -65,6 +65,28 @@ func TestLoadSaveAndProfileIsolation(t *testing.T) {
 	}
 }
 
+func TestEnsureProfileDirCallsOnProfileCreatedOnlyOnce(t *testing.T) {
+	dir := t.TempDir()
+	prev := OnProfileCreated
+	t.Cleanup(func() { OnProfileCreated = prev })
+
+	var calls []string
+	OnProfileCreated = func(dataDir, backend, profileDir string) {
+		calls = append(calls, backend+":"+profileDir)
+	}
+
+	pdir, err := EnsureProfileDir(dir, "claude", "work")
+	if err != nil {
+		t.Fatalf("first EnsureProfileDir failed: %v", err)
+	}
+	if _, err := EnsureProfileDir(dir, "claude", "work"); err != nil {
+		t.Fatalf("second EnsureProfileDir failed: %v", err)
+	}
+	if len(calls) != 1 || calls[0] != "claude:"+pdir {
+		t.Fatalf("expected 1 hook call for claude:%s, got %v", pdir, calls)
+	}
+}
+
 func TestPaceModeRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Default()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -230,8 +231,12 @@ func shared(off, sources []string) ([]string, error) {
 // Share links each skill found in the source folders into dir, except the ones
 // named in off. The first source with a name wins. Entries already in dir are
 // never replaced, and the only ones removed are links into a source whose skill
-// is gone or switched off.
+// is gone or switched off. If dir itself is already a symlink or junction to
+// one of sources, Share leaves it untouched so it never mutates a source dir.
 func Share(dir string, off []string, sources ...string) error {
+	if isLinkToSource(dir, sources) {
+		return nil
+	}
 	if err := prune(dir, off, sources); err != nil {
 		return err
 	}
@@ -252,6 +257,17 @@ func Share(dir string, off []string, sources ...string) error {
 	return readErr
 }
 
+func isLinkToSource(dir string, sources []string) bool {
+	target, err := os.Readlink(dir)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(dir), target)
+	}
+	return containsPath(sources, target)
+}
+
 func prune(dir string, off, sources []string) error {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -263,7 +279,13 @@ func prune(dir string, off, sources []string) error {
 	for _, e := range entries {
 		link := filepath.Join(dir, e.Name())
 		target, err := os.Readlink(link)
-		if err != nil || !slices.Contains(sources, filepath.Dir(target)) {
+		if err != nil {
+			continue
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		if !containsPath(sources, filepath.Dir(target)) {
 			continue
 		}
 		sk, ok := read(filepath.Join(target, "SKILL.md"), filepath.Base(target))
@@ -275,4 +297,27 @@ func prune(dir string, off, sources []string) error {
 		}
 	}
 	return nil
+}
+
+func containsPath(paths []string, target string) bool {
+	normTarget := normalizePath(target)
+	for _, p := range paths {
+		if samePath(p, normTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizePath(p string) string {
+	p = strings.TrimPrefix(p, `\\?\`)
+	return filepath.Clean(p)
+}
+
+func samePath(a, b string) bool {
+	na, nb := normalizePath(a), normalizePath(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
 }

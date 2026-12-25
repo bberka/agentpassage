@@ -171,3 +171,23 @@ func TestSharedFoldersListsWhatShareWithProfileLinks(t *testing.T) {
 		t.Errorf("linked = %v, want the shared folders %v", linked, want)
 	}
 }
+
+func TestShareSkipsWhenDirIsSymlinkToSource(t *testing.T) {
+	home, profile := t.TempDir(), t.TempDir()
+	own := filepath.Join(home, ".claude", "skills")
+	common := filepath.Join(home, ".agents", "skills")
+	write(t, filepath.Join(own, "only-claude", "SKILL.md"), "own")
+	write(t, filepath.Join(common, "shared", "SKILL.md"), "common")
+
+	profileSkills := filepath.Join(profile, "skills")
+	if err := os.Symlink(common, profileSkills); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+
+	if err := Share(profileSkills, nil, own, common); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(common, "only-claude")); !os.IsNotExist(err) {
+		t.Fatalf("Share mutated source dir %s via symlinked profile dir", common)
+	}
+}

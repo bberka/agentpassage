@@ -1277,13 +1277,23 @@ func ProfileDir(dataDir, backend, accountName string) (string, error) {
 	return target, nil
 }
 
+// OnProfileCreated, if non-nil, is called by EnsureProfileDir when a profile
+// directory is newly created. Registered by the apx binary so new profiles
+// automatically inherit shared rules, settings, and skills.
+var OnProfileCreated func(dataDir, backend, profileDir string)
+
 func EnsureProfileDir(dataDir, backend, accountName string) (string, error) {
 	dir, err := ProfileDir(dataDir, backend, accountName)
 	if err != nil {
 		return "", err
 	}
+	_, statErr := os.Stat(dir)
+	existed := statErr == nil
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create profile dir: %w", err)
+	}
+	if !existed && OnProfileCreated != nil {
+		OnProfileCreated(dataDir, backend, dir)
 	}
 	return dir, nil
 }
