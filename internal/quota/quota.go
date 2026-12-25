@@ -83,10 +83,11 @@ func ModelFamily(s string) string {
 
 // ModelUsage is the quota state routing weighs for one model on one account.
 type ModelUsage struct {
-	UsedPct   float64   // used % to rank accounts by
-	HasData   bool      // false when the account reports no window for the model
-	Exhausted bool      // a window that meters the model is fully used
-	ResetsAt  time.Time // when the last used-up window resets; zero when unknown
+	UsedPct     float64   // used % to rank accounts by
+	HasData     bool      // false when the account reports no window for the model
+	Exhausted   bool      // a window that meters the model is fully used
+	ResetsAt    time.Time // when the last used-up window resets; zero when unknown
+	NextResetAt time.Time // when the model's quota cycle resets next (prefers weekly/monthly over short windows); zero when unknown
 }
 
 // UsageForModel returns the quota state for a request to upstreamModel.
@@ -100,21 +101,39 @@ func (q AccountQuota) UsageForModel(upstreamModel string, now time.Time) ModelUs
 	rank, all := q.windowsForModel(upstreamModel)
 	var u ModelUsage
 	u.UsedPct, u.HasData = maxUsedPercent(rank...)
+	var longReset, shortReset time.Time
 	for _, w := range all {
-		if w == nil || w.UsedPercent < 99.95 {
+		if w == nil {
 			continue
 		}
 		var reset time.Time
 		if w.ResetsAt != nil && w.ResetsAt.Year() >= 2000 {
 			reset = *w.ResetsAt
-			if !reset.After(now) {
-				continue // already refilled; the next refresh will show it
+			if reset.After(now) {
+				if windowClass(w) != "" {
+					if longReset.IsZero() || reset.Before(longReset) {
+						longReset = reset
+					}
+				} else if shortReset.IsZero() || reset.Before(shortReset) {
+					shortReset = reset
+				}
 			}
+		}
+		if w.UsedPercent < 99.95 {
+			continue
+		}
+		if !reset.IsZero() && !reset.After(now) {
+			continue // already refilled; the next refresh will show it
 		}
 		u.Exhausted = true
 		if reset.After(u.ResetsAt) {
 			u.ResetsAt = reset
 		}
+	}
+	if !longReset.IsZero() {
+		u.NextResetAt = longReset
+	} else {
+		u.NextResetAt = shortReset
 	}
 	return u
 }

@@ -1,5 +1,7 @@
 package pool
 
+import "github.com/bberka/agentpassage/internal/quota"
+
 // CandidateExplanation describes how one candidate account was judged.
 type CandidateExplanation struct {
 	AccountID    string   `json:"account_id"`
@@ -70,6 +72,8 @@ func (m *Manager) Explain(req SelectRequest) Explanation {
 		ex.Why = "every account looks out of quota, so apx tries them anyway (quota data can be a few minutes old)"
 	case len(out.eligible) == 1:
 		ex.Why = "only eligible account"
+	case !out.chosenResetAt.IsZero():
+		ex.Why = "resets soonest (" + quota.FormatResetIn(&out.chosenResetAt, now) + ")"
 	default:
 		ex.Why = "picked by the " + out.strategy + " strategy"
 	}

@@ -478,6 +478,30 @@ func TestUsageForModel(t *testing.T) {
 	if u := agy.UsageForModel("claude-sonnet-5-5", now); u.Exhausted {
 		t.Fatalf("reset window still exhausted: %+v", u)
 	}
+
+	// NextResetAt prefers the longer weekly/monthly cycle over a 5h window,
+	// falls back to short windows when no long cycle exists, and ignores past resets.
+	in2h := now.Add(2 * time.Hour)
+	in1d := now.Add(24 * time.Hour)
+	in5d := now.Add(5 * 24 * time.Hour)
+	agyReset := quota.AccountQuota{Backend: "agy", Groups: []quota.QuotaGroup{
+		{ID: quota.GroupGemini, Primary: win("5h", 40, &in2h), Secondary: win("Weekly", 20, &in5d)},
+		{ID: quota.GroupClaudeGPT, Primary: win("5h", 10, &in2h), Secondary: win("Weekly", 30, &in1d)},
+	}}
+	if u := agyReset.UsageForModel("gemini-4-neon", now); !u.NextResetAt.Equal(in5d) {
+		t.Fatalf("gemini NextResetAt = %v, want %v (weekly over 5h)", u.NextResetAt, in5d)
+	}
+	if u := agyReset.UsageForModel("claude-sonnet-5-5", now); !u.NextResetAt.Equal(in1d) {
+		t.Fatalf("claude-gpt NextResetAt = %v, want %v (weekly over 5h)", u.NextResetAt, in1d)
+	}
+	shortOnly := quota.AccountQuota{Backend: "codex", Primary: win("5h", 10, &in2h)}
+	if u := shortOnly.UsageForModel("gpt-5", now); !u.NextResetAt.Equal(in2h) {
+		t.Fatalf("short-only NextResetAt = %v, want %v", u.NextResetAt, in2h)
+	}
+	pastOnly := quota.AccountQuota{Backend: "codex", Secondary: win("Weekly", 10, &earlier)}
+	if u := pastOnly.UsageForModel("gpt-5", now); !u.NextResetAt.IsZero() {
+		t.Fatalf("past reset NextResetAt = %v, want zero", u.NextResetAt)
+	}
 }
 
 func TestDisabledAccountNotPulledOrReported(t *testing.T) {
