@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -207,12 +209,22 @@ func Install(dataDir string, autoStart bool) (string, error) {
 		return plistPath, nil
 
 	case "windows":
-		tr := WindowsTaskCommand(bin)
-		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", winTaskName, "/TR", tr)).CombinedOutput(); err != nil {
-			return winTaskName, fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
+		taskXML := RenderWindowsTaskXML(bin, autoStart)
+		tmp, err := os.CreateTemp("", "apx-task-*.xml")
+		if err != nil {
+			return winTaskName, fmt.Errorf("create task xml: %w", err)
 		}
-		if !autoStart {
-			_ = procutil.HideWindow(exec.Command("schtasks", "/Change", "/TN", winTaskName, "/DISABLE")).Run()
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		if _, err := tmp.WriteString(taskXML); err != nil {
+			_ = tmp.Close()
+			return winTaskName, fmt.Errorf("write task xml: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return winTaskName, fmt.Errorf("close task xml: %w", err)
+		}
+		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Create", "/F", "/TN", winTaskName, "/XML", tmpName)).CombinedOutput(); err != nil {
+			return winTaskName, fmt.Errorf("schtasks create failed: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		_ = procutil.HideWindow(exec.Command("schtasks", "/Run", "/TN", winTaskName)).Run()
 		return winTaskName, nil
@@ -496,6 +508,66 @@ func Logs(dataDir string, lines int) (string, error) {
 // logon. conhost.exe --headless runs it with no window.
 func WindowsTaskCommand(bin string) string {
 	return fmt.Sprintf(`conhost.exe --headless "%s" serve`, bin)
+}
+
+func xmlEscape(s string) string {
+	var buf bytes.Buffer
+	_ = xml.EscapeText(&buf, []byte(s))
+	return buf.String()
+}
+
+// RenderWindowsTaskXML builds a Task Scheduler 1.2 XML definition that runs
+// apx serve headlessly at logon, never stops on battery or after 72 hours,
+// ignores duplicate starts, and restarts automatically on failure.
+func RenderWindowsTaskXML(bin string, autoStart bool) string {
+	enabled := "true"
+	if !autoStart {
+		enabled = "false"
+	}
+	args := fmt.Sprintf(`--headless "%s" serve`, bin)
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>AgentPassage (apx) local ACP and API-key gateway</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>%s</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>%s</Enabled>
+    <Hidden>true</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>conhost.exe</Command>
+      <Arguments>%s</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`, enabled, enabled, xmlEscape(args))
 }
 
 // stopWindowsGateway ends the gateway the task started. Ending the task stops
