@@ -36,6 +36,30 @@ func (m *Manager) Prepare(ctx context.Context, acct config.AccountConfig, req ba
 	return nil
 }
 
+// DropSession closes and removes any cached upstream session for sessionKey
+// across all workers so the next turn opens a fresh upstream session.
+func (m *Manager) DropSession(sessionKey string) {
+	if sessionKey == "" {
+		return
+	}
+	m.mu.Lock()
+	workers := make([]*worker, 0, len(m.workers))
+	for _, w := range m.workers {
+		workers = append(workers, w)
+	}
+	m.mu.Unlock()
+	for _, w := range workers {
+		w.sessMu.Lock()
+		sess := w.sessions[sessionKey]
+		delete(w.sessions, sessionKey)
+		idle := sess != nil && !sess.busy
+		w.sessMu.Unlock()
+		if idle {
+			w.closeSession(sess)
+		}
+	}
+}
+
 // DropPrepared closes the conversation's sessions that never ran a turn, except
 // on keepAccount. They are left over when the host switches model.
 func (m *Manager) DropPrepared(sessionKey, keepAccount string) {

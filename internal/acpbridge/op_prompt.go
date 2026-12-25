@@ -62,6 +62,9 @@ type promptTurnSpec struct {
 	bs              *bridgeSession
 	msgID           json.RawMessage
 	userText        string
+	userAtts        []backend.Attachment
+	isCompact       bool
+	compactFocus    string
 	histSnap        []backend.Message
 	reqModel        string
 	reqEffort       string
@@ -74,6 +77,17 @@ type promptTurnSpec struct {
 	previousTurn    chan struct{}
 	prepared        chan struct{}
 	turnDone        chan struct{}
+}
+
+func parseCompactCommand(text string) (focus string, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "/compact" {
+		return "", true
+	}
+	if strings.HasPrefix(trimmed, "/compact ") {
+		return strings.TrimSpace(trimmed[len("/compact"):]), true
+	}
+	return "", false
 }
 
 func (b *bridgeServer) handlePrompt(msg rpcMsg) {
@@ -96,13 +110,21 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 		userText += "\n\n" + note
 	}
 
+	compactFocus, isCompact := parseCompactCommand(userText)
+	if len(atts) > 0 {
+		isCompact = false
+		compactFocus = ""
+	}
+
 	b.sessMu.Lock()
 	if bs.model == "" {
 		b.sessMu.Unlock()
 		b.replyErr(msg.ID, -32602, "no model configured in apx; add an account first")
 		return
 	}
-	bs.history = append(bs.history, backend.Message{Role: "user", Content: userText, Attachments: atts})
+	if !isCompact {
+		bs.history = append(bs.history, backend.Message{Role: "user", Content: userText, Attachments: atts})
+	}
 	histSnap := append([]backend.Message(nil), bs.history...)
 	reqModel := bs.model
 	reqEffort := bs.effort
@@ -134,6 +156,9 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 		bs:              bs,
 		msgID:           msgID,
 		userText:        userText,
+		userAtts:        atts,
+		isCompact:       isCompact,
+		compactFocus:    compactFocus,
 		histSnap:        histSnap,
 		reqModel:        reqModel,
 		reqEffort:       reqEffort,
@@ -301,6 +326,17 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 		return
 	}
 
+	if spec.isCompact {
+		if !b.hasNativeCommand(bs, "compact") {
+			b.runSyntheticCompact(promptCtx, spec)
+			return
+		}
+		b.sessMu.Lock()
+		bs.history = append(bs.history, backend.Message{Role: "user", Content: spec.userText, Attachments: spec.userAtts})
+		spec.histSnap = append([]backend.Message(nil), bs.history...)
+		b.sessMu.Unlock()
+	}
+
 	b.sessMu.Lock()
 	resume := bs.agentSession
 	b.sessMu.Unlock()
@@ -448,6 +484,138 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	b.sessMu.Unlock()
 	b.saveSession(bs)
 	b.replyOK(spec.msgID, map[string]any{"stopReason": stopReason})
+}
+
+const syntheticCompactPrompt = "Summarize the conversation so far so a fresh session can continue seamlessly. " +
+	"Include the user's goal, key decisions, files read or modified, commands or tests run, " +
+	"current state, and any pending work. Be concise and factual. Do not call any tools."
+
+func (b *bridgeServer) runSyntheticCompact(promptCtx context.Context, spec promptTurnSpec) {
+	bs := spec.bs
+	emitText := func(text string) {
+		if text == "" {
+			return
+		}
+		b.notify("session/update", map[string]any{
+			"sessionId": bs.id,
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content": map[string]any{
+					"type": "text",
+					"text": text,
+				},
+			},
+		})
+	}
+
+	if len(spec.histSnap) == 0 {
+		emitText("Nothing to compact yet.")
+		b.replyOK(spec.msgID, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+
+	prompt := syntheticCompactPrompt
+	if spec.compactFocus != "" {
+		prompt += "\n\nFocus especially on: " + spec.compactFocus
+	}
+
+	b.sessMu.Lock()
+	resume := bs.agentSession
+	b.sessMu.Unlock()
+
+	msgs := make([]backend.Message, 0, len(spec.histSnap)+1)
+	msgs = append(msgs, spec.histSnap...)
+	msgs = append(msgs, backend.Message{Role: "user", Content: prompt})
+
+	var summarySB strings.Builder
+	cb := func(ch backend.StreamChunk) error {
+		if ch.Delta != "" {
+			summarySB.WriteString(ch.Delta)
+		}
+		return nil
+	}
+
+	var err error
+	if b.apiKeyOnly(spec.reqModel) {
+		if harnessAcct, harnessModel, ok := b.resolveAPIKeyHarness(spec.reqModel, spec.permMode); ok {
+			err = b.gw.ACP().Stream(promptCtx, harnessAcct, backend.ChatRequest{
+				Model:                  spec.reqModel,
+				UpstreamModel:          harnessModel,
+				ReasoningEffort:        spec.reqEffort,
+				PermissionMode:         spec.permMode,
+				HostDecidesPermissions: spec.permMode == "",
+				ACPMode:                spec.upstreamACPMode,
+				PermissionHandler:      spec.permHandler,
+				MCPServers:             spec.reqMCP,
+				HostTools:              b.hostTools(),
+				OnCommands:             spec.onCommands,
+				ResumeSession:          resume,
+				Messages:               msgs,
+				Stream:                 true,
+				SessionKey:             bs.id,
+				Conversation:           bs.id,
+				Cwd:                    spec.reqCwd,
+			}, cb)
+		} else {
+			_, err = b.gw.StreamDirect(promptCtx, backend.ChatRequest{
+				Model:           spec.reqModel,
+				ReasoningEffort: spec.reqEffort,
+				Messages:        msgs,
+				Stream:          true,
+				SessionKey:      bs.id,
+				Conversation:    bs.id,
+				Cwd:             spec.reqCwd,
+			}, cb)
+		}
+	} else {
+		_, err = b.gw.StreamDirect(promptCtx, backend.ChatRequest{
+			Model:                  spec.reqModel,
+			ReasoningEffort:        spec.reqEffort,
+			PermissionMode:         spec.permMode,
+			HostDecidesPermissions: spec.permMode == "",
+			ACPMode:                spec.upstreamACPMode,
+			PermissionHandler:      spec.permHandler,
+			MCPServers:             spec.reqMCP,
+			HostTools:              b.hostTools(),
+			OnCommands:             spec.onCommands,
+			ResumeSession:          resume,
+			Messages:               msgs,
+			Stream:                 true,
+			SessionKey:             bs.id,
+			Conversation:           bs.id,
+			Cwd:                    spec.reqCwd,
+		}, cb)
+	}
+
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(promptCtx.Err(), context.Canceled) {
+			b.replyOK(spec.msgID, map[string]any{"stopReason": "cancelled"})
+			return
+		}
+		b.replyErr(spec.msgID, -32000, "compact failed: "+err.Error())
+		return
+	}
+
+	summary := strings.TrimSpace(summarySB.String())
+	if summary == "" {
+		b.replyErr(spec.msgID, -32000, "compact returned an empty summary")
+		return
+	}
+
+	b.sessMu.Lock()
+	bs.history = []backend.Message{
+		{Role: "user", Content: "[Compacted conversation context from earlier in this thread]\n\n" + summary},
+		{Role: "assistant", Content: "Understood. I have the compacted context and am ready to continue."},
+	}
+	bs.agentSession = nil
+	bs.updatedAt = time.Now()
+	b.sessMu.Unlock()
+
+	b.gw.DropAgentSession(bs.id)
+	b.saveSession(bs)
+
+	emitText("Context compacted.\n\n" + summary)
+	b.replyOK(spec.msgID, map[string]any{"stopReason": "end_turn"})
 }
 
 func (b *bridgeServer) runAPIKeyToolLoop(

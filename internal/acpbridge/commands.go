@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,13 +12,49 @@ import (
 	"github.com/bberka/agentpassage/internal/skills"
 )
 
+// syntheticCompactCommand is advertised when the active model's upstream does
+// not offer its own /compact command, so hosts such as T3 Code can still run
+// /compact through apx's summarize-and-reset path.
+func syntheticCompactCommand() map[string]any {
+	return map[string]any{
+		"name":        "compact",
+		"description": "Compact conversation context",
+		"input":       map[string]any{"hint": "optional focus"},
+	}
+}
+
+func hasCommandInList(list []map[string]any, name string) bool {
+	for _, c := range list {
+		raw, _ := c["name"].(string)
+		if strings.TrimPrefix(strings.TrimSpace(raw), "/") == name {
+			return true
+		}
+	}
+	return false
+}
+
+// hasNativeCommand reports whether the current model's upstream ACP agent
+// advertised the given slash command natively.
+func (s *Server) hasNativeCommand(bs *bridgeSession, name string) bool {
+	bs.cmdMu.Lock()
+	defer bs.cmdMu.Unlock()
+	return hasCommandInList(bs.commands, name)
+}
+
 // sendCommands lists to the host the agent's own slash commands as the agent
-// sent them, followed by the user's and project's skills. Hosts such as T3 Code
-// read a command whose name starts with "$" as a skill.
-func sendCommands(notify func(string, any), sessionID string, native []map[string]any, found []skills.Skill) {
-	commands := make([]map[string]any, 0, len(native)+len(found))
-	taken := make(map[any]bool, len(native))
+// sent them, followed by a synthetic /compact when includeSyntheticCompact is
+// true and the agent did not list one, followed by the user's and project's
+// skills. Hosts such as T3 Code read a command whose name starts with "$" as a
+// skill.
+func sendCommands(notify func(string, any), sessionID string, native []map[string]any, found []skills.Skill, includeSyntheticCompact bool) {
+	commands := make([]map[string]any, 0, len(native)+len(found)+1)
+	taken := make(map[any]bool, len(native)+1)
 	for _, c := range native {
+		commands = append(commands, c)
+		taken[c["name"]] = true
+	}
+	if includeSyntheticCompact && !hasCommandInList(native, "compact") {
+		c := syntheticCompactCommand()
 		commands = append(commands, c)
 		taken[c["name"]] = true
 	}
@@ -48,6 +85,7 @@ func (s *Server) commandReceiver(bs *bridgeSession, notify func(string, any)) fu
 		}
 		s.sessMu.Lock()
 		cwd := bs.cwd
+		hasModel := bs.model != ""
 		s.sessMu.Unlock()
 		bs.cmdMu.Lock()
 		defer bs.cmdMu.Unlock()
@@ -55,7 +93,7 @@ func (s *Server) commandReceiver(bs *bridgeSession, notify func(string, any)) fu
 			return
 		}
 		bs.commands = list
-		sendCommands(notify, bs.id, list, s.gw.UserSkills(cwd))
+		sendCommands(notify, bs.id, list, s.gw.UserSkills(cwd), hasModel)
 	}
 }
 
@@ -117,16 +155,21 @@ func (s *Server) prepareSession(ctx context.Context, wg *sync.WaitGroup, bs *bri
 	}()
 }
 
-// sendSkillsIfNoCommands lists the skills alone when the model of generation
-// gen gave the host no command list. Hosts that look for /compact in the first
-// list they get would otherwise stop at a list of skills.
+// sendSkillsIfNoCommands lists synthetic /compact (when a model is selected)
+// and skills when the model of generation gen gave the host no command list.
+// Hosts that look for /compact in the first list they get would otherwise stop
+// at a list of skills.
 func (s *Server) sendSkillsIfNoCommands(bs *bridgeSession, gen int, notify func(string, any), cwd string) {
+	s.sessMu.Lock()
+	hasModel := bs.model != ""
+	s.sessMu.Unlock()
 	bs.cmdMu.Lock()
 	defer bs.cmdMu.Unlock()
 	if gen != bs.cmdModel || len(bs.commands) > 0 {
 		return
 	}
-	if found := s.gw.UserSkills(cwd); len(found) > 0 {
-		sendCommands(notify, bs.id, nil, found)
+	found := s.gw.UserSkills(cwd)
+	if len(found) > 0 || hasModel {
+		sendCommands(notify, bs.id, nil, found, hasModel)
 	}
 }
