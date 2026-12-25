@@ -133,6 +133,27 @@ func TestAutoCompactSettings(t *testing.T) {
 	if got := findRow("Auto-Compact Idle").value; got != "90s idle" {
 		t.Fatalf("Auto-Compact Idle display = %q, want 90s idle", got)
 	}
+	for _, tc := range []struct {
+		in      string
+		wantSec int
+		wantRow string
+	}{
+		{"55m", 3300, "55m idle"},
+		{"1h", 3600, "1h idle"},
+		{"1h30m", 5400, "1h 30m idle"},
+		{"23h", 82800, "23h idle"},
+		{"82800", 82800, "23h idle"},
+	} {
+		if err := app.editOnSubmit(tc.in); err != nil {
+			t.Fatalf("Auto-Compact Idle save %q: %v", tc.in, err)
+		}
+		if got := app.srv.Config().Sessions.AutoCompactIdleSeconds; got != tc.wantSec {
+			t.Fatalf("AutoCompactIdleSeconds(%q) = %d, want %d", tc.in, got, tc.wantSec)
+		}
+		if got := findRow("Auto-Compact Idle").value; got != tc.wantRow {
+			t.Fatalf("Auto-Compact Idle display(%q) = %q, want %q", tc.in, got, tc.wantRow)
+		}
+	}
 	if err := app.editOnSubmit("0"); err != nil {
 		t.Fatalf("Auto-Compact Idle save 0: %v", err)
 	}

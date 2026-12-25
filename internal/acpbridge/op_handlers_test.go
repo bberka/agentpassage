@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +18,36 @@ import (
 	"github.com/bberka/agentpassage/internal/secrets"
 )
 
-func newTestBridgeServer(t *testing.T, cfg *config.Config) (*bridgeServer, *bytes.Buffer, context.CancelFunc) {
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func (b *syncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func newTestBridgeServer(t *testing.T, cfg *config.Config) (*bridgeServer, *syncBuffer, context.CancelFunc) {
 	t.Helper()
 	dir := t.TempDir()
 	if cfg == nil {
@@ -28,12 +58,17 @@ func newTestBridgeServer(t *testing.T, cfg *config.Config) (*bridgeServer, *byte
 	gw := gateway.New(dir, cfg, sec, reg, nil)
 	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
 	ctx, cancel := context.WithCancel(context.Background())
-	var out bytes.Buffer
-	b := newBridgeServer(New(gw), ctx, &out)
-	return b, &out, cancel
+	out := &syncBuffer{}
+	b := newBridgeServer(New(gw), ctx, out)
+	t.Cleanup(func() {
+		cancel()
+		b.prepareWG.Wait()
+		b.promptWG.Wait()
+	})
+	return b, out, cancel
 }
 
-func decodeRPCMessages(t *testing.T, buf *bytes.Buffer) []rpcMsg {
+func decodeRPCMessages(t *testing.T, buf *syncBuffer) []rpcMsg {
 	t.Helper()
 	var msgs []rpcMsg
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -44,6 +79,9 @@ func decodeRPCMessages(t *testing.T, buf *bytes.Buffer) []rpcMsg {
 		var m rpcMsg
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Fatalf("unmarshal rpc line %q: %v", line, err)
+		}
+		if m.Method == "session/update" && strings.Contains(string(m.Params), `"available_commands_update"`) {
+			continue
 		}
 		msgs = append(msgs, m)
 	}

@@ -36,3 +36,12 @@ func (s *Server) PrepareAgentSession(ctx context.Context, req backend.ChatReques
 	s.acpBE.DropPrepared(req.SessionKey, "")
 	return nil
 }
+
+// DropAgentSession closes any cached upstream agent session for sessionKey so
+// the next turn starts a fresh upstream context (used after synthetic /compact).
+func (s *Server) DropAgentSession(sessionKey string) {
+	if sessionKey == "" {
+		return
+	}
+	s.acpBE.DropSession(sessionKey)
+}

@@ -51,7 +51,7 @@ func TestSessionNewListsSkills(t *testing.T) {
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, config.Default(), secrets.NewFileOnly(dir), reg, nil)
 
-	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
+	runBridgeInteractiveRaw(t, gw, func(send func(string), readLine func() map[string]any) {
 		send(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"` + filepath.ToSlash(project) + `"}}`)
 		if reply := readLine(); reply["result"] == nil {
 			t.Fatalf("session/new: %v", reply)

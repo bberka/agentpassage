@@ -338,13 +338,37 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	compactPct, compactTokens := m.autoCompact, m.compactAt
 	m.mu.Unlock()
 
-	if reused && w.needsCompact(sess.id, compactPct, compactTokens) {
-		m.compactSession(ctx, w, sess.id)
+	if reused && !w.hasPendingHandoff(sess) && w.needsCompact(sess, compactPct, compactTokens) {
+		m.compactSession(ctx, w, sess)
+	}
+	if reused {
+		if summary := w.takePendingHandoff(sess); summary != "" {
+			if req.SessionKey != "" {
+				w.sessMu.Lock()
+				if w.sessions[req.SessionKey] == sess {
+					delete(w.sessions, req.SessionKey)
+				}
+				w.sessMu.Unlock()
+			}
+			w.closeSession(sess)
+			freshReq := req
+			freshReq.ResumeSession = nil
+			newW, newSess, _, rotErr := m.openSession(ctx, acct, freshReq, false)
+			if rotErr != nil {
+				return rotErr
+			}
+			w, sess = newW, newSess
+			w.sessMu.Lock()
+			sess.estTokens = int64(len(summary) / 4)
+			w.sessMu.Unlock()
+			promptText = formatHandoffPrompt(summary, promptText)
+		}
 	}
 
 	var cbErr error
 	var cbMu sync.Mutex
 	var quotaReply string
+	var replyChars int
 	unregister := w.registerStream(sess.id, func(update json.RawMessage) {
 		if ctx.Err() != nil {
 			return // the caller stopped listening; the agent is winding down
@@ -355,6 +379,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 		cbMu.Lock()
 		defer cbMu.Unlock()
+		if delta != "" {
+			replyChars += len(delta)
+		}
 		if acct.Backend == "agy" && isAgyQuotaReply(delta) {
 			quotaReply = strings.TrimSpace(delta)
 			return
@@ -398,6 +425,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	cbMu.Lock()
 	firstErr := cbErr
 	quotaMsg := quotaReply
+	gotReplyChars := replyChars
 	cbMu.Unlock()
 	if quotaMsg != "" {
 		return backend.ClassifyAgentError(errors.New(quotaMsg))
@@ -426,6 +454,17 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			CacheWriteTokens: u.CachedWriteTokens,
 		}
 	}
+	w.sessMu.Lock()
+	if used != nil && used.TotalTokens > 0 {
+		sess.estTokens = int64(used.TotalTokens)
+	} else {
+		add := int64((len(promptText) + gotReplyChars) / 4)
+		if add < 1 && (len(promptText) > 0 || gotReplyChars > 0) {
+			add = 1
+		}
+		sess.estTokens += add
+	}
+	w.sessMu.Unlock()
 	return cb(backend.StreamChunk{
 		Usage:        used,
 		FinishReason: finish,
@@ -719,15 +758,17 @@ type acpSession struct {
 	modelLabels      map[string]string
 
 	// Guarded by worker.sessMu.
-	history       string // sum of the user turns sent, see backend.ContinueSession
-	busy          bool   // a turn is running
-	host          bool   // belongs to a local ACP host, which keeps it open
-	fresh         bool   // no turn has run in it yet
-	lastUsed      time.Time
-	idleTimer     *time.Timer
-	compacting    bool
-	compactDone   chan struct{}
-	idleCompacted bool
+	history        string // sum of the user turns sent, see backend.ContinueSession
+	busy           bool   // a turn is running
+	host           bool   // belongs to a local ACP host, which keeps it open
+	fresh          bool   // no turn has run in it yet
+	lastUsed       time.Time
+	idleTimer      *time.Timer
+	compacting     bool
+	compactDone    chan struct{}
+	idleCompacted  bool
+	estTokens      int64  // fallback context token estimate when usage_update is absent
+	handoffSummary string // synthetic compaction summary waiting for fresh session rotation
 }
 
 type worker struct {
@@ -1960,11 +2001,7 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) 
 	var closing []*acpSession
 	w.sessMu.Lock()
 	for key, s := range w.sessions {
-		if key != req.SessionKey && !s.busy && !s.host && time.Since(s.lastUsed) > sessionIdleLimit {
-			if s.idleTimer != nil {
-				s.idleTimer.Stop()
-				s.idleTimer = nil
-			}
+		if key != req.SessionKey && !s.busy && !s.host && s.idleTimer == nil && !s.compacting && time.Since(s.lastUsed) > sessionIdleLimit {
 			delete(w.sessions, key)
 			closing = append(closing, s)
 		}
