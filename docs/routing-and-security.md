@@ -47,7 +47,7 @@ The plan's terms are yours to follow. Go is meant for coding agents, so apx trea
 
 - **Models:** Vercel's `/v1/models` list is public and includes the entire AI Gateway catalog, so apx filters discovery to the featured Token Pass models and reads their display names and `reasoning_options` effort levels. You can still add extra model IDs manually in the model picker or via `--models`.
 - **Key validation and credits:** Because `/v1/models` is public, apx checks the key against `/v1/credits` when testing the account. Invalid keys return HTTP 401 and fail the test. Token Pass-scoped keys receive HTTP 403 on `/v1/credits`, which apx accepts as valid authentication and tracks usage locally; standard AI Gateway keys return HTTP 200 and show live team credit balances in `apx usage`.
-- **Limits and routing:** Token Pass is treated as a subscription (`failover` by default; `round-robin` and `least-busy` require confirmation). HTTP 429 (5-hour window cap) and HTTP 403 allowance-exhausted responses are classified as rate limits so apx can cool down or fail over instead of marking the key signed out.
+- **Limits and routing:** Token Pass is treated as a subscription (`failover` by default; `round-robin` and `least-busy` require confirmation). HTTP 429 (5-hour window cap) and HTTP 403 allowance-exhausted responses are classified as rate limits so apx can cool down or fail over instead of marking the key signed out. New accounts default to `active_hours = "deepseek-off-peak"`, which blocks only DeepSeek models during DeepSeek peak hours while keeping Kimi, GLM, and Ergo available 24/7 (clear `active_hours` in the account editor to allow DeepSeek during peak hours).
 
 ## Project-based routing
 

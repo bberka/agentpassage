@@ -182,6 +182,9 @@ func TestVercelTokenPassPreset(t *testing.T) {
 	if !p.Subscription {
 		t.Errorf("vercel-token-pass should be marked Subscription")
 	}
+	if p.DefaultActiveHours != config.DeepSeekOffPeakHours {
+		t.Errorf("DefaultActiveHours = %q, want %q", p.DefaultActiveHours, config.DeepSeekOffPeakHours)
+	}
 	if len(p.DefaultModels) == 0 {
 		t.Errorf("vercel-token-pass should list featured DefaultModels")
 	}
@@ -202,7 +205,7 @@ func TestOnlyOpenCodeGoChangesWhatIsSent(t *testing.T) {
 			}
 			continue
 		}
-		if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" || p.KeyCheckURL != "" || p.KeyCheckAllow403 || p.ModelType != "" || p.DefaultModelsOnly || p.Subscription {
+		if p.SessionHeader != "" || p.OwnUserAgent || p.ModelsURL != "" || p.KeyCheckURL != "" || p.KeyCheckAllow403 || p.ModelType != "" || p.DefaultModelsOnly || p.Subscription || p.DefaultActiveHours != "" {
 			t.Errorf("%s: requests to it would change: %+v", p.ID, p)
 		}
 	}

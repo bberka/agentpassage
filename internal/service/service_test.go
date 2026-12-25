@@ -49,6 +49,32 @@ func TestWindowsTaskCommandRunsGatewayWithoutAWindow(t *testing.T) {
 	}
 }
 
+func TestRenderWindowsTaskXMLKeepsGatewayRunning(t *testing.T) {
+	got := RenderWindowsTaskXML(`C:\Users\me\go\bin\apx.exe`, true)
+	for _, want := range []string{
+		"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+		"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+		"<Hidden>true</Hidden>",
+		"<RestartOnFailure>",
+		"<Interval>PT1M</Interval>",
+		"<Count>999</Count>",
+		"<Command>conhost.exe</Command>",
+		`--headless &#34;C:\Users\me\go\bin\apx.exe&#34; serve`,
+		"<Enabled>true</Enabled>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Windows task XML missing %q:\n%s", want, got)
+		}
+	}
+
+	disabled := RenderWindowsTaskXML(`C:\Users\me\go\bin\apx.exe`, false)
+	if !strings.Contains(disabled, "<Enabled>false</Enabled>") {
+		t.Fatalf("expected Enabled false when autoStart=false:\n%s", disabled)
+	}
+}
+
 func TestWindowsRestartScriptEndsTheTaskBeforeRunningIt(t *testing.T) {
 	got := windowsRestartScript()
 	end := strings.Index(got, "schtasks /End /TN "+winTaskName)

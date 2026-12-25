@@ -221,7 +221,7 @@ func (m *Manager) stateLocked(a *config.AccountConfig, st *runtimeState, now tim
 	if st.loginNeeded {
 		return StateLoginNeeded
 	}
-	if st.activeHours != nil && !st.activeHours.IsActive(now) {
+	if st.activeHours != nil && st.activeHours.BlocksWholeAccount(a) && !st.activeHours.IsActive(now) {
 		return StateOffHours
 	}
 	if !st.cooldownUntil.IsZero() && now.Before(st.cooldownUntil) {
@@ -233,14 +233,14 @@ func (m *Manager) stateLocked(a *config.AccountConfig, st *runtimeState, now tim
 	return StateReady
 }
 
-func (m *Manager) isEligibleLocked(a *config.AccountConfig, st *runtimeState, quotaGroup string, now time.Time) (bool, string) {
+func (m *Manager) isEligibleLocked(a *config.AccountConfig, st *runtimeState, quotaGroup, upstreamModel string, now time.Time) (bool, string) {
 	if !a.Enabled || st.autoDisabled {
 		return false, "disabled"
 	}
 	if st.loginNeeded || st.loginIssue != "" {
 		return false, "login needed"
 	}
-	if st.activeHours != nil && !st.activeHours.IsActive(now) {
+	if st.activeHours != nil && st.activeHours.AppliesTo(a.Backend, upstreamModel) && !st.activeHours.IsActive(now) {
 		next := st.activeHours.NextActiveAt(now)
 		if !next.IsZero() {
 			return false, "outside active hours, opens in " + quota.FormatResetIn(&next, now)
@@ -658,7 +658,7 @@ func (m *Manager) eligibleLocked(req SelectRequest, pinnedID string, now time.Ti
 			continue
 		}
 		st := m.states[id]
-		if okElig, reason := m.isEligibleLocked(a, st, req.QuotaGroup, now); okElig {
+		if okElig, reason := m.isEligibleLocked(a, st, req.QuotaGroup, req.UpstreamModel, now); okElig {
 			if until, out := req.QuotaExhausted[id]; out {
 				exhausted = append(exhausted, a)
 				r := "no quota left for this model"

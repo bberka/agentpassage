@@ -57,6 +57,9 @@ type ProviderPreset struct {
 	// Subscription marks a flat-rate plan. Its accounts follow the routing rules
 	// for subscriptions: round-robin and least-busy need the user's opt-in.
 	Subscription bool `json:"subscription,omitempty"`
+	// DefaultActiveHours pre-fills ActiveHours when an account is added from this
+	// preset (e.g. "deepseek-off-peak" to avoid DeepSeek peak hours).
+	DefaultActiveHours string `json:"default_active_hours,omitempty"`
 	// Warning is one short line shown in the add-account picker.
 	Warning string `json:"warning,omitempty"`
 }
@@ -200,11 +203,12 @@ func presetList() []ProviderPreset {
 				"zai/glm-5.3",
 				"zai/glm-5.3-flash",
 			},
-			KeyCheckURL:       "credits",
-			KeyCheckAllow403:  true,
-			ModelType:         "language",
-			DefaultModelsOnly: true,
-			Subscription:      true,
+			KeyCheckURL:        "credits",
+			KeyCheckAllow403:   true,
+			ModelType:          "language",
+			DefaultModelsOnly:  true,
+			Subscription:       true,
+			DefaultActiveHours: config.DeepSeekOffPeakHours,
 		},
 		{
 			ID:        "openai",

@@ -123,3 +123,68 @@ func TestActiveHoursFailsOverToAlwaysOnAccount(t *testing.T) {
 		t.Fatalf("expected deepseek-backup during peak, got %s", lease.Account.ID)
 	}
 }
+
+func TestVercelTokenPassBlocksDeepSeekInPeakAllowsOtherModels(t *testing.T) {
+	// Wednesday 02:00 UTC is inside DeepSeek peak (01:00-04:00 UTC on weekdays).
+	now := time.Date(2026, 6, 17, 2, 0, 0, 0, time.UTC)
+
+	mgr := NewManager(nil)
+	mgr.now = func() time.Time { return now }
+	mgr.SyncAccounts([]config.AccountConfig{
+		{
+			ID:             "vercel-token-pass-main",
+			Name:           "main",
+			Kind:           config.KindAPIKey,
+			Backend:        "vercel-token-pass",
+			Enabled:        true,
+			Models:         []string{"deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k3", "zai/glm-5.3"},
+			ActiveHours:    config.DeepSeekOffPeakHours,
+			MaxConcurrency: 4,
+		},
+	})
+
+	// 1. During DeepSeek peak: DeepSeek models on vercel-token-pass are blocked.
+	_, err := mgr.Acquire(SelectRequest{
+		RuleKey:       "vercel-token-pass/deepseek/deepseek-v4.1-flash",
+		Backend:       "vercel-token-pass",
+		UpstreamModel: "deepseek/deepseek-v4.1-flash",
+		CandidateIDs:  []string{"vercel-token-pass-main"},
+	})
+	if !errors.Is(err, ErrNoAvailableAccount) {
+		t.Fatalf("expected ErrNoAvailableAccount for DeepSeek during peak, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "outside active hours") {
+		t.Fatalf("expected outside active hours reason, got %v", err)
+	}
+
+	// 2. Non-DeepSeek models on the same vercel-token-pass account stay allowed during peak.
+	lease, err := mgr.Acquire(SelectRequest{
+		RuleKey:       "vercel-token-pass/moonshotai/kimi-k3",
+		Backend:       "vercel-token-pass",
+		UpstreamModel: "moonshotai/kimi-k3",
+		CandidateIDs:  []string{"vercel-token-pass-main"},
+	})
+	if err != nil {
+		t.Fatalf("expected kimi-k3 to be allowed during DeepSeek peak, got %v", err)
+	}
+	lease.Release()
+
+	// 3. Dashboard state stays ready because non-DeepSeek models are still active.
+	snaps := mgr.Snapshots()
+	if len(snaps) != 1 || snaps[0].State != StateReady {
+		t.Fatalf("expected StateReady during peak for mixed-vendor account, got %+v", snaps)
+	}
+
+	// 4. During DeepSeek off-peak (Wednesday 12:00 UTC): DeepSeek models are allowed.
+	now = time.Date(2026, 6, 17, 12, 0, 0, 0, time.UTC)
+	lease2, err := mgr.Acquire(SelectRequest{
+		RuleKey:       "vercel-token-pass/deepseek/deepseek-v4.1-flash",
+		Backend:       "vercel-token-pass",
+		UpstreamModel: "deepseek/deepseek-v4.1-flash",
+		CandidateIDs:  []string{"vercel-token-pass-main"},
+	})
+	if err != nil {
+		t.Fatalf("expected DeepSeek to be allowed during off-peak, got %v", err)
+	}
+	lease2.Release()
+}

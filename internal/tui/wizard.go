@@ -1010,6 +1010,7 @@ func (a *App) buildDraftAccount() (config.AccountConfig, string, error) {
 			ACPHarness:     a.addACPHarness,
 			ExposeMode:     config.ExposePool,
 			Models:         append([]string(nil), preset.DefaultModels...),
+			ActiveHours:    preset.DefaultActiveHours,
 			MaxConcurrency: 8,
 		}, apiKey, nil
 	}

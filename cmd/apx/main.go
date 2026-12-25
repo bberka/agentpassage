@@ -658,6 +658,7 @@ func cmdAdd(args []string) error {
 			ExposeMode:     exposeMode,
 			ModelPrefix:    *prefix,
 			Models:         models,
+			ActiveHours:    preset.DefaultActiveHours,
 			MaxConcurrency: 8,
 			ExtraUsage:     *extraUsage,
 		}
