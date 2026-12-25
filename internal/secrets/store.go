@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,13 +10,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/bberka/agentpassage/internal/filelock"
 )
 
 const (
 	keyringService       = "agentpassage"
 	legacyKeyringService = "acpx"
+	maxSecretsBackups    = 5
+	secretsLockWait      = 10 * time.Second
 )
 
 // Store stores API keys in the OS keychain when available, falling back to a 0600 file.
@@ -174,32 +180,110 @@ func (s *Store) Reload() {
 	_ = s.loadFileLocked()
 }
 
-func (s *Store) loadFileLocked() error {
-	data, err := os.ReadFile(s.filePath)
-	if err != nil {
-		return err
+func parseSecretsBytes(data []byte) (map[string]string, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("secrets.json is empty")
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, fmt.Errorf("secrets.json contains NULL bytes")
 	}
 	var m map[string]string
 	if err := json.Unmarshal(data, &m); err != nil {
-		return err
+		return nil, err
 	}
-	maps.Copy(s.cache, m)
-	return nil
+	if m == nil {
+		m = make(map[string]string)
+	}
+	return m, nil
+}
+
+func (s *Store) loadFileLocked() error {
+	data, err := os.ReadFile(s.filePath)
+	if err == nil {
+		if m, parseErr := parseSecretsBytes(data); parseErr == nil {
+			maps.Copy(s.cache, m)
+			return nil
+		} else {
+			err = parseErr
+		}
+	}
+	if m, ok := s.recoverFile(err); ok {
+		maps.Copy(s.cache, m)
+		return nil
+	}
+	return err
+}
+
+func (s *Store) lockSecretsFile() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o700); err != nil {
+		return nil, err
+	}
+	unlock, err := filelock.Acquire(s.filePath+".lock", secretsLockWait)
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil, errors.New("another apx process is holding the secrets lock")
+	}
+	return unlock, err
+}
+
+func (s *Store) recoverFile(origErr error) (map[string]string, bool) {
+	for _, bak := range secretsBackupPaths(s.filePath, maxSecretsBackups) {
+		data, err := os.ReadFile(bak)
+		if err != nil {
+			continue
+		}
+		m, err := parseSecretsBytes(data)
+		if err != nil {
+			continue
+		}
+		corruptCopy := ""
+		if _, statErr := os.Stat(s.filePath); statErr == nil {
+			corruptCopy = fmt.Sprintf("%s.corrupt-%s", s.filePath, time.Now().Format("20060102-150405"))
+			if err := os.Rename(s.filePath, corruptCopy); err != nil {
+				corruptCopy = ""
+			}
+		}
+		if err := writeSecretsAtomic(s.filePath, data); err != nil {
+			return nil, false
+		}
+		if corruptCopy != "" {
+			fmt.Fprintf(os.Stderr, "apx: secrets.json was corrupted (%v); restored from %s (broken copy saved to %s)\n", origErr, filepath.Base(bak), corruptCopy)
+		} else {
+			fmt.Fprintf(os.Stderr, "apx: secrets.json was missing (%v); restored from %s\n", origErr, filepath.Base(bak))
+		}
+		return m, true
+	}
+	return nil, false
 }
 
 // updateFileLocked writes one entry of the secrets file, or removes it when
 // secret is empty. Other entries stay as they are on disk, so keys read from
 // the keychain never reach the file.
 func (s *Store) updateFileLocked(accountID, secret string) error {
+	unlock, err := s.lockSecretsFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	m := make(map[string]string)
 	data, err := os.ReadFile(s.filePath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if recovered, ok := s.recoverFile(err); ok {
+			m = recovered
+		}
 	case err != nil:
 		return err
 	default:
-		if err := json.Unmarshal(data, &m); err != nil {
-			return fmt.Errorf("read %s: %w", s.filePath, err)
+		parsed, parseErr := parseSecretsBytes(data)
+		if parseErr != nil {
+			if recovered, ok := s.recoverFile(parseErr); ok {
+				m = recovered
+			} else {
+				return fmt.Errorf("read %s: %w", s.filePath, parseErr)
+			}
+		} else {
+			m = parsed
 		}
 	}
 	if secret != "" {
@@ -209,22 +293,81 @@ func (s *Store) updateFileLocked(accountID, secret string) error {
 	} else {
 		delete(m, accountID)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o700); err != nil {
-		return err
-	}
-	data, err = json.MarshalIndent(m, "", "  ")
+	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.filePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	rotateSecretsBackup(s.filePath)
+	return writeSecretsAtomic(s.filePath, out)
+}
+
+func secretsBackupPaths(path string, count int) []string {
+	out := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		if i == 0 {
+			out = append(out, path+".bak")
+		} else {
+			out = append(out, fmt.Sprintf("%s.bak.%d", path, i))
+		}
+	}
+	return out
+}
+
+func rotateSecretsBackup(path string) {
+	prev, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if _, err := parseSecretsBytes(prev); err != nil {
+		return
+	}
+	slots := secretsBackupPaths(path, maxSecretsBackups)
+	if curBak, err := os.ReadFile(slots[0]); err == nil && bytes.Equal(curBak, prev) {
+		return
+	}
+	for i := len(slots) - 1; i >= 1; i-- {
+		if _, err := os.Stat(slots[i-1]); err == nil {
+			_ = os.Rename(slots[i-1], slots[i])
+		}
+	}
+	_ = writeSecretsAtomic(slots[0], prev)
+}
+
+func writeSecretsAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.filePath)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // Mask returns a redacted version of a secret suitable for display in TUI/CLI.

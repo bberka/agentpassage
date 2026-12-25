@@ -1112,6 +1112,9 @@ func Load(dataDir string) (*Config, bool, error) {
 		return createIfAbsent(dataDir)
 	}
 	if err != nil {
+		if recovered, ok := recoverConfigLocked(dataDir, err); ok {
+			return recovered, false, nil
+		}
 		return nil, false, err
 	}
 	return cfg, false, nil
