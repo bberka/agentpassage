@@ -203,6 +203,7 @@ func (w *worker) runIdleCompact(sessionKey string, sess *acpSession) {
 	sess.busy = false
 	sess.compacting = false
 	sess.idleCompacted = true
+	sess.lastUsed = time.Now()
 	sess.compactDone = nil
 	close(done)
 	w.sessMu.Unlock()

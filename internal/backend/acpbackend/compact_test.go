@@ -196,3 +196,32 @@ func TestSyntheticIdleCompactBeforeCacheExpiryRotatesOnNextTurn(t *testing.T) {
 		t.Fatalf("turn 3 should continue %s cleanly, got %q", sid2, reply3)
 	}
 }
+
+func TestTakeSessionKeepsSessionWithPendingIdleCompact(t *testing.T) {
+	w := &worker{sessions: make(map[string]*acpSession)}
+	pendingTimer := time.NewTimer(time.Hour)
+	defer pendingTimer.Stop()
+
+	stale := &acpSession{
+		id:       "s-stale",
+		lastUsed: time.Now().Add(-2 * time.Hour),
+	}
+	pending := &acpSession{
+		id:        "s-pending",
+		lastUsed:  time.Now().Add(-2 * time.Hour),
+		idleTimer: pendingTimer,
+	}
+	w.sessions["stale"] = stale
+	w.sessions["pending"] = pending
+
+	w.takeSession(backend.ChatRequest{SessionKey: "other"}, "", false)
+
+	w.sessMu.Lock()
+	defer w.sessMu.Unlock()
+	if _, ok := w.sessions["stale"]; ok {
+		t.Fatal("stale session without pending idle compact should be evicted")
+	}
+	if w.sessions["pending"] != pending {
+		t.Fatal("session with pending idle compact timer must not be evicted before timer fires")
+	}
+}

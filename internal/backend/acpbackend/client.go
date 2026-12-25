@@ -2001,11 +2001,7 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) 
 	var closing []*acpSession
 	w.sessMu.Lock()
 	for key, s := range w.sessions {
-		if key != req.SessionKey && !s.busy && !s.host && time.Since(s.lastUsed) > sessionIdleLimit {
-			if s.idleTimer != nil {
-				s.idleTimer.Stop()
-				s.idleTimer = nil
-			}
+		if key != req.SessionKey && !s.busy && !s.host && s.idleTimer == nil && !s.compacting && time.Since(s.lastUsed) > sessionIdleLimit {
 			delete(w.sessions, key)
 			closing = append(closing, s)
 		}

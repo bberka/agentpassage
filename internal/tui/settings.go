@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -795,10 +796,10 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			return nil
 		})
 	case 36: // Edit Auto-Compact Idle Seconds
-		return a.openEditModal("Auto-Compact Idle", "Compact after this many idle seconds to hit warm cache (e.g. 240 for 4m; blank or 0 = off)", strconv.Itoa(cfg.Sessions.AutoCompactIdleSeconds), func(val string) error {
-			v, err := strconv.Atoi(orZero(val))
-			if err != nil || v < 0 {
-				return fmt.Errorf("enter 0 (off) or a positive number of seconds")
+		return a.openEditModal("Auto-Compact Idle", "Compact after idle time before cache expires (e.g. 55m, 23h, or seconds; 0 = off)", strconv.Itoa(cfg.Sessions.AutoCompactIdleSeconds), func(val string) error {
+			v, err := parseAutoCompactIdle(val)
+			if err != nil {
+				return err
 			}
 			c := a.srv.Config()
 			c.Sessions.AutoCompactIdleSeconds = v
@@ -1039,9 +1040,37 @@ func formatSilenceTimeout(sec int) string {
 	return fmt.Sprintf("%ds", sec)
 }
 
+func parseAutoCompactIdle(val string) (int, error) {
+	s := strings.TrimSpace(val)
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	if v, err := strconv.Atoi(s); err == nil {
+		if v < 0 {
+			return 0, fmt.Errorf("enter 0 (off), seconds, or a duration like 55m or 23h")
+		}
+		return v, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("enter 0 (off), seconds, or a duration like 55m or 23h")
+	}
+	sec := int(d / time.Second)
+	if d > 0 && sec == 0 {
+		return 0, fmt.Errorf("duration must be at least 1s")
+	}
+	return sec, nil
+}
+
 func formatAutoCompactIdle(sec int) string {
 	if sec <= 0 {
 		return "off"
+	}
+	if sec >= 3600 && sec%3600 == 0 {
+		return fmt.Sprintf("%dh idle", sec/3600)
+	}
+	if sec >= 3600 && sec%60 == 0 {
+		return fmt.Sprintf("%dh %dm idle", sec/3600, (sec%3600)/60)
 	}
 	if sec%60 == 0 {
 		return fmt.Sprintf("%dm idle", sec/60)

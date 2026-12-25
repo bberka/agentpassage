@@ -75,7 +75,7 @@ Off by default. Set `auto_compact_percent` (50 to 95), `auto_compact_tokens`, or
 [sessions]
   auto_compact_percent = 80
   auto_compact_tokens = 150000      # or a fixed number of context tokens
-  auto_compact_idle_seconds = 240   # optional: compact after idle (e.g. 4m) while cache is warm
+  auto_compact_idle_seconds = 3300  # optional: compact after idle (e.g. 55m for a 1h cache, 82800 for 24h)
 ```
 
 Set either or both of the size thresholds; whichever is reached first compacts. `auto_compact_tokens` needs no `context_window`. When `auto_compact_idle_seconds` is set, apx arms a one-shot idle timer after each turn (once the conversation has enough context to be worth compacting, at least 8,000 tokens or the configured threshold if smaller) and compacts in the background while the provider's prompt cache is still warm.

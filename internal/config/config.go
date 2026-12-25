@@ -116,7 +116,8 @@ type SessionsConfig struct {
 	AutoCompactTokens int `toml:"auto_compact_tokens,omitempty" json:"auto_compact_tokens,omitempty"`
 	// AutoCompactIdleSeconds compacts an idle conversation after this many
 	// seconds so summarization runs while the provider's prompt cache is still
-	// warm (for example, 240s for a 5-minute cache). 0 is off.
+	// warm (for example, 3300s / 55m for a 1h cache or 82800s / 23h for a 24h
+	// cache). 0 is off.
 	AutoCompactIdleSeconds int `toml:"auto_compact_idle_seconds,omitempty" json:"auto_compact_idle_seconds,omitempty"`
 }
 
