@@ -114,3 +114,85 @@ func TestAutoCompactIdleOffByDefault(t *testing.T) {
 		t.Fatalf("idle compact fired when disabled:\n%s", string(b))
 	}
 }
+
+func TestSyntheticAutoCompactRotatesToFreshSession(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "agent.log")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", map[string]string{
+		"APX_TEST_SYNTHETIC_COMPACT": "1",
+		"APX_TEST_RESUME_LOG":        logFile,
+	})
+	// Fake agent advertises no /compact command and no usage_update; estTokens
+	// from res.Usage (15 tokens) triggers threshold at 10 tokens.
+	mgr.SetAutoCompact(0, 10)
+
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+	reply1, ref1 := resumeTurn(t, mgr, acct, req)
+	if ref1 == nil || ref1.SessionID == "" || !strings.Contains(reply1, "sid="+ref1.SessionID+" ") {
+		t.Fatalf("expected turn 1 session, got reply=%q ref=%+v", reply1, ref1)
+	}
+	sid1 := ref1.SessionID
+
+	req.Messages = users("first", "second")
+	reply2, ref2 := resumeTurn(t, mgr, acct, req)
+	if ref2 == nil || ref2.SessionID == "" || ref2.SessionID == sid1 || !strings.Contains(reply2, "sid="+ref2.SessionID+" ") {
+		t.Fatalf("expected turn 2 rotated to fresh session != %q, got reply=%q ref=%+v", sid1, reply2, ref2)
+	}
+	if !strings.Contains(reply2, "HANDOFF_SUMMARY_FROM_"+sid1) || !strings.Contains(reply2, "second") {
+		t.Fatalf("turn 2 should include handoff summary and next prompt, got %q", reply2)
+	}
+	b, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(b), "prompt "+sid1+" Summarize the conversation so far") {
+		t.Fatalf("expected synthetic compact prompt on warm %s:\n%s", sid1, string(b))
+	}
+}
+
+func TestSyntheticIdleCompactBeforeCacheExpiryRotatesOnNextTurn(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "agent.log")
+	mgr, acct := newResumeManager(t, t.TempDir(), "none", map[string]string{
+		"APX_TEST_SYNTHETIC_COMPACT": "1",
+		"APX_TEST_RESUME_LOG":        logFile,
+	})
+	mgr.SetAutoCompact(0, 10)
+	mgr.SetAutoCompactIdle(40 * time.Millisecond)
+
+	req := backend.ChatRequest{SessionKey: t.Name(), Cwd: t.TempDir(), Messages: users("first")}
+	_, ref1 := resumeTurn(t, mgr, acct, req)
+	if ref1 == nil || ref1.SessionID == "" {
+		t.Fatal("first turn left no session")
+	}
+	sid1 := ref1.SessionID
+
+	// Idle synthetic compaction must fire on warm sid1 before turn 2 arrives.
+	wantLog := "prompt " + sid1 + " Summarize the conversation so far"
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		b, _ := os.ReadFile(logFile)
+		if strings.Contains(string(b), wantLog) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(b), wantLog) {
+		t.Fatalf("expected idle synthetic compact on warm %s:\n%s", sid1, string(b))
+	}
+
+	// Next turn rotates to a fresh session seeded with the summary computed before cache expiry.
+	req.Messages = users("first", "second")
+	reply2, ref2 := resumeTurn(t, mgr, acct, req)
+	if ref2 == nil || ref2.SessionID == "" || ref2.SessionID == sid1 || !strings.Contains(reply2, "sid="+ref2.SessionID+" ") {
+		t.Fatalf("expected turn 2 in fresh session != %q, got reply=%q ref=%+v", sid1, reply2, ref2)
+	}
+	sid2 := ref2.SessionID
+	if !strings.Contains(reply2, "HANDOFF_SUMMARY_FROM_"+sid1) || !strings.Contains(reply2, "second") {
+		t.Fatalf("turn 2 should carry idle handoff summary and next prompt, got %q", reply2)
+	}
+	// Turn 3 continues sid2 without replaying sid1.
+	mgr.SetAutoCompact(0, 0)
+	mgr.SetAutoCompactIdle(0)
+	req.Messages = users("first", "second", "third")
+	reply3, _ := resumeTurn(t, mgr, acct, req)
+	if !strings.Contains(reply3, "sid="+sid2+" ") || strings.Contains(reply3, "HANDOFF_SUMMARY_FROM_"+sid1) {
+		t.Fatalf("turn 3 should continue %s cleanly, got %q", sid2, reply3)
+	}
+}

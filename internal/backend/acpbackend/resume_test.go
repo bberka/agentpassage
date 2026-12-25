@@ -347,6 +347,12 @@ func TestHelperResumeACPProcess(t *testing.T) {
 			}
 
 			reply := fmt.Sprintf("sid=%s via=%s model=%s mode=%s prompt=%s", p.SessionID, via, mdl, mode, text)
+			if os.Getenv("APX_TEST_SYNTHETIC_COMPACT") != "" {
+				logLine("prompt " + p.SessionID + " " + text)
+				if strings.Contains(text, "Summarize the conversation so far") {
+					reply = "HANDOFF_SUMMARY_FROM_" + p.SessionID
+				}
+			}
 			sendUpdate(p.SessionID, map[string]any{
 				"sessionUpdate": "agent_message_chunk",
 				"content":       map[string]any{"type": "text", "text": reply},
