@@ -277,8 +277,12 @@ type SelectRequest struct {
 	ExcludeIDs               map[string]bool
 	BudgetExceededIDs        map[string]bool
 	QuotaUsedPct             map[string]float64 // accountID -> highest used % across quota windows
-	QuotaThresholdPct        int                // prefer accounts with QuotaUsedPct < threshold when > 0
-	QuotaGroup               string             // model family being requested; "" ignores group cooldowns
+	// QuotaResetsAt maps accountID -> when the account's quota cycle for the
+	// requested model resets next. Among eligible subscription accounts, the one
+	// resetting soonest is prioritized so expiring quota is used first.
+	QuotaResetsAt     map[string]time.Time
+	QuotaThresholdPct int    // prefer accounts with QuotaUsedPct < threshold when > 0
+	QuotaGroup        string // model family being requested; "" ignores group cooldowns
 	// QuotaExhausted lists accounts whose quota for the requested model is used
 	// up, with the reset time (zero when unknown). New conversations skip them.
 	QuotaExhausted map[string]time.Time
@@ -455,13 +459,14 @@ func (m *Manager) prepareSelect(req SelectRequest) (SelectRequest, time.Time) {
 }
 
 type selectionOutcome struct {
-	strategy     string
-	pinnedID     string
-	chosen       *config.AccountConfig
-	eligible     []*config.AccountConfig
-	usedPinned   bool
-	allExhausted bool
-	err          error
+	strategy      string
+	pinnedID      string
+	chosen        *config.AccountConfig
+	eligible      []*config.AccountConfig
+	usedPinned    bool
+	allExhausted  bool
+	chosenResetAt time.Time
+	err           error
 }
 
 // selectLocked is the single selection path shared by Acquire, Preview, and
@@ -525,7 +530,7 @@ func (m *Manager) selectLocked(req SelectRequest, now time.Time, mutate bool, no
 		return out
 	}
 
-	out.chosen = m.pickLocked(strategy, req, eligible, mutate)
+	out.chosen, out.chosenResetAt = m.pickLocked(strategy, req, eligible, now, mutate)
 	return out
 }
 
@@ -664,7 +669,11 @@ func (m *Manager) eligibleLocked(req SelectRequest, pinnedID string, now time.Ti
 				continue
 			}
 			eligible = append(eligible, a)
-			note(id, "eligible", "")
+			reason := ""
+			if t, ok := resetPriorityTime(a, req.QuotaResetsAt, now); ok {
+				reason = "resets in " + quota.FormatResetIn(&t, now)
+			}
+			note(id, "eligible", reason)
 		} else {
 			reasons = append(reasons, fmt.Sprintf("%s (%s)", a.Name, reason))
 			note(id, "skipped", reason)
@@ -703,13 +712,51 @@ func (m *Manager) eligibleLocked(req SelectRequest, pinnedID string, now time.Ti
 	return eligible, nil
 }
 
+func resetPriorityTime(a *config.AccountConfig, resets map[string]time.Time, now time.Time) (time.Time, bool) {
+	if a == nil || len(resets) == 0 || !descriptors.IsSubscription(*a) {
+		return time.Time{}, false
+	}
+	t, ok := resets[a.ID]
+	if !ok || t.IsZero() || !t.After(now) {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// prioritizeSoonestReset stably orders eligible accounts so subscription
+// accounts whose quota resets soonest come first, preserving candidate order
+// for ties and accounts without a known future reset.
+func prioritizeSoonestReset(eligible []*config.AccountConfig, resets map[string]time.Time, now time.Time) {
+	if len(eligible) < 2 || len(resets) == 0 {
+		return
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		ti, oki := resetPriorityTime(eligible[i], resets, now)
+		tj, okj := resetPriorityTime(eligible[j], resets, now)
+		if oki && okj {
+			return ti.Before(tj)
+		}
+		return oki && !okj
+	})
+}
+
 // pickLocked chooses among eligible accounts by strategy. With commit false it
 // only previews the choice and leaves round-robin and sticky state unchanged.
-func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*config.AccountConfig, commit bool) *config.AccountConfig {
+func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*config.AccountConfig, now time.Time, commit bool) (*config.AccountConfig, time.Time) {
+	if strategy != config.StrategyManual && strategy != config.StrategyRoundRobin {
+		prioritizeSoonestReset(eligible, req.QuotaResetsAt, now)
+	}
 	var chosen *config.AccountConfig
+	var chosenResetAt time.Time
 	switch strategy {
-	case config.StrategyManual, config.StrategyFailover:
+	case config.StrategyManual:
 		chosen = eligible[0]
+
+	case config.StrategyFailover:
+		chosen = eligible[0]
+		if t, ok := resetPriorityTime(chosen, req.QuotaResetsAt, now); ok {
+			chosenResetAt = t
+		}
 
 	case config.StrategyMostQuota:
 		chosen = eligible[0]
@@ -776,12 +823,15 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 		}
 		if chosen == nil {
 			chosen = eligible[0]
+			if t, ok := resetPriorityTime(chosen, req.QuotaResetsAt, now); ok {
+				chosenResetAt = t
+			}
 		}
 		if commit && req.SessionKey != "" {
 			m.stickyMap[req.SessionKey] = chosen.ID
 		}
 	}
-	return chosen
+	return chosen, chosenResetAt
 }
 
 // RecordSuccess resets transient auth/429 counters and clears any stale auth/disable banner.

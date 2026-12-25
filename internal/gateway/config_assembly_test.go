@@ -10,6 +10,7 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/quota"
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/bberka/agentpassage/internal/usage"
 )
@@ -164,5 +165,83 @@ func TestGatewayPoolSelectionAgreementAcrossAcquirePreviewExplain(t *testing.T) 
 	defer lease.Release()
 	if lease.Account.ID != "oa-2" {
 		t.Fatalf("Acquire chose %q, want oa-2", lease.Account.ID)
+	}
+}
+
+func TestGatewayPrioritizesSoonestResetSubscription(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Alerts.Enabled = false
+	cfg.Alerts.Desktop = false
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "agy-1", Name: "five-day", Kind: config.KindACP, Backend: "agy", Enabled: true, Models: []string{"gemini-4-neon"}, MaxConcurrency: 2},
+		{ID: "agy-2", Name: "one-day", Kind: config.KindACP, Backend: "agy", Enabled: true, Models: []string{"gemini-4-neon"}, MaxConcurrency: 2},
+	}
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	logs := logbuf.New(50, dir, sec.KnownSecrets)
+	defer logs.Close()
+
+	srv := New(dir, cfg, sec, reg, logs)
+	defer srv.usage.Close()
+	srv.pool.SetLoginRestoredHook(nil)
+	srv.pool.SetLoginCheck(func([]config.AccountConfig) map[string]string { return nil })
+
+	now := time.Now()
+	in2h := now.Add(2 * time.Hour)
+	in4h := now.Add(4 * time.Hour)
+	in1d := now.Add(24 * time.Hour)
+	in5d := now.Add(5 * 24 * time.Hour)
+
+	// agy-1 has a shorter 5h reset (2h) but a 5-day weekly reset; agy-2 has a 1-day weekly reset.
+	rep := quota.Report{
+		UpdatedAt: now,
+		Accounts: []quota.AccountQuota{
+			{
+				AccountID: "agy-1",
+				Backend:   "agy",
+				Source:    "agy-live",
+				Groups: []quota.QuotaGroup{{
+					ID:        quota.GroupGemini,
+					Primary:   &quota.Window{Label: "5h", UsedPercent: 10, LeftPercent: 90, ResetsAt: &in2h},
+					Secondary: &quota.Window{Label: "Weekly", UsedPercent: 20, LeftPercent: 80, ResetsAt: &in5d},
+				}},
+			},
+			{
+				AccountID: "agy-2",
+				Backend:   "agy",
+				Source:    "agy-live",
+				Groups: []quota.QuotaGroup{{
+					ID:        quota.GroupGemini,
+					Primary:   &quota.Window{Label: "5h", UsedPercent: 10, LeftPercent: 90, ResetsAt: &in4h},
+					Secondary: &quota.Window{Label: "Weekly", UsedPercent: 20, LeftPercent: 80, ResetsAt: &in1d},
+				}},
+			},
+		},
+	}
+	srv.mu.Lock()
+	srv.remoteQuota = &rep
+	srv.mu.Unlock()
+
+	plan, err := srv.router.Resolve("agy/gemini-4-neon")
+	if err != nil {
+		t.Fatalf("router.Resolve: %v", err)
+	}
+	req := srv.poolSelectRequest(context.Background(), plan, "", nil)
+
+	if prev, ok := srv.pool.Preview(req); !ok || prev.ID != "agy-2" {
+		t.Fatalf("Preview = (%q, %v), want (agy-2, true)", prev.ID, ok)
+	}
+	ex := srv.pool.Explain(req)
+	if ex.ChosenID != "agy-2" || !strings.Contains(ex.Why, "resets soonest") {
+		t.Fatalf("Explain = (chosen=%q, why=%q), want agy-2 / resets soonest", ex.ChosenID, ex.Why)
+	}
+	lease, err := srv.pool.Acquire(req)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	defer lease.Release()
+	if lease.Account.ID != "agy-2" {
+		t.Fatalf("Acquire chose %q, want agy-2", lease.Account.ID)
 	}
 }

@@ -72,6 +72,7 @@ func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time)
 			candidate[id] = true
 		}
 		used := make(map[string]float64, len(req.CandidateIDs))
+		var resets map[string]time.Time
 		var out map[string]time.Time
 		for _, aq := range s.routingQuotaReport().Accounts {
 			if !candidate[aq.AccountID] {
@@ -81,6 +82,12 @@ func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time)
 			if u.HasData {
 				used[aq.AccountID] = u.UsedPct
 			}
+			if !u.NextResetAt.IsZero() {
+				if resets == nil {
+					resets = make(map[string]time.Time)
+				}
+				resets[aq.AccountID] = u.NextResetAt
+			}
 			if u.Exhausted {
 				if out == nil {
 					out = make(map[string]time.Time)
@@ -89,6 +96,7 @@ func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time)
 			}
 		}
 		req.QuotaUsedPct = used
+		req.QuotaResetsAt = resets
 		req.QuotaExhausted = out
 		if s.limits != nil {
 			req.LimitReached = s.limitBlocks(cfg, req.CandidateIDs, req.UpstreamModel, now)
