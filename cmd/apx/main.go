@@ -127,6 +127,8 @@ func run(args []string) error {
 			return cmdExportSessions(args[1:])
 		case "import-sessions":
 			return cmdImportSessions(args[1:])
+		case "gc":
+			return cmdGC(args[1:])
 		case "agent-guide":
 			return cmdAgentGuide()
 		case "update":
@@ -201,6 +203,8 @@ Usage:
   apx restore <file.tar.gz>       Restore a backup (refuses while apx runs; --force overrides); replaced files go to restore-backup-<time>/
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
+  apx gc [--apply] [--sessions-days 30] [--keep-backups 5] [--include-agy] [--agy-days 30] [--json]
+                                  Preview or remove stale binaries, backups, sessions, and old agy history
   apx agent-guide                 Print compact CLI automation reference for AI agents
   apx update [all|tools] [--check] [--yes]
                                   Update apx, sync ACP registry, and update all installed CLIs/adapters
@@ -1181,39 +1185,7 @@ func cmdUsage(args []string) error {
 	if len(qrep.Accounts) == 0 {
 		fmt.Println("  (no accounts configured)")
 	} else {
-		now := time.Now()
-		fmt.Printf("  %-18s %-8s %-28s %-26s %s\n", "ACCOUNT", "PLAN", "PRIMARY / HOURLY", "WEEKLY / SECONDARY", "APX 5h/7d")
-		fmtWin := func(w *quota.Window) string {
-			if w == nil {
-				return "—"
-			}
-			s := fmt.Sprintf("%s: %.0f%% left", w.Label, w.LeftPercent)
-			if r := quota.FormatResetIn(w.ResetsAt, now); r != "" {
-				s += " (resets " + r + ")"
-			}
-			return s
-		}
-		for _, q := range qrep.Accounts {
-			plan := q.PlanType
-			if plan == "" {
-				plan = q.Source
-			}
-			prim := fmtWin(q.Primary)
-			if q.Primary == nil && q.Credits != "" {
-				prim = q.Credits
-			}
-			localCol := fmt.Sprintf("%s / %s reqs", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d))
-			if q.Tokens5h > 0 || q.Tokens7d > 0 {
-				localCol = fmt.Sprintf("%s/%s reqs (%s/%s tok)", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d), usage.FormatCount(q.Tokens5h), usage.FormatCount(q.Tokens7d))
-			}
-			fmt.Printf("  %-18s %-8s %-28s %-26s %s\n",
-				q.AccountName, plan, prim, fmtWin(q.Secondary), localCol)
-			for _, g := range q.Groups {
-				if g.ID == "monthly" {
-					fmt.Printf("  %-18s %-8s %s\n", "", "", fmtWin(g.Primary))
-				}
-			}
-		}
+		fmt.Print(formatQuotaTable(qrep.Accounts, time.Now()))
 	}
 
 	fmt.Println("\nBy Account:")
@@ -1243,6 +1215,56 @@ func cmdUsage(args []string) error {
 		}
 	}
 	return nil
+}
+
+// formatQuotaTable renders subscription limits, expanding accounts that report
+// multiple quota groups (such as agy's Claude & GPT and Gemini pools) into one
+// row per group to match the TUI usage view.
+func formatQuotaTable(accounts []quota.AccountQuota, now time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n", "ACCOUNT", "PLAN", "PRIMARY / HOURLY", "WEEKLY / SECONDARY", "APX 5h/7d")
+	fmtWin := func(w *quota.Window) string {
+		if w == nil {
+			return "—"
+		}
+		s := fmt.Sprintf("%s: %.0f%% left", w.Label, w.LeftPercent)
+		if r := quota.FormatResetIn(w.ResetsAt, now); r != "" {
+			s += " (resets " + r + ")"
+		}
+		return s
+	}
+	for _, q := range accounts {
+		plan := q.PlanType
+		if plan == "" {
+			plan = q.Source
+		}
+		localCol := fmt.Sprintf("%s / %s reqs", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d))
+		if q.Tokens5h > 0 || q.Tokens7d > 0 {
+			localCol = fmt.Sprintf("%s/%s reqs (%s/%s tok)", usage.FormatCount(q.Local5h), usage.FormatCount(q.Local7d), usage.FormatCount(q.Tokens5h), usage.FormatCount(q.Tokens7d))
+		}
+		if len(q.Groups) == 0 {
+			prim := fmtWin(q.Primary)
+			if q.Primary == nil && q.Credits != "" {
+				prim = q.Credits
+			}
+			fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n",
+				q.AccountName, plan, prim, fmtWin(q.Secondary), localCol)
+			continue
+		}
+		for i, g := range q.Groups {
+			name := q.AccountName
+			if g.Name != "" {
+				name = q.AccountName + " · " + g.Name
+			}
+			loc := ""
+			if i == 0 {
+				loc = localCol
+			}
+			fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n",
+				name, plan, fmtWin(g.Primary), fmtWin(g.Secondary), loc)
+		}
+	}
+	return b.String()
 }
 
 func cmdHealth(args []string) error {
