@@ -399,6 +399,7 @@ func TestAllConfigSettingsCoveredByTUI(t *testing.T) {
 		reflect.TypeFor[config.SessionsConfig](),
 		reflect.TypeFor[config.LimitsConfig](),
 		reflect.TypeFor[config.ImagesConfig](),
+		reflect.TypeFor[config.GCConfig](),
 		reflect.TypeFor[config.AccountConfig](),
 	}
 
@@ -419,5 +420,59 @@ func TestAllConfigSettingsCoveredByTUI(t *testing.T) {
 				t.Errorf("config field %s is not referenced in internal/tui/*.go — expose it in the TUI (see AGENTS.md) or add it to tuiExemptConfigFields if internal-only", key)
 			}
 		}
+	}
+}
+
+func TestAutoGCSettings(t *testing.T) {
+	app := newMenuApp(t, "7", 0)
+	t.Cleanup(func() { _ = app.srv.Stop(context.Background()) })
+
+	findRow := func(label string) settingRow {
+		t.Helper()
+		for _, r := range app.settingsRows() {
+			if r.label == label {
+				return r
+			}
+		}
+		t.Fatalf("missing settings row %q", label)
+		return settingRow{}
+	}
+
+	if got := findRow("Auto GC").value; got != "off" {
+		t.Fatalf("initial Auto GC = %q, want off", got)
+	}
+	app.runSetting(findRow("Auto GC").idx)
+	if !app.srv.Config().GC.Enabled {
+		t.Fatal("Auto GC toggle did not enable GC")
+	}
+	if got := findRow("Auto GC").value; got != "ON (every 24h)" {
+		t.Fatalf("enabled Auto GC = %q, want ON (every 24h)", got)
+	}
+
+	app.runSetting(findRow("Auto GC Interval").idx)
+	if err := app.editOnSubmit("-1"); err == nil {
+		t.Fatal("Auto GC Interval accepted negative value")
+	}
+	if err := app.editOnSubmit("12"); err != nil {
+		t.Fatalf("Auto GC Interval save 12: %v", err)
+	}
+	if got := app.srv.Config().GC.IntervalHours; got != 12 {
+		t.Fatalf("IntervalHours = %d, want 12", got)
+	}
+
+	app.runSetting(findRow("Auto GC Orphan Age").idx)
+	if err := app.editOnSubmit("48"); err != nil {
+		t.Fatalf("Auto GC Orphan Age save 48: %v", err)
+	}
+	if got := app.srv.Config().GC.OrphanAgeHours; got != 48 {
+		t.Fatalf("OrphanAgeHours = %d, want 48", got)
+	}
+
+	app.runSetting(findRow("Auto GC Keep Backups").idx)
+	if err := app.editOnSubmit("3"); err != nil {
+		t.Fatalf("Auto GC Keep Backups save 3: %v", err)
+	}
+	if got := app.srv.Config().GC.KeepBackups; got != 3 {
+		t.Fatalf("KeepBackups = %d, want 3", got)
 	}
 }

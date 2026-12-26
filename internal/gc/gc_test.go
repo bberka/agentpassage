@@ -1,4 +1,4 @@
-package main
+package gc
 
 import (
 	"os"
@@ -33,7 +33,7 @@ func writeTimedJSON(t *testing.T, path, content string, modTime time.Time) {
 	}
 }
 
-func TestRunGCDryRunAndApply(t *testing.T) {
+func TestRunDryRunAndApply(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	old := now.AddDate(0, 0, -40)
@@ -48,7 +48,6 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 	writeTimedFile(t, updateTmp, 10, fresh)
 	writeTimedFile(t, activeBin, 200, old)
 
-	// Rolling backups untouched; dated bak-* and corrupt-* kept separately.
 	keepBak := filepath.Join(dir, "config.toml.bak")
 	bakNew := filepath.Join(dir, "config.toml.bak-20261225")
 	bakOld := filepath.Join(dir, "config.toml.bak-20261201")
@@ -60,7 +59,6 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 	writeTimedFile(t, corruptNew, 45, fresh)
 	writeTimedFile(t, corruptOld, 35, old)
 
-	// Sessions: old JSON with old updated_at, old mtime JSON with fresh updated_at, fresh JSON, stale .tmp.
 	oldSess := filepath.Join(dir, "sessions", "old.json")
 	touchedFreshSess := filepath.Join(dir, "sessions", "fresh_updated.json")
 	freshSess := filepath.Join(dir, "sessions", "fresh.json")
@@ -70,7 +68,6 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 	writeTimedJSON(t, freshSess, `{"id":"fresh","updated_at":"2026-12-25T00:00:00Z"}`, fresh)
 	writeTimedFile(t, staleTmp, 15, now.Add(-2*time.Hour))
 
-	// Agy conversations: old DB + fresh WAL must stay together; fully old DB+WAL removed together.
 	convDir := filepath.Join(dir, "profiles", "agy", "acct1", ".gemini", "antigravity-cli", "conversations")
 	oldDB := filepath.Join(convDir, "c1.db")
 	oldWAL := filepath.Join(convDir, "c1.db-wal")
@@ -81,8 +78,7 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 	writeTimedFile(t, mixedDB, 300, old)
 	writeTimedFile(t, mixedWAL, 50, fresh)
 
-	// Default dry-run: SessionsDays=0 keeps sessions and emits both hints.
-	dry := runGC(dir, gcOptions{Apply: false, SessionsDays: 0, KeepBackups: 1, AgyDays: 30}, now)
+	dry := Run(dir, Options{Apply: false, SessionsDays: 0, KeepBackups: 1, AgyDays: 30}, now)
 	if dry.TotalFiles != 6 || dry.TotalBytes != 255 {
 		t.Fatalf("dry run mismatch: %+v", dry)
 	}
@@ -93,8 +89,7 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 		t.Fatalf("expected agy hint (2 files, 600 B), got %+v", dry.AgyHint)
 	}
 
-	// Apply with --sessions-days 30 and --include-agy.
-	res := runGC(dir, gcOptions{Apply: true, SessionsDays: 30, KeepBackups: 1, IncludeAgy: true, AgyDays: 30}, now)
+	res := Run(dir, Options{Apply: true, SessionsDays: 30, KeepBackups: 1, IncludeAgy: true, AgyDays: 30}, now)
 	if res.Removed != 9 || res.Failed != 0 {
 		t.Fatalf("apply mismatch: %+v", res)
 	}
@@ -109,8 +104,7 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 		}
 	}
 
-	// Compress remaining uncompressed session JSON files into .json.gz.
-	comp := runGC(dir, gcOptions{Apply: true, SessionsDays: 0, KeepBackups: 1, CompressSessions: true}, now)
+	comp := Run(dir, Options{Apply: true, SessionsDays: 0, KeepBackups: 1, CompressSessions: true}, now)
 	if comp.CompressedSessions != 2 {
 		t.Fatalf("expected 2 compressed sessions, got %+v", comp)
 	}
@@ -124,13 +118,12 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 	}
 }
 
-func TestRunGCPrunesOnlyOldOrphanedAgyUnits(t *testing.T) {
+func TestRunPrunesOnlyOldOrphanedAgyUnits(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-48 * time.Hour)
 	recent := now.Add(-2 * time.Hour)
 
-	// One apx session references "keep-id".
 	writeTimedJSON(t, filepath.Join(dir, "sessions", "s1.json"), `{"id":"s1","updated_at":"2026-12-20T00:00:00Z","agent_session":{"session_id":"keep-id"}}`, old)
 
 	cliDir := filepath.Join(dir, "profiles", "agy", "acct1", ".gemini", "antigravity-cli")
@@ -149,12 +142,12 @@ func TestRunGCPrunesOnlyOldOrphanedAgyUnits(t *testing.T) {
 	writeTimedFile(t, orphBrainFile, 80, old)
 	writeTimedFile(t, keepBrainFile, 90, old)
 
-	dry := runGC(dir, gcOptions{Apply: false, AgyDays: 30, AgyOrphanHours: 24}, now)
+	dry := Run(dir, Options{Apply: false, AgyDays: 30, AgyOrphanHours: 24}, now)
 	if dry.AgyOrphansHint == nil || dry.AgyOrphansHint.Files != 3 || dry.AgyOrphansHint.Bytes != 330 {
 		t.Fatalf("unexpected orphan hint: %+v", dry.AgyOrphansHint)
 	}
 
-	res := runGC(dir, gcOptions{Apply: true, AgyDays: 30, PruneAgyOrphans: true, AgyOrphanHours: 24}, now)
+	res := Run(dir, Options{Apply: true, AgyDays: 30, PruneAgyOrphans: true, AgyOrphanHours: 24}, now)
 	if res.Removed != 3 || res.Failed != 0 {
 		t.Fatalf("unexpected orphan apply result: %+v", res)
 	}
@@ -167,5 +160,44 @@ func TestRunGCPrunesOnlyOldOrphanedAgyUnits(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("expected %s preserved, err=%v", p, err)
 		}
+	}
+}
+
+func TestRunSafeLockedRespectsLockAndFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+
+	staleBin := filepath.Join(dir, "bin", "agy.exe.123.old")
+	writeTimedFile(t, staleBin, 100, old)
+
+	// Corrupt session must make orphan pruning fail closed (keep orphaned DB).
+	writeTimedJSON(t, filepath.Join(dir, "sessions", "bad.json"), `{not-json`, old)
+	orphDB := filepath.Join(dir, "profiles", "agy", "acct1", ".gemini", "antigravity-cli", "conversations", "orph.db")
+	writeTimedFile(t, orphDB, 200, old)
+
+	// Fresh lock skips the run.
+	lockPath := filepath.Join(dir, lockFileName)
+	writeTimedFile(t, lockPath, 5, now.Add(-time.Minute))
+	if _, ok := RunSafeLocked(dir, 24, 5, now); ok {
+		t.Fatal("expected RunSafeLocked to skip when lock is fresh")
+	}
+
+	// Stale lock is reclaimed, stale bin is removed, orphaned DB is preserved (fail closed).
+	if err := os.Chtimes(lockPath, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rep, ok := RunSafeLocked(dir, 24, 5, now)
+	if !ok {
+		t.Fatal("expected RunSafeLocked to reclaim stale lock")
+	}
+	if rep.Removed != 1 {
+		t.Fatalf("expected only staleBin removed, got %+v", rep)
+	}
+	if _, err := os.Stat(orphDB); err != nil {
+		t.Fatalf("expected orphaned DB preserved when sessions unreadable, err=%v", err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected lock released after RunSafeLocked, err=%v", err)
 	}
 }

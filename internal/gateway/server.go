@@ -109,6 +109,10 @@ type Server struct {
 	remoteUsage  *usage.Summary
 	remoteHealth *health.Report
 	remoteQuota  *quota.Report
+
+	gcStop context.CancelFunc
+	gcWake chan struct{}
+	gcWG   sync.WaitGroup
 }
 
 func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptors.Registry, logs *logbuf.Buffer) *Server {
@@ -471,6 +475,7 @@ func (s *Server) applyRuntimeConfig(cfg *config.Config) {
 	if s.alerts != nil {
 		s.alerts.UpdateConfig(cfg.Alerts)
 	}
+	s.syncAutoGC(cfg)
 }
 
 // NotifyRunningDaemon asks an already-running apx daemon/service to hot-reload config & secrets.
@@ -1074,6 +1079,7 @@ func (s *Server) Start() error {
 	if s.quota != nil {
 		s.quota.Start()
 	}
+	s.startAutoGCIfEnabled()
 
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1102,6 +1108,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	if s.quota != nil {
 		s.quota.Stop()
 	}
+	s.stopAutoGC()
 	if s.usage != nil {
 		_ = s.usage.Close()
 	}

@@ -74,6 +74,7 @@ type Config struct {
 	Limits   LimitsConfig    `toml:"limits"`
 	Images   ImagesConfig    `toml:"images"`
 	WebChat  WebChatConfig   `toml:"webchat"`
+	GC       GCConfig        `toml:"gc"`
 	Accounts []AccountConfig `toml:"accounts"`
 	Models   []ModelOverride `toml:"models"`
 	Routing  []RoutingRule   `toml:"routing"`
@@ -95,6 +96,48 @@ type WebChatConfig struct {
 	// MaxToolOutputChars caps a single tool result pasted into a web chat
 	// input box (0 = default 24000).
 	MaxToolOutputChars int `toml:"max_tool_output_chars,omitempty" json:"max_tool_output_chars,omitempty"`
+}
+
+// GCConfig configures optional automatic background cleanup of zero-risk
+// leftovers (stale bin/*.old files, old dated config backups, stale session
+// *.tmp files, and unreferenced agy units older than OrphanAgeHours).
+// Off by default; never prunes apx sessions or active/recent agy units.
+type GCConfig struct {
+	Enabled        bool `toml:"enabled" json:"enabled"`
+	IntervalHours  int  `toml:"interval_hours,omitempty" json:"interval_hours,omitempty"`
+	OrphanAgeHours int  `toml:"orphan_age_hours,omitempty" json:"orphan_age_hours,omitempty"`
+	KeepBackups    int  `toml:"keep_backups,omitempty" json:"keep_backups,omitempty"`
+}
+
+// EffectiveIntervalHours returns hours between automatic GC runs. Defaults to 24.
+func (g GCConfig) EffectiveIntervalHours() int {
+	if g.IntervalHours <= 0 {
+		return 24
+	}
+	return g.IntervalHours
+}
+
+// Interval returns how often automatic GC runs. Defaults to 24 hours.
+func (g GCConfig) Interval() time.Duration {
+	return time.Duration(g.EffectiveIntervalHours()) * time.Hour
+}
+
+// EffectiveOrphanAgeHours returns the minimum age in hours before an
+// unreferenced agy conversation/brain unit is pruned. Defaults to 24.
+func (g GCConfig) EffectiveOrphanAgeHours() int {
+	if g.OrphanAgeHours <= 0 {
+		return 24
+	}
+	return g.OrphanAgeHours
+}
+
+// EffectiveKeepBackups returns how many dated config.toml backups to keep per
+// prefix during automatic GC. Defaults to 5.
+func (g GCConfig) EffectiveKeepBackups() int {
+	if g.KeepBackups <= 0 {
+		return 5
+	}
+	return g.KeepBackups
 }
 
 // SessionsConfig controls how a conversation (requests sharing a session key)
@@ -1174,6 +1217,9 @@ func (c *Config) Normalize() {
 	c.ACP.APIKeyHarnessCommand = strings.TrimSpace(c.ACP.APIKeyHarnessCommand)
 	c.Sessions.AutoCompactTokens = max(c.Sessions.AutoCompactTokens, 0)
 	c.Sessions.AutoCompactIdleSeconds = max(c.Sessions.AutoCompactIdleSeconds, 0)
+	c.GC.IntervalHours = max(c.GC.IntervalHours, 0)
+	c.GC.OrphanAgeHours = max(c.GC.OrphanAgeHours, 0)
+	c.GC.KeepBackups = max(c.GC.KeepBackups, 0)
 	if c.Sessions.AutoCompactPercent != 0 {
 		c.Sessions.AutoCompactPercent = min(max(c.Sessions.AutoCompactPercent, 50), 95)
 	}
