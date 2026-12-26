@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -373,5 +374,65 @@ func TestAPIKeyHarnessFallbackToBuiltin(t *testing.T) {
 	gw.ApplyLoadedConfig(cfg)
 	if _, _, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat", ""); ok {
 		t.Fatalf("expected per-account builtin override to disable harness delegation")
+	}
+}
+
+func TestAPIKeyManagedHarnessValidProfileName(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	binName := "pi-acp"
+	if runtime.GOOS == "windows" {
+		binName = "pi-acp.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cfg := config.Default()
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessPi
+	cfg.ACP.APIKeyHarnessMode = config.APIKeyHarnessModeManaged
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID:      "ds",
+			Name:    "main",
+			Kind:    config.KindAPIKey,
+			Backend: "deepseek",
+			Enabled: true,
+			Models:  []string{"deepseek-chat"},
+		},
+	}
+	cfg.Normalize()
+
+	reg, _ := descriptors.LoadRegistry(dir)
+	sec := secrets.NewFileOnly(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() {
+		gw.ACP().Close()
+		if u := gw.Usage(); u != nil {
+			_ = u.Close()
+		}
+	})
+
+	srv := New(gw)
+	t.Cleanup(srv.closeLoopback)
+
+	acct, model, ok := srv.resolveAPIKeyHarness("deepseek/deepseek-chat", "")
+	if !ok {
+		t.Fatalf("expected managed pi harness to resolve, got fallback to built-in loop")
+	}
+	if err := config.ValidateName(acct.Name); err != nil {
+		t.Fatalf("managed harness account name %q is invalid: %v", acct.Name, err)
+	}
+	if model != "apx/deepseek/deepseek-chat" {
+		t.Fatalf("harness model = %q, want apx/deepseek/deepseek-chat", model)
+	}
+	modelsPath := filepath.Join(dir, "profiles", "pi", managedHarnessName, "models.json")
+	raw, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatalf("read synced managed pi models.json: %v", err)
+	}
+	if !strings.Contains(string(raw), "deepseek/deepseek-chat") {
+		t.Fatalf("expected deepseek/deepseek-chat in %s, got: %s", modelsPath, raw)
 	}
 }
