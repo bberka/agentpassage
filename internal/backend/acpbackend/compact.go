@@ -205,8 +205,12 @@ func (w *worker) runIdleCompact(sessionKey string, sess *acpSession) {
 	sess.idleCompacted = true
 	sess.lastUsed = time.Now()
 	sess.compactDone = nil
+	evicted := w.sessions[sessionKey] != sess
 	close(done)
 	w.sessMu.Unlock()
+	if evicted {
+		w.closeSession(sess)
+	}
 }
 
 // compactSession asks the agent to compact the session before the next turn.
