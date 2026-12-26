@@ -208,6 +208,7 @@ func SanitizeChildEnv(baseEnv, extraEnv []string, acct config.AccountConfig) []s
 	}
 	if acct.Sandbox == "" {
 		preserveHostCLIConfig(baseEnv, overrides)
+		preserveHostToolCaches(baseEnv, overrides)
 		preserveGHKeyringShim(baseEnv, overrides)
 	}
 	// Stop agy.exe from spawning a detached `--bg-updater` child without
@@ -321,6 +322,152 @@ func preserveHostCLIConfig(baseEnv []string, overrides map[string]string) {
 				break
 			}
 		}
+	}
+}
+
+// preserveHostToolCaches redirects package-manager, compiler, and runtime
+// caches to the host's systemwide locations when apx isolates an unsandboxed
+// account via HOME or USERPROFILE, avoiding multi-GB duplication across
+// profiles. Explicit values already present in baseEnv or overrides are kept.
+func preserveHostToolCaches(baseEnv []string, overrides map[string]string) {
+	_, overridesHome := overrides["HOME"]
+	_, overridesProfile := overrides["USERPROFILE"]
+	if !overridesHome && !overridesProfile {
+		return
+	}
+	baseVals := make(map[string]string, len(baseEnv))
+	var hostHome, hostProfile, hostXDG, localAppData, appData string
+	for _, kv := range baseEnv {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		baseVals[strings.ToUpper(k)] = trimmed
+		switch k {
+		case "HOME":
+			hostHome = trimmed
+		case "USERPROFILE":
+			hostProfile = trimmed
+		case "XDG_CACHE_HOME":
+			hostXDG = trimmed
+		case "LOCALAPPDATA":
+			localAppData = trimmed
+		case "APPDATA":
+			appData = trimmed
+		}
+	}
+	home := hostHome
+	if home == "" {
+		home = hostProfile
+	}
+	if home == "" {
+		return
+	}
+	setIfUnset := func(key, val string) {
+		if val == "" || hasEnvKeyFold(overrides, key) {
+			return
+		}
+		if _, exists := baseVals[strings.ToUpper(key)]; exists {
+			return
+		}
+		overrides[key] = val
+	}
+	getBase := func(key, fallback string) string {
+		if v, ok := baseVals[strings.ToUpper(key)]; ok {
+			return v
+		}
+		return fallback
+	}
+
+	isWin := runtime.GOOS == "windows"
+	isMac := runtime.GOOS == "darwin"
+
+	xdgCache := hostXDG
+	if xdgCache == "" {
+		xdgCache = filepath.Join(home, ".cache")
+	}
+	if isWin && localAppData == "" {
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
+	if isWin && appData == "" {
+		appData = filepath.Join(home, "AppData", "Roaming")
+	}
+
+	// XDG cache root (leaves XDG_CONFIG_HOME and XDG_DATA_HOME isolated for logins).
+	setIfUnset("XDG_CACHE_HOME", xdgCache)
+
+	// Go.
+	gopath := getBase("GOPATH", filepath.Join(home, "go"))
+	setIfUnset("GOPATH", gopath)
+	setIfUnset("GOMODCACHE", filepath.Join(gopath, "pkg", "mod"))
+	switch {
+	case isWin:
+		setIfUnset("GOCACHE", filepath.Join(localAppData, "go-build"))
+	case isMac:
+		setIfUnset("GOCACHE", filepath.Join(home, "Library", "Caches", "go-build"))
+	default:
+		setIfUnset("GOCACHE", filepath.Join(xdgCache, "go-build"))
+	}
+
+	// Rust / Cargo.
+	setIfUnset("CARGO_HOME", filepath.Join(home, ".cargo"))
+	setIfUnset("RUSTUP_HOME", filepath.Join(home, ".rustup"))
+
+	// Node / npm / pnpm / yarn / bun / deno / Playwright.
+	if isWin {
+		setIfUnset("npm_config_cache", filepath.Join(localAppData, "npm-cache"))
+		setIfUnset("PNPM_HOME", filepath.Join(localAppData, "pnpm"))
+		setIfUnset("PNPM_STORE_DIR", filepath.Join(localAppData, "pnpm", "store"))
+		setIfUnset("YARN_CACHE_FOLDER", filepath.Join(localAppData, "Yarn", "Cache"))
+		setIfUnset("DENO_DIR", filepath.Join(localAppData, "deno"))
+		setIfUnset("PLAYWRIGHT_BROWSERS_PATH", filepath.Join(localAppData, "ms-playwright"))
+	} else if isMac {
+		setIfUnset("npm_config_cache", filepath.Join(home, ".npm"))
+		setIfUnset("PNPM_HOME", filepath.Join(home, "Library", "pnpm"))
+		setIfUnset("PNPM_STORE_DIR", filepath.Join(home, "Library", "pnpm", "store"))
+		setIfUnset("YARN_CACHE_FOLDER", filepath.Join(home, "Library", "Caches", "Yarn"))
+		setIfUnset("DENO_DIR", filepath.Join(home, "Library", "Caches", "deno"))
+		setIfUnset("PLAYWRIGHT_BROWSERS_PATH", filepath.Join(home, "Library", "Caches", "ms-playwright"))
+	} else {
+		setIfUnset("npm_config_cache", filepath.Join(home, ".npm"))
+		setIfUnset("PNPM_HOME", filepath.Join(home, ".local", "share", "pnpm"))
+		setIfUnset("PNPM_STORE_DIR", filepath.Join(home, ".local", "share", "pnpm", "store"))
+		setIfUnset("YARN_CACHE_FOLDER", filepath.Join(xdgCache, "yarn"))
+		setIfUnset("DENO_DIR", filepath.Join(xdgCache, "deno"))
+		setIfUnset("PLAYWRIGHT_BROWSERS_PATH", filepath.Join(xdgCache, "ms-playwright"))
+	}
+	setIfUnset("BUN_INSTALL_CACHE_DIR", filepath.Join(home, ".bun", "install", "cache"))
+
+	// Python / pip / uv / HuggingFace.
+	if isWin {
+		setIfUnset("PIP_CACHE_DIR", filepath.Join(localAppData, "pip", "Cache"))
+		setIfUnset("UV_CACHE_DIR", filepath.Join(localAppData, "uv", "cache"))
+		setIfUnset("UV_PYTHON_INSTALL_DIR", filepath.Join(appData, "uv", "python"))
+		setIfUnset("UV_TOOL_DIR", filepath.Join(appData, "uv", "tools"))
+	} else if isMac {
+		setIfUnset("PIP_CACHE_DIR", filepath.Join(home, "Library", "Caches", "pip"))
+		setIfUnset("UV_CACHE_DIR", filepath.Join(home, "Library", "Caches", "uv"))
+		setIfUnset("UV_PYTHON_INSTALL_DIR", filepath.Join(home, ".local", "share", "uv", "python"))
+		setIfUnset("UV_TOOL_DIR", filepath.Join(home, ".local", "share", "uv", "tools"))
+	} else {
+		setIfUnset("PIP_CACHE_DIR", filepath.Join(xdgCache, "pip"))
+		setIfUnset("UV_CACHE_DIR", filepath.Join(xdgCache, "uv"))
+		setIfUnset("UV_PYTHON_INSTALL_DIR", filepath.Join(home, ".local", "share", "uv", "python"))
+		setIfUnset("UV_TOOL_DIR", filepath.Join(home, ".local", "share", "uv", "tools"))
+	}
+	setIfUnset("HF_HOME", filepath.Join(xdgCache, "huggingface"))
+
+	// JVM / Gradle & .NET / NuGet.
+	setIfUnset("GRADLE_USER_HOME", filepath.Join(home, ".gradle"))
+	setIfUnset("NUGET_PACKAGES", filepath.Join(home, ".nuget", "packages"))
+	if isWin {
+		setIfUnset("NUGET_HTTP_CACHE_PATH", filepath.Join(localAppData, "NuGet", "v3-cache"))
+	} else {
+		setIfUnset("NUGET_HTTP_CACHE_PATH", filepath.Join(home, ".local", "share", "NuGet", "v3-cache"))
 	}
 }
 
