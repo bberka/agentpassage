@@ -45,3 +45,30 @@ func TestPayloadsCarryAttachments(t *testing.T) {
 		t.Fatalf("anthropic blocks = %v", types)
 	}
 }
+
+func TestDropToolMessagesWithoutID(t *testing.T) {
+	msgs := []backend.Message{
+		{Role: "user", Content: "hi"},
+		{Role: "tool", ToolCallID: "", Content: "orphan"},
+		{Role: "assistant", ToolCalls: []backend.ToolCall{{ID: "call_1", Name: "ls", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "call_1", Content: "a.go"},
+		{Role: "assistant", Content: "done"},
+	}
+
+	oa := openAIMessages(msgs)
+	if len(oa) != 4 {
+		t.Fatalf("openAIMessages len = %d, want 4: %+v", len(oa), oa)
+	}
+	if oa[2]["role"] != "tool" || oa[2]["tool_call_id"] != "call_1" {
+		t.Fatalf("unexpected openAI tool message: %+v", oa[2])
+	}
+
+	an := anthropicMessages(msgs)
+	if len(an) != 4 {
+		t.Fatalf("anthropicMessages len = %d, want 4: %+v", len(an), an)
+	}
+	blocks, ok := an[2]["content"].([]map[string]any)
+	if !ok || len(blocks) != 1 || blocks[0]["tool_use_id"] != "call_1" {
+		t.Fatalf("unexpected anthropic tool_result message: %+v", an[2])
+	}
+}

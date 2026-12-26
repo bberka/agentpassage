@@ -55,16 +55,29 @@ type bridgeSession struct {
 	allowAlways map[string]bool  // tools approved with allow_always for API-key turns
 }
 
+type persistedToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments,omitempty"`
+}
+
+type persistedMessage struct {
+	Role       string              `json:"role"`
+	Content    string              `json:"content"`
+	ToolCalls  []persistedToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string              `json:"tool_call_id,omitempty"`
+}
+
 type persistedSession struct {
-	ID        string            `json:"id"`
-	Cwd       string            `json:"cwd,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	Effort    string            `json:"effort,omitempty"`
-	Mode      string            `json:"mode,omitempty"`
-	HostMode  bool              `json:"host_mode,omitempty"`
-	Title     string            `json:"title,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	History   []backend.Message `json:"history,omitempty"`
+	ID        string             `json:"id"`
+	Cwd       string             `json:"cwd,omitempty"`
+	Model     string             `json:"model,omitempty"`
+	Effort    string             `json:"effort,omitempty"`
+	Mode      string             `json:"mode,omitempty"`
+	HostMode  bool               `json:"host_mode,omitempty"`
+	Title     string             `json:"title,omitempty"`
+	UpdatedAt time.Time          `json:"updated_at"`
+	History   []persistedMessage `json:"history,omitempty"`
 	// AgentSession is dropped when the conversation's file is, and ignored
 	// once older than backend.MaxAgentSessionAge.
 	AgentSession *backend.AgentSession `json:"agent_session,omitempty"`
