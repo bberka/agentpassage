@@ -725,3 +725,26 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestLimitedBufferAndReadFileSlice(t *testing.T) {
+	lb := newLimitedBuffer(10)
+	if n, err := lb.Write([]byte("0123456789abcdef")); err != nil || n != 16 {
+		t.Fatalf("Write = %d, %v; want 16, nil", n, err)
+	}
+	got := lb.String()
+	if !strings.HasPrefix(got, "0123456789") || !strings.Contains(got, "truncated") {
+		t.Fatalf("unexpected limitedBuffer output: %q", got)
+	}
+
+	p := filepath.Join(t.TempDir(), "lines.txt")
+	if err := os.WriteFile(p, []byte("l1\nl2\nl3\nl4\nl5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slice, err := readFileSlice(p, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slice != "l2\nl3" {
+		t.Fatalf("readFileSlice(2, 2) = %q, want %q", slice, "l2\nl3")
+	}
+}

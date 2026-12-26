@@ -472,6 +472,16 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	b.sessMu.Unlock()
 
 	if err != nil {
+		// Preserve any completed tool rounds from the API-key loop (dropping
+		// unanswered tool calls) so cancel/failure doesn't discard finished work.
+		if len(turnMsgs) > 0 {
+			if completed := fromPersistedHistory(toPersistedHistory(turnMsgs)); len(completed) > 0 {
+				b.sessMu.Lock()
+				bs.history = append(bs.history, completed...)
+				bs.updatedAt = time.Now()
+				b.sessMu.Unlock()
+			}
+		}
 		// Saved now, so a restart does not resume a session that is
 		// missing this turn or holds half of it.
 		b.saveSession(bs)
@@ -666,8 +676,8 @@ func (b *bridgeServer) runAPIKeyToolLoop(
 	allowAlways := bs.allowAlways
 	b.sessMu.Unlock()
 
-	rt := newToolRuntime(
-		promptCtx, bs.id, spec.reqCwd, b.gw.DataDir(), b.caps, b.callHost, b.notify,
+	rt := newToolRuntimeForSession(
+		b.ctx, bs, bs.id, spec.reqCwd, b.gw.DataDir(), b.caps, b.callHost, b.notify,
 		b.apiKeyPermMode(spec.reqModel, spec.permMode), spec.upstreamACPMode, spec.permHandler, allowAlways,
 		b.apiKeyMCPServers(spec.reqMCP, spec.reqCwd),
 	)

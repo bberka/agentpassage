@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -40,6 +42,7 @@ type toolRuntime struct {
 	sessionID   string
 	cwd         string
 	dataDir     string
+	guard       *pathGuard
 	caps        clientCaps
 	callHost    hostCallFunc
 	notify      notifyFunc
@@ -48,12 +51,35 @@ type toolRuntime struct {
 	permHandler func(context.Context, backend.PermissionRequest) backend.PermissionDecision
 	allowAlways map[string]bool
 
+	ownsMCP    bool
 	mcpClients []*mcpClient
 	mcpTools   map[string]mcpToolRef
 }
 
-func newToolRuntime(
-	ctx context.Context,
+func mcpCacheKey(specs []mcpSpec, cwd string) string {
+	raw, _ := json.Marshal(struct {
+		Cwd   string    `json:"cwd"`
+		Specs []mcpSpec `json:"specs"`
+	}{Cwd: cwd, Specs: specs})
+	return string(raw)
+}
+
+func mcpClientsAlive(clients []*mcpClient) bool {
+	for _, c := range clients {
+		if c.done != nil {
+			select {
+			case <-c.done:
+				return false
+			default:
+			}
+		}
+	}
+	return true
+}
+
+func newToolRuntimeForSession(
+	mcpCtx context.Context,
+	bs *bridgeSession,
 	sessionID, cwd, dataDir string,
 	caps clientCaps,
 	callHost hostCallFunc,
@@ -70,6 +96,7 @@ func newToolRuntime(
 		sessionID:   sessionID,
 		cwd:         cwd,
 		dataDir:     dataDir,
+		guard:       newPathGuard(dataDir),
 		caps:        caps,
 		callHost:    callHost,
 		notify:      notify,
@@ -77,14 +104,40 @@ func newToolRuntime(
 		acpMode:     acpMode,
 		permHandler: permHandler,
 		allowAlways: allowAlways,
+		ownsMCP:     bs == nil,
 		mcpTools:    make(map[string]mcpToolRef),
+	}
+	specs := parseMCPSpecs(mcpServers)
+	if len(specs) == 0 {
+		if bs != nil {
+			bs.closeMCPCache()
+		}
+		return rt
+	}
+	key := mcpCacheKey(specs, cwd)
+	if bs != nil {
+		bs.mcpCacheMu.Lock()
+		if bs.mcpCacheKey == key && len(bs.mcpClients) > 0 && mcpClientsAlive(bs.mcpClients) {
+			rt.mcpClients = bs.mcpClients
+			rt.mcpTools = bs.mcpTools
+			bs.mcpCacheMu.Unlock()
+			return rt
+		}
+		oldClients := bs.mcpClients
+		bs.mcpClients = nil
+		bs.mcpTools = nil
+		bs.mcpCacheKey = ""
+		bs.mcpCacheMu.Unlock()
+		for _, c := range oldClients {
+			c.close()
+		}
 	}
 	used := make(map[string]bool)
 	for _, t := range rt.builtinTools() {
 		used[t.Name] = true
 	}
-	for _, spec := range parseMCPSpecs(mcpServers) {
-		client, tools, err := startMCPClient(ctx, spec, cwd)
+	for _, spec := range specs {
+		client, tools, err := startMCPClient(mcpCtx, spec, cwd)
 		if err != nil {
 			continue
 		}
@@ -96,10 +149,20 @@ func newToolRuntime(
 			rt.mcpTools[exposed] = mcpToolRef{client: client, origName: orig, tool: t}
 		}
 	}
+	if bs != nil && len(rt.mcpClients) > 0 {
+		bs.mcpCacheMu.Lock()
+		bs.mcpCacheKey = key
+		bs.mcpClients = rt.mcpClients
+		bs.mcpTools = rt.mcpTools
+		bs.mcpCacheMu.Unlock()
+	}
 	return rt
 }
 
 func (rt *toolRuntime) close() {
+	if !rt.ownsMCP {
+		return
+	}
 	for _, c := range rt.mcpClients {
 		c.close()
 	}
@@ -301,6 +364,13 @@ func (rt *toolRuntime) authorize(ctx context.Context, tc backend.ToolCall, kind,
 	return dec.Approved
 }
 
+func (rt *toolRuntime) checkPath(abs string) error {
+	if rt.guard != nil {
+		return rt.guard.check(abs)
+	}
+	return checkSensitivePath(abs, rt.dataDir)
+}
+
 // resolvePath turns a tool path into an absolute path and rejects paths that
 // point into apx data or credential directories, including through symlinks.
 func (rt *toolRuntime) resolvePath(p string) (string, error) {
@@ -308,7 +378,7 @@ func (rt *toolRuntime) resolvePath(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkSensitivePath(abs, rt.dataDir); err != nil {
+	if err := rt.checkPath(abs); err != nil {
 		return "", err
 	}
 	return abs, nil
@@ -428,24 +498,50 @@ func (rt *toolRuntime) readFile(ctx context.Context, path string, offset, limit 
 		}
 		return out.Content, nil
 	}
+	if offset > 0 || limit > 0 {
+		return readFileSlice(abs, offset, limit)
+	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return "", err
 	}
-	text := string(data)
-	if offset > 0 || limit > 0 {
-		lines := strings.Split(text, "\n")
-		start := 0
-		if offset > 1 {
-			start = min(offset-1, len(lines))
-		}
-		end := len(lines)
-		if limit > 0 && start+limit < end {
-			end = start + limit
-		}
-		text = strings.Join(lines[start:end], "\n")
+	return string(data), nil
+}
+
+// readFileSlice streams line-by-line so reading a slice of a huge file never
+// loads the entire file into memory.
+func readFileSlice(abs string, offset, limit int) (string, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return "", err
 	}
-	return text, nil
+	defer f.Close()
+	start := 1
+	if offset > 1 {
+		start = offset
+	}
+	r := bufio.NewReader(f)
+	var lines []string
+	lineNo := 0
+	for {
+		line, rerr := r.ReadString('\n')
+		if len(line) > 0 || rerr == nil {
+			lineNo++
+			if lineNo >= start {
+				lines = append(lines, strings.TrimSuffix(line, "\n"))
+				if limit > 0 && len(lines) >= limit {
+					break
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", rerr
+		}
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func (rt *toolRuntime) writeFile(ctx context.Context, path, content string) (string, error) {
@@ -538,7 +634,7 @@ func (rt *toolRuntime) searchFiles(pattern, path string) (string, error) {
 			return nil
 		}
 		// Skip protected trees and symlinks that resolve into them.
-		if checkSensitivePath(p, rt.dataDir) != nil {
+		if rt.checkPath(p) != nil {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -600,9 +696,9 @@ func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (str
 	}
 	cmd := shellCommand(ctx, command)
 	cmd.Dir = workDir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := newLimitedBuffer(maxToolOutBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	err = cmd.Run()
 	text := out.String()
 	if err != nil {
@@ -612,6 +708,45 @@ func (rt *toolRuntime) runCommand(ctx context.Context, command, cwd string) (str
 		return "(no output)", nil
 	}
 	return text, nil
+}
+
+// limitedBuffer caps captured stdout/stderr in memory so runaway commands
+// cannot exhaust RAM. It is safe for concurrent writes from stdout and stderr.
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rem := l.limit - l.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = l.buf.Write(p[:rem])
+			l.truncated = true
+		} else {
+			_, _ = l.buf.Write(p)
+		}
+	} else {
+		l.truncated = true
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.truncated {
+		return l.buf.String() + "\n... (output truncated)"
+	}
+	return l.buf.String()
 }
 
 func shellCommand(ctx context.Context, command string) *exec.Cmd {

@@ -54,6 +54,23 @@ type bridgeSession struct {
 	cmdModel    int              // counts model switches, to drop a left model's list
 	prepared    chan struct{}    // closed when the upstream session is ready; guarded by sessMu
 	allowAlways map[string]bool  // tools approved with allow_always for API-key turns
+
+	mcpCacheMu  sync.Mutex
+	mcpCacheKey string
+	mcpClients  []*mcpClient
+	mcpTools    map[string]mcpToolRef
+}
+
+func (bs *bridgeSession) closeMCPCache() {
+	bs.mcpCacheMu.Lock()
+	clients := bs.mcpClients
+	bs.mcpClients = nil
+	bs.mcpTools = nil
+	bs.mcpCacheKey = ""
+	bs.mcpCacheMu.Unlock()
+	for _, c := range clients {
+		c.close()
+	}
 }
 
 type persistedToolCall struct {
@@ -254,6 +271,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	serveCtx, serveCancel := context.WithCancel(ctx)
 	defer serveCancel()
 	defer s.closeLoopback()
+	defer s.closeAllMCPCaches()
 
 	b := newBridgeServer(s, serveCtx, w)
 
@@ -285,4 +303,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	serveCancel()
 	b.prepareWG.Wait()
 	return scanner.Err()
+}
+
+func (s *Server) closeAllMCPCaches() {
+	s.sessMu.Lock()
+	list := make([]*bridgeSession, 0, len(s.sess))
+	for _, bs := range s.sess {
+		list = append(list, bs)
+	}
+	s.sessMu.Unlock()
+	for _, bs := range list {
+		bs.closeMCPCache()
+	}
 }
