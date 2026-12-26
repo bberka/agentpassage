@@ -97,6 +97,8 @@ func run(args []string) error {
 			return cmdUninstall(args[1:])
 		case "limits":
 			return cmdLimits(args[1:])
+		case "config":
+			return cmdConfig(args[1:])
 		case "tools":
 			return cmdTools(args[1:])
 		case "keys":
@@ -175,12 +177,13 @@ Usage:
   apx service <cmd>               Manage OS background service (install|uninstall|start|stop|restart|status|logs)
   apx acp                         Run apx as an ACP stdio bridge (for T3 Code, Zed, JetBrains...)
   apx mcp                         Run apx as an MCP stdio server with the generate_image tool
-  apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|start-command|remove)
-  apx models <cmd>                Manage models (list|fetch|enable|disable|duplicates)
+  apx accounts <cmd>              Manage accounts (list|add|enable|disable|edit|rename|login|test|start-command|remove)
+  apx models <cmd>                Manage models (list|fetch|enable|disable|rename|alias|duplicates|efforts|import-local)
   apx routing <cmd>               Manage routing, project rules & model fallbacks (list|add|edit|remove|explain)
   apx privacy <cmd>               Configure & test reversible privacy filter (status|enable|disable|config|test)
   apx tools [list|on|off]         Choose the MCP servers and skills accounts get
   apx limits [list|set|allow]     Ration weekly, monthly and balance limits per day
+  apx config <cmd>                Get, set, unset, list config settings or rotate-local-key
   apx keys <cmd>                  Manage scoped client/admin/dashboard API keys (list|create|enable|disable|revoke)
   apx usage [--period 1h|24h|7d|30d|all] [--refresh] [--json]
                                   Print usage, estimated costs, and live subscription limits
@@ -945,6 +948,12 @@ func cmdModels(args []string) error {
 	case "import-local":
 		return cmdModelsImportLocal(dataDir)
 
+	case "rename":
+		return cmdModelsOverride(dataDir, args[1:], "rename")
+
+	case "alias":
+		return cmdModelsOverride(dataDir, args[1:], "alias")
+
 	case "fetch", "refresh":
 		srv := gateway.New(dataDir, cfg, sec, reg, logs)
 		defer func() { _ = srv.Usage().Close() }()
@@ -956,6 +965,7 @@ func cmdModels(args []string) error {
 		type fetched struct {
 			id             string
 			models         []string
+			meta           map[string]config.ModelMeta
 			labels         map[string]string
 			efforts        map[string][]string
 			replaceEfforts bool
@@ -981,6 +991,7 @@ func cmdModels(args []string) error {
 			}
 			replaceEfforts := a.Kind == config.KindACP && res.EffortsComplete
 			a.MergeDiscoveredModels(res.Models, cfg.Accounts...)
+			a.MergeModelMeta(res.ModelMeta)
 			a.MergeModelLabels(res.Labels)
 			if replaceEfforts {
 				a.ReplaceModelEfforts(res.Efforts)
@@ -990,6 +1001,7 @@ func cmdModels(args []string) error {
 			hits = append(hits, fetched{
 				id:             a.ID,
 				models:         append([]string(nil), res.Models...),
+				meta:           res.ModelMeta,
 				labels:         res.Labels,
 				efforts:        res.Efforts,
 				replaceEfforts: replaceEfforts,
@@ -1006,6 +1018,7 @@ func cmdModels(args []string) error {
 					if len(hit.models) > 0 {
 						a.MergeDiscoveredModels(hit.models, cfg.Accounts...)
 					}
+					a.MergeModelMeta(hit.meta)
 					a.MergeModelLabels(hit.labels)
 					if hit.replaceEfforts {
 						a.ReplaceModelEfforts(hit.efforts)
