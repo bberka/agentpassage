@@ -162,7 +162,10 @@ type Summary struct {
 	Recent           []Record       `json:"recent"`
 }
 
-const maxInMemoryRecords = 20000
+const (
+	maxInMemoryRecords = 20000
+	hotRefreshInterval = time.Second
+)
 
 type cachedSummary struct {
 	version uint64
@@ -172,13 +175,14 @@ type cachedSummary struct {
 
 // Tracker records per-request usage metrics in memory and persists them to <dataDir>/usage.jsonl.
 type Tracker struct {
-	mu      sync.RWMutex
-	file    *os.File
-	path    string
-	records []Record
-	version uint64
-	cache   map[string]cachedSummary
-	offset  int64 // bytes of the usage file already loaded
+	mu       sync.RWMutex
+	file     *os.File
+	path     string
+	records  []Record
+	version  uint64
+	cache    map[string]cachedSummary
+	offset   int64 // bytes of the usage file already loaded
+	lastSync time.Time
 	// keyDay and keyMonth keep per-key spend per calendar day and month. They
 	// are separate from records so the in-memory ring buffer (maxInMemoryRecords)
 	// cannot drop older spend and undercount a busy month.
@@ -221,14 +225,17 @@ func (t *Tracker) syncLocked() {
 	if t.path == "" {
 		return
 	}
+	t.lastSync = time.Now()
+	info, err := os.Stat(t.path)
+	if err != nil || info.Size() == t.offset {
+		return
+	}
 	f, err := os.Open(t.path)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || info.Size() == t.offset {
-		return
-	} else if info.Size() < t.offset {
+	if info.Size() < t.offset {
 		t.offset, t.records = 0, t.records[:0] // truncated or replaced
 		t.keyDay, t.keyMonth = nil, nil
 	}
@@ -304,6 +311,18 @@ func (t *Tracker) Refresh() {
 	t.syncLocked()
 }
 
+// refreshIfStale avoids hammering os.Stat on hot routing paths while still
+// picking up cross-process writes within maxAge.
+func (t *Tracker) refreshIfStale(maxAge time.Duration) {
+	t.mu.RLock()
+	fresh := !t.lastSync.IsZero() && time.Since(t.lastSync) < maxAge
+	t.mu.RUnlock()
+	if fresh {
+		return
+	}
+	t.Refresh()
+}
+
 func (t *Tracker) Record(rec Record) {
 	if rec.Time.IsZero() {
 		rec.Time = time.Now()
@@ -341,7 +360,7 @@ func (t *Tracker) Record(rec Record) {
 // key's stable ID so a rename keeps it; legacy records without an ID still
 // match by the key's current name.
 func (t *Tracker) KeySpend(keyID, keyName string, dayStart, monthStart time.Time) (day, month float64) {
-	t.Refresh()
+	t.refreshIfStale(hotRefreshInterval)
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	day = t.keyDay[spendBucket(keyID, dayStart.Format("2006-01-02"))]
@@ -419,7 +438,7 @@ func (t *Tracker) SummaryAt(now time.Time) Summary {
 }
 
 func (t *Tracker) SummaryPeriod(period string) Summary {
-	t.Refresh()
+	t.refreshIfStale(hotRefreshInterval)
 	now := time.Now()
 	normPeriod, _ := periodCutoff(now, period)
 	t.mu.RLock()

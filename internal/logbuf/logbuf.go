@@ -54,12 +54,15 @@ var (
 type Buffer struct {
 	mu           sync.RWMutex
 	entries      []Entry
+	head         int
+	count        int
 	maxEntries   int
 	secretSource func() []string
 	extraSecrets []string
 	logPath      string
 	file         *os.File
 	fileSize     int64
+	nextRotateAt int64
 	maxFileBytes int64
 	maxBackups   int
 	subs         map[int]chan Entry
@@ -78,7 +81,7 @@ func NewWithRotation(maxEntries int, dataDir string, secretSource func() []strin
 		maxBackups = 0
 	}
 	b := &Buffer{
-		entries:      make([]Entry, 0, maxEntries),
+		entries:      make([]Entry, maxEntries),
 		maxEntries:   maxEntries,
 		secretSource: secretSource,
 		maxFileBytes: maxFileBytes,
@@ -122,13 +125,20 @@ func (b *Buffer) rotateLocked() {
 		_ = b.file.Close()
 		b.file = nil
 	}
-	b.rotateFiles()
+	rotated := b.rotateFiles()
 	b.openLogFileLocked()
+	if rotated {
+		b.nextRotateAt = b.maxFileBytes
+	} else {
+		// Retry rotation after another 1 MiB instead of failing os.Rename on
+		// every single log line while another process holds apx.log open.
+		b.nextRotateAt = b.fileSize + (1 << 20)
+	}
 }
 
-func (b *Buffer) rotateFiles() {
+func (b *Buffer) rotateFiles() bool {
 	if b.logPath == "" {
-		return
+		return false
 	}
 	if b.maxBackups > 0 {
 		_ = os.Remove(fmt.Sprintf("%s.%d", b.logPath, b.maxBackups))
@@ -136,12 +146,14 @@ func (b *Buffer) rotateFiles() {
 			_ = os.Rename(fmt.Sprintf("%s.%d", b.logPath, i), fmt.Sprintf("%s.%d", b.logPath, i+1))
 		}
 		if err := os.Rename(b.logPath, b.logPath+".1"); err == nil {
-			return
+			return true
 		}
+		// Do not truncate on rename failure (e.g. Windows sharing violation):
+		// that silently destroys unread logs across processes.
+		return false
 	}
-	// Fallback when maxBackups == 0 or rename fails (e.g. Windows sharing
-	// violation while another apx process holds apx.log open).
 	_ = os.Truncate(b.logPath, 0)
+	return true
 }
 
 func (b *Buffer) Close() error {
@@ -209,16 +221,21 @@ func (b *Buffer) Add(e Entry) {
 	e.Path = b.Redact(e.Path)
 
 	b.mu.Lock()
-	if len(b.entries) >= b.maxEntries {
-		copy(b.entries, b.entries[1:])
-		b.entries[len(b.entries)-1] = e
+	if b.count < b.maxEntries {
+		b.entries[(b.head+b.count)%b.maxEntries] = e
+		b.count++
 	} else {
-		b.entries = append(b.entries, e)
+		b.entries[b.head] = e
+		b.head = (b.head + 1) % b.maxEntries
 	}
 	if b.file != nil {
 		if raw, err := json.Marshal(e); err == nil {
 			line := append(raw, '\n')
-			if b.maxFileBytes > 0 && b.fileSize > 0 && b.fileSize+int64(len(line)) > b.maxFileBytes {
+			threshold := b.maxFileBytes
+			if b.nextRotateAt > threshold {
+				threshold = b.nextRotateAt
+			}
+			if b.maxFileBytes > 0 && b.fileSize > 0 && b.fileSize+int64(len(line)) > threshold {
 				b.rotateLocked()
 			}
 			if b.file != nil {
@@ -258,8 +275,15 @@ func (b *Buffer) Error(kind, msg string, err error) {
 func (b *Buffer) Entries() []Entry {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	out := make([]Entry, len(b.entries))
-	copy(out, b.entries)
+	out := make([]Entry, b.count)
+	if b.count == 0 {
+		return out
+	}
+	first := min(b.count, b.maxEntries-b.head)
+	copy(out, b.entries[b.head:b.head+first])
+	if first < b.count {
+		copy(out[first:], b.entries[:b.count-first])
+	}
 	return out
 }
 

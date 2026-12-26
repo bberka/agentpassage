@@ -1,6 +1,9 @@
 package service
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -124,5 +127,29 @@ func TestStatusCachesWithinTTLAndInvalidates(t *testing.T) {
 	_ = Status()
 	if calls != 3 {
 		t.Fatalf("expected third query after invalidation, got %d", calls)
+	}
+}
+
+func TestReadTailLinesMultiChunk(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "apx.log")
+	var sb strings.Builder
+	pad := strings.Repeat("x", 120)
+	for i := 1; i <= 1000; i++ {
+		fmt.Fprintf(&sb, "line-%04d-%s\n", i, pad)
+	}
+	if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTailLines(path, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(got, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3: %q", len(lines), got)
+	}
+	if !strings.HasPrefix(lines[0], "line-0998-") || !strings.HasPrefix(lines[2], "line-1000-") {
+		t.Fatalf("unexpected tail lines: %q", lines)
 	}
 }
