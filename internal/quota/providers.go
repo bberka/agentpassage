@@ -896,7 +896,7 @@ func fetchAgyQuota(ctx context.Context, acct config.AccountConfig, dataDir strin
 }
 
 // agyUsageTimeout bounds one `agy /usage` run.
-var agyUsageTimeout = 12 * time.Second
+var agyUsageTimeout = 25 * time.Second
 
 // agyLoginOS is the system apx runs on. A Windows profile needs its own token
 // file, because agy.exe otherwise reads the host's shared Credential Manager

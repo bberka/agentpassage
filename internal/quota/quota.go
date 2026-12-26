@@ -346,7 +346,8 @@ func (f *Fetcher) Stop() {
 }
 
 // accountRefreshTimeout bounds one account's check within RefreshAll.
-const accountRefreshTimeout = 30 * time.Second
+// Large enough for a 25s `agy /usage` probe plus one cold-start retry.
+const accountRefreshTimeout = 60 * time.Second
 
 // RefreshAll queries live subscription limits across enabled accounts concurrently (bounded to 4 workers).
 // Each account gets its own timeout, counted from when a worker picks it up.

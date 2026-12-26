@@ -45,6 +45,7 @@ type bridgeSession struct {
 	agentSession *backend.AgentSession // the agent's own session; replaced, never changed in place
 
 	promptMu sync.Mutex
+	saveMu   sync.Mutex // serializes disk writes for this session
 	cancel   context.CancelFunc
 	turnDone chan struct{} // closed when the newest turn has ended
 

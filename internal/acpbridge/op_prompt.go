@@ -79,6 +79,15 @@ type promptTurnSpec struct {
 	turnDone        chan struct{}
 }
 
+func truncateTitle(text string, maxRunes int) string {
+	t := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	r := []rune(t)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes]) + "..."
+	}
+	return t
+}
+
 func parseCompactCommand(text string) (focus string, ok bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "/compact" {
@@ -124,6 +133,10 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	}
 	if !isCompact {
 		bs.history = append(bs.history, backend.Message{Role: "user", Content: userText, Attachments: atts})
+		if bs.title == "" && userText != "" {
+			bs.title = truncateTitle(userText, 64)
+		}
+		bs.updatedAt = time.Now()
 	}
 	histSnap := append([]backend.Message(nil), bs.history...)
 	reqModel := bs.model
@@ -148,6 +161,13 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	bs.turnDone = turnDone
 	bs.cancel = promptCancel
 	bs.promptMu.Unlock()
+
+	if !isCompact {
+		// Persist the prompt after cancelling any interrupted turn (so cancel
+		// isn't stalled behind disk I/O) and before starting the new turn so a
+		// hard host crash mid-turn does not drop the in-flight user message.
+		b.saveSession(bs)
+	}
 
 	permMode, upstreamACPMode := b.resolvePromptPermissions(reqMode, reqHostMode)
 	permHandler := b.buildPermissionHandler(bs.id, permMode)
@@ -473,15 +493,16 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	} else {
 		bs.history = append(bs.history, backend.Message{Role: "assistant", Content: replySB.String()})
 	}
-	if bs.title == "" && spec.userText != "" {
-		t := strings.TrimSpace(strings.SplitN(spec.userText, "\n", 2)[0])
-		if len(t) > 64 {
-			t = t[:64] + "..."
-		}
-		bs.title = t
+	if !spec.isCompact && bs.title == "" && spec.userText != "" {
+		bs.title = truncateTitle(spec.userText, 64)
 	}
 	bs.updatedAt = time.Now()
 	b.sessMu.Unlock()
+	if stopReason == "max_turn_requests" {
+		if logs := b.gw.Logs(); logs != nil {
+			logs.Warn("acp", fmt.Sprintf("session %s stopped at max_turn_requests (%d tool rounds)", bs.id, maxToolRounds))
+		}
+	}
 	b.saveSession(bs)
 	b.replyOK(spec.msgID, map[string]any{"stopReason": stopReason})
 }

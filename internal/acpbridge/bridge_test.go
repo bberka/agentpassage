@@ -122,6 +122,7 @@ func TestACPBridgeStdioServerEndToEnd(t *testing.T) {
 
 	dir := t.TempDir()
 	cfg := config.Default()
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 	cfg.Accounts = []config.AccountConfig{
 		{ID: "mock-a", Name: "a", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true, BaseURL: upA.URL + "/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposeBoth, ModelPrefix: "a-", Models: []string{"gemini-4-neon"}, MaxConcurrency: 8},
 		{ID: "mock-b", Name: "b", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true, BaseURL: upB.URL + "/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposeBoth, ModelPrefix: "b-", Models: []string{"gemini-4-neon"}, MaxConcurrency: 8},
@@ -205,6 +206,7 @@ func TestACPBridgeThoughtLevelConfigOption(t *testing.T) {
 	cfg := config.Default()
 	cfg.Catalog.HideBackendQualified = true
 	cfg.ACP.ExposeModes = true
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 	cfg.Accounts = []config.AccountConfig{
 		{
 			ID:             "agy-bb",
@@ -494,6 +496,7 @@ func TestACPBridgeAPIKeyToolMarkup(t *testing.T) {
 
 			dir := t.TempDir()
 			cfg := config.Default()
+			cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 			cfg.Accounts = []config.AccountConfig{{
 				ID: "ds", Name: "main", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true,
 				BaseURL: up.URL + "/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposePool,

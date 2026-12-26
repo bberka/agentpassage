@@ -30,6 +30,7 @@ func TestACPTurnStartsAStoppedLocalServer(t *testing.T) {
 
 	dir := t.TempDir()
 	cfg := config.Default()
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 	cfg.Accounts = []config.AccountConfig{{
 		ID: "ollama-local", Name: "local", Kind: config.KindAPIKey, Backend: "ollama", Enabled: true,
 		BaseURL: "http://" + addr + "/v1", AuthStyle: config.AuthNone, ExposeMode: config.ExposePool,
