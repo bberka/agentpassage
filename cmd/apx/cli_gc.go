@@ -361,9 +361,7 @@ func safeRealSubdir(root, path string) (string, bool) {
 
 func convStem(name string) string {
 	for _, suffix := range []string{"-wal", "-shm", "-journal", ".tmp"} {
-		if strings.HasSuffix(name, suffix) {
-			name = strings.TrimSuffix(name, suffix)
-		}
+		name = strings.TrimSuffix(name, suffix)
 	}
 	if idx := strings.IndexByte(name, '.'); idx > 0 {
 		return name[:idx]
