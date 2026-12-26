@@ -86,6 +86,9 @@ func anthropicMessages(msgs []backend.Message) []map[string]any {
 		switch m.Role {
 		case "system":
 		case "tool":
+			if m.ToolCallID == "" {
+				continue
+			}
 			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": m.ToolCallID, "content": anthropicContent(m)})
 		case "assistant":
 			flush()

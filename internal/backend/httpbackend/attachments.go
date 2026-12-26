@@ -22,6 +22,9 @@ func openAIMessages(msgs []backend.Message) []map[string]any {
 			continue
 		}
 		if m.Role == "tool" {
+			if m.ToolCallID == "" {
+				continue
+			}
 			out = append(out, map[string]any{"role": m.Role, "tool_call_id": m.ToolCallID, "content": m.Content})
 			continue
 		}

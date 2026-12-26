@@ -232,7 +232,7 @@ func (s *Server) saveSession(bs *bridgeSession) {
 		HostMode:     bs.hostMode,
 		Title:        bs.title,
 		UpdatedAt:    bs.updatedAt,
-		History:      append([]backend.Message(nil), bs.history...),
+		History:      toPersistedHistory(bs.history),
 		AgentSession: agentSession,
 	}
 	s.sessMu.Unlock()
@@ -297,13 +297,116 @@ func (s *Server) loadOrGetSession(sid string) (*bridgeSession, bool) {
 		hostMode:     ps.HostMode,
 		title:        ps.Title,
 		updatedAt:    ps.UpdatedAt,
-		history:      ps.History,
+		history:      fromPersistedHistory(ps.History),
 		agentSession: ps.AgentSession,
 	}
 	s.sessMu.Lock()
 	s.sess[bs.id] = bs
 	s.sessMu.Unlock()
 	return bs, true
+}
+
+func toPersistedHistory(hist []backend.Message) []persistedMessage {
+	if len(hist) == 0 {
+		return nil
+	}
+	out := make([]persistedMessage, len(hist))
+	for i, m := range hist {
+		pm := persistedMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			ToolCallID: m.ToolCallID,
+		}
+		if len(m.ToolCalls) > 0 {
+			pm.ToolCalls = make([]persistedToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				pm.ToolCalls[j] = persistedToolCall{
+					ID:        tc.ID,
+					Name:      tc.Name,
+					Arguments: tc.Arguments,
+				}
+			}
+		}
+		out[i] = pm
+	}
+	return out
+}
+
+// fromPersistedHistory converts saved messages back to backend.Message and
+// drops orphaned tool messages (empty or unmatched tool_call_id) as well as
+// unanswered assistant tool calls left behind by older apx versions or crashes.
+func fromPersistedHistory(hist []persistedMessage) []backend.Message {
+	if len(hist) == 0 {
+		return nil
+	}
+	out := make([]backend.Message, 0, len(hist))
+	var pending map[string]bool
+	asstIdx := -1
+	flushPending := func() {
+		if asstIdx >= 0 && len(pending) > 0 {
+			kept := out[asstIdx].ToolCalls[:0]
+			for _, tc := range out[asstIdx].ToolCalls {
+				if !pending[tc.ID] {
+					kept = append(kept, tc)
+				}
+			}
+			if len(kept) == 0 {
+				out[asstIdx].ToolCalls = nil
+			} else {
+				out[asstIdx].ToolCalls = kept
+			}
+			if out[asstIdx].Content == "" && len(out[asstIdx].ToolCalls) == 0 {
+				out = append(out[:asstIdx], out[asstIdx+1:]...)
+			}
+		}
+		pending = nil
+		asstIdx = -1
+	}
+
+	for _, pm := range hist {
+		if pm.Role == "tool" {
+			if pm.ToolCallID == "" || !pending[pm.ToolCallID] {
+				continue
+			}
+			delete(pending, pm.ToolCallID)
+			out = append(out, backend.Message{
+				Role:       pm.Role,
+				Content:    pm.Content,
+				ToolCallID: pm.ToolCallID,
+			})
+			continue
+		}
+		flushPending()
+		msg := backend.Message{
+			Role:       pm.Role,
+			Content:    pm.Content,
+			ToolCallID: pm.ToolCallID,
+		}
+		if len(pm.ToolCalls) > 0 {
+			calls := make([]backend.ToolCall, 0, len(pm.ToolCalls))
+			pending = make(map[string]bool, len(pm.ToolCalls))
+			for _, tc := range pm.ToolCalls {
+				if tc.ID == "" {
+					continue
+				}
+				calls = append(calls, backend.ToolCall{
+					ID:        tc.ID,
+					Name:      tc.Name,
+					Arguments: tc.Arguments,
+				})
+				pending[tc.ID] = true
+			}
+			if len(calls) > 0 {
+				msg.ToolCalls = calls
+				asstIdx = len(out)
+			} else {
+				pending = nil
+			}
+		}
+		out = append(out, msg)
+	}
+	flushPending()
+	return out
 }
 
 func (s *Server) listPersistedSessions() []map[string]any {
