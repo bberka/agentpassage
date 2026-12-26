@@ -282,7 +282,7 @@ func (f *Fetcher) SetOnRefresh(fn func(Report)) {
 
 func New(dataDir string, getAccounts func() []config.AccountConfig, getUsage func() usage.Summary, getSecret func(accountID string) string) *Fetcher {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Fetcher{
+	f := &Fetcher{
 		dataDir:     dataDir,
 		getAccounts: getAccounts,
 		getUsage:    getUsage,
@@ -293,6 +293,10 @@ func New(dataDir string, getAccounts func() []config.AccountConfig, getUsage fun
 		stopCtx:     stopCtx,
 		stopCancel:  stopCancel,
 	}
+	if dataDir != "" {
+		f.loadSharedCache()
+	}
+	return f
 }
 
 // RecordHTTPHeaders updates live rate-limit windows captured from upstream HTTP API responses.
@@ -338,7 +342,7 @@ func (f *Fetcher) Start() {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			f.RefreshAll(ctx)
+			f.refreshAllShared(ctx, sharedQuotaFreshTTL)
 
 			select {
 			case <-time.After(5 * time.Minute):
@@ -386,7 +390,7 @@ func (f *Fetcher) RefreshAll(ctx context.Context) Report {
 			}
 			actx, cancel := context.WithTimeout(ctx, accountRefreshTimeout)
 			defer cancel()
-			f.RefreshOne(actx, a)
+			f.refreshOne(actx, a)
 		}(acct)
 	}
 	wg.Wait()
@@ -395,6 +399,7 @@ func (f *Fetcher) RefreshAll(ctx context.Context) Report {
 	f.updatedAt = time.Now()
 	hook := f.onRefresh
 	f.mu.Unlock()
+	f.saveSharedCache()
 	rep := f.Report()
 	if hook != nil {
 		hook(rep)
@@ -404,6 +409,12 @@ func (f *Fetcher) RefreshAll(ctx context.Context) Report {
 
 // RefreshOne queries live subscription quota for a single enabled account if its CLI supports it.
 func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) AccountQuota {
+	q := f.refreshOne(ctx, acct)
+	f.saveSharedCache()
+	return q
+}
+
+func (f *Fetcher) refreshOne(ctx context.Context, acct config.AccountConfig) AccountQuota {
 	if !acct.Enabled {
 		f.mu.Lock()
 		delete(f.cache, acct.ID)
