@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bberka/agentpassage/internal/agylogin"
@@ -109,6 +110,8 @@ type Server struct {
 	remoteUsage  *usage.Summary
 	remoteHealth *health.Report
 	remoteQuota  *quota.Report
+	syncInFlight atomic.Bool
+	syncDirty    atomic.Bool
 
 	gcStop context.CancelFunc
 	gcWake chan struct{}
@@ -371,17 +374,18 @@ func (s *Server) ReloadConfig(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	fresh := config.Clone(stored)
-	s.installConfig(fresh)
+	s.installConfig(stored)
 
-	// An attached daemon must reload the saved file before its state is re-read.
+	// An attached daemon must reload the saved file before returning. Refresh
+	// its live telemetry snapshots asynchronously so rapid model/account edits
+	// do not block on five HTTP GETs (including the large /admin/usage payload).
 	if attached && addr != "" {
 		key := prevKey
 		if key == "" {
-			key = fresh.Server.LocalKey
+			key = stored.Server.LocalKey
 		}
 		if err := s.notifyRemoteReload(addr, key); err == nil {
-			s.SyncFromDaemon()
+			s.triggerDaemonSync()
 		}
 	}
 	return nil
@@ -496,6 +500,7 @@ func NotifyRunningDaemon(cfg *config.Config) bool {
 		return false
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
@@ -526,6 +531,7 @@ func (s *Server) notifyRemoteReload(addr, key string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("remote reload HTTP %d", resp.StatusCode)
 	}
@@ -576,6 +582,29 @@ func (s *Server) Attached() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.attached
+}
+
+// triggerDaemonSync starts a background SyncFromDaemon unless one is already running.
+// If another reload arrives mid-sync, it loops once more so snapshots never go stale.
+func (s *Server) triggerDaemonSync() {
+	s.syncDirty.Store(true)
+	if !s.syncInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		for {
+			s.syncDirty.Store(false)
+			s.SyncFromDaemon()
+			if s.syncDirty.Load() {
+				continue
+			}
+			s.syncInFlight.Store(false)
+			if s.syncDirty.Load() && s.syncInFlight.CompareAndSwap(false, true) {
+				continue
+			}
+			return
+		}
+	}()
 }
 
 // SyncFromDaemon refreshes live account snapshots, banners, and logs when attached to a background daemon.
@@ -657,6 +686,7 @@ func fetchDaemon[T any](ctx context.Context, url, key string) (out T, ok bool) {
 	}
 	defer resp.Body.Close()
 	ok = resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&out) == nil
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return out, ok
 }
 
