@@ -411,6 +411,7 @@ func TestACPBridgeAPIKeySharedHostMCP(t *testing.T) {
 	mcpURL, _ := newSSEMCPTestServer(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(fmt.Sprintf(
 		`{"mcpServers":{"shared":{"type":"sse","url":%q}}}`, mcpURL)), 0o600); err != nil {
 		t.Fatal(err)
