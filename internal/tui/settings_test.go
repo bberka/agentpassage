@@ -475,4 +475,13 @@ func TestAutoGCSettings(t *testing.T) {
 	if got := app.srv.Config().GC.KeepBackups; got != 3 {
 		t.Fatalf("KeepBackups = %d, want 3", got)
 	}
+
+	maintRow := findRow("Maintenance")
+	if maintRow.idx != settingMaintenance {
+		t.Fatalf("Maintenance idx = %d, want %d", maintRow.idx, settingMaintenance)
+	}
+	items, _ := app.maintenanceMenu()
+	if len(items) != 8 {
+		t.Fatalf("maintenanceMenu len = %d, want 8", len(items))
+	}
 }

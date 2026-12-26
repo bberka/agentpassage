@@ -160,6 +160,8 @@ func (a *App) modelMenu(id string) menuBuilder {
 			{label: "Names", key: "v", value: strings.TrimPrefix(modelNamingLabel(cfg), "List: "), run: func() tea.Cmd { a.cycleModelNamingMode(); return nil }},
 			{label: "Thinking levels", key: "t", value: thinking, run: func() tea.Cmd { a.toggleEffortVariants(); return nil }},
 			{label: "Fetch models", key: "f", run: a.fetchAllModels},
+			{label: "Disable duplicates", run: func() tea.Cmd { a.confirmDisableDuplicateModels(); return nil }},
+			{label: "Import local servers", run: a.importLocalServersCmd},
 		}
 		for _, m := range a.srv.Router().ListModels(true) {
 			if m.ID != id {

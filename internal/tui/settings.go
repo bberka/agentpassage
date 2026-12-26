@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,11 +13,15 @@ import (
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/connect"
+	"github.com/bberka/agentpassage/internal/doctor"
+	"github.com/bberka/agentpassage/internal/gc"
+	"github.com/bberka/agentpassage/internal/profilesync"
 	"github.com/bberka/agentpassage/internal/secrets"
 	"github.com/bberka/agentpassage/internal/service"
+	"github.com/bberka/agentpassage/internal/sharing"
 )
 
-const settingsCount = 41
+const settingsCount = 42
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -27,6 +32,7 @@ const (
 	settingCache             = 17
 	settingDecision          = 18
 	settingImagePromptWriter = 27
+	settingMaintenance       = 41
 )
 
 // Tests replace these so they don't touch the real service manager.
@@ -76,6 +82,8 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.openMenu("Decision Model", a.decisionMenu)
 		case settingImagePromptWriter:
 			a.openMenu("Image Prompt Writer", a.imagePromptWriterMenu)
+		case settingMaintenance:
+			a.openMenu("Maintenance", a.maintenanceMenu)
 		default:
 			return a, a.runSetting(idx)
 		}
@@ -402,6 +410,102 @@ func (a *App) imagePromptWriterMenu() (row, screen []menuItem) {
 			a.setStatus("Image prompt writer set to "+id, false)
 		}
 	}), nil
+}
+
+func (a *App) maintenanceMenu() (row, screen []menuItem) {
+	return []menuItem{
+		{label: "Run GC now (safe + orphans)", run: func() tea.Cmd { a.confirmRunGC(false); return nil }},
+		{label: "Compress old sessions (.json -> .json.gz)", run: func() tea.Cmd { a.confirmRunGC(true); return nil }},
+		{label: "Run doctor checks", run: func() tea.Cmd { a.runDoctorChecks(); return nil }},
+		{label: "Sync profiles", run: func() tea.Cmd { a.runProfileSync(); return nil }},
+		{label: "Sync agent registry", run: func() tea.Cmd {
+			a.setStatus("Syncing official ACP registry...", false)
+			return a.syncRegistryCmd()
+		}},
+		{label: "Benchmark a model", subTitle: "Benchmark Model", sub: a.benchmarkModelItems},
+		{label: "Backup & transfer", subTitle: "Backup & Transfer", sub: a.backupTransferItems},
+		{label: "Uninstall (service + disconnect IDEs)", run: func() tea.Cmd { a.confirmUninstallAll(); return nil }},
+	}, nil
+}
+
+func (a *App) confirmRunGC(compressOnly bool) {
+	cfg := a.srv.Config()
+	opt := gc.Options{
+		KeepBackups:      cfg.GC.EffectiveKeepBackups(),
+		PruneAgyOrphans:  !compressOnly,
+		AgyOrphanHours:   cfg.GC.EffectiveOrphanAgeHours(),
+		CompressSessions: compressOnly,
+	}
+	preview := gc.Run(a.srv.DataDir(), opt, time.Now())
+	if compressOnly {
+		var cs gc.CategorySummary
+		for _, c := range preview.Categories {
+			if c.Category == "sessions-compress" {
+				cs = c
+				break
+			}
+		}
+		if cs.Files == 0 {
+			a.setStatus("No uncompressed .json sessions found", false)
+			return
+		}
+		text := fmt.Sprintf("Gzip-compress %d session(s) (%s)?\nLossless and keeps resume working.", cs.Files, gc.FormatBytes(cs.Bytes))
+		if preview.TotalFiles > 0 {
+			text += fmt.Sprintf("\nAlso removes %d safe leftover file(s) (%s).", preview.TotalFiles, gc.FormatBytes(preview.TotalBytes))
+		}
+		a.askConfirm("Compress Sessions", text, "compress", func() {
+			apply := opt
+			apply.Apply = true
+			rep := gc.Run(a.srv.DataDir(), apply, time.Now())
+			a.setStatus(fmt.Sprintf("Compressed %d session(s), saved %s", rep.CompressedSessions, gc.FormatBytes(rep.CompressedSaved)), false)
+		})
+		return
+	}
+	if preview.TotalFiles == 0 {
+		a.setStatus("GC preview: nothing to clean", false)
+		return
+	}
+	a.askConfirm(
+		"Run Garbage Collection",
+		fmt.Sprintf("Remove %d safe leftover/orphaned file(s) (%s)?\nNever prunes apx sessions or active/recent agy DBs.", preview.TotalFiles, gc.FormatBytes(preview.TotalBytes)),
+		"clean",
+		func() {
+			apply := opt
+			apply.Apply = true
+			rep := gc.Run(a.srv.DataDir(), apply, time.Now())
+			a.setStatus(fmt.Sprintf("GC removed %d/%d file(s), reclaimed %s", rep.Removed, rep.TotalFiles, gc.FormatBytes(rep.Reclaimed)), rep.Failed > 0)
+		},
+	)
+}
+
+func (a *App) runDoctorChecks() {
+	checks := doctor.Run(a.srv.DataDir(), a.srv.Config(), a.srv.Secrets(), a.srv.Registry())
+	body, hasFail := formatDoctorReport(checks)
+	a.openInfoModal("Doctor Checks", body, "", "")
+	firstLine := strings.SplitN(body, "\n", 2)[0]
+	a.setStatus("Doctor — "+firstLine, hasFail)
+}
+
+func (a *App) runProfileSync() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		a.setStatus("Sync failed: "+err.Error(), true)
+		return
+	}
+	var off []string
+	if choices, err := sharing.Load(a.srv.DataDir()); err == nil {
+		off = choices.SkillsOff
+	}
+	res, err := profilesync.SyncAll(profilesync.Options{
+		DataDir:   a.srv.DataDir(),
+		Home:      home,
+		SkillsOff: off,
+	})
+	if err != nil {
+		a.setStatus("Sync failed: "+err.Error(), true)
+		return
+	}
+	a.setStatus(fmt.Sprintf("Synced profiles (%d action(s), %d drift)", len(res.Actions), res.Drift), false)
 }
 
 func (a *App) confirmRotateLocalKey() {
@@ -1047,6 +1151,7 @@ func (a *App) settingsRows() []settingRow {
 		{"Auto GC Interval", autoGCIntervalVal, 38},
 		{"Auto GC Orphan Age", autoGCOrphanVal, 39},
 		{"Auto GC Keep Backups", autoGCBackupsVal, 40},
+		{"Maintenance", "Run GC, compress sessions, doctor, sync", settingMaintenance},
 	}
 	return rows
 }

@@ -73,6 +73,7 @@ const (
 	modalFreeSources
 	modalDeviceSetup
 	modalUpdate
+	modalInfo
 )
 
 type tickMsg time.Time
@@ -226,6 +227,13 @@ type App struct {
 	confirmYes    string
 	confirmRun    func() tea.Cmd
 	confirmReturn modalKind
+
+	// Read-only scrollable text modal (doctor, explain route, bench, export env)
+	infoTitle     string
+	infoBody      string
+	infoCopyLabel string
+	infoCopyValue string
+	infoScroll    int
 
 	// Load-balancing strategy confirmation / subscription ban-risk warning
 	warnRuleIdx  int
@@ -597,6 +605,66 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case deviceSetupRemoteMsg:
 		return a.handleDeviceSetupRemote(msg)
 
+	case benchDoneMsg:
+		if msg.err != nil {
+			a.setStatus("Benchmark failed: "+msg.err.Error(), true)
+			a.openInfoModal("Benchmark Failed", fmt.Sprintf("Model: %s\nError: %s", msg.model, msg.err.Error()), "", "")
+			return a, nil
+		}
+		body := fmt.Sprintf("Model:  %s\nTTFT:   %dms\nTotal:  %dms\nSpeed:  ~%.1f tok/s", msg.model, msg.ttft.Milliseconds(), msg.total.Milliseconds(), msg.estTPS)
+		a.openInfoModal("Benchmark Result", body, "", "")
+		a.setStatus(fmt.Sprintf("Bench %s: TTFT %dms, total %dms, ~%.1f tok/s", msg.model, msg.ttft.Milliseconds(), msg.total.Milliseconds(), msg.estTPS), false)
+		return a, nil
+
+	case localImportDoneMsg:
+		if msg.err != nil {
+			a.setStatus("Local server scan failed: "+msg.err.Error(), true)
+			return a, nil
+		}
+		if len(msg.hits) == 0 {
+			a.setStatus("No local model servers found (Ollama, LM Studio, llama.cpp, vLLM)", false)
+			return a, nil
+		}
+		cfg := a.srv.Config()
+		var lines []string
+		totalModels := 0
+		for _, hit := range msg.hits {
+			totalModels += len(hit.models)
+			id := config.SanitizeSlug(hit.backend + "-" + hit.name)
+			if existing := cfg.FindAccount(id); existing != nil {
+				existing.BaseURL = hit.baseURL
+				existing.AuthStyle = config.AuthNone
+				existing.MergeDiscoveredModels(hit.models, cfg.Accounts...)
+			} else {
+				cfg.Accounts = append(cfg.Accounts, config.AccountConfig{
+					ID:              id,
+					Name:            hit.name,
+					Kind:            config.KindAPIKey,
+					Backend:         hit.backend,
+					Enabled:         true,
+					BaseURL:         hit.baseURL,
+					AuthStyle:       config.AuthNone,
+					Models:          hit.models,
+					AvailableModels: append([]string(nil), hit.models...),
+					ExposeMode:      config.ExposePool,
+					MaxConcurrency:  4,
+				})
+			}
+			lines = append(lines, fmt.Sprintf("%s/%s (%s): %d model(s)\n  %s", hit.backend, hit.name, hit.baseURL, len(hit.models), strings.Join(hit.models, ", ")))
+		}
+		_ = a.srv.ReloadConfig(cfg)
+		a.openInfoModal("Imported Local Servers", strings.Join(lines, "\n\n"), "", "")
+		a.setStatus(fmt.Sprintf("Imported %d local server(s), %d model(s)", len(msg.hits), totalModels), false)
+		return a, nil
+
+	case explainRouteDoneMsg:
+		if msg.err != nil {
+			a.setStatus("Explain route failed: "+msg.err.Error(), true)
+			return a, nil
+		}
+		a.openInfoModal("Route Explanation", formatRouteExplanation(msg.ex), "", "")
+		return a, nil
+
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return a, tea.Quit
@@ -796,6 +864,9 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalMenu:
 		return a.updateMenu(msg)
+
+	case modalInfo:
+		return a.updateInfoModal(msg)
 
 	case modalSubStrategyWarn:
 		switch msg.String() {
@@ -1015,6 +1086,14 @@ func (a *App) renderFooter() string {
 				a.styles.KeyHint("enter", "select"),
 				a.styles.KeyHint("esc", back),
 			}
+		case modalInfo:
+			hints = []string{
+				a.styles.KeyHint("j/k", "scroll"),
+				a.styles.KeyHint("enter/esc", "close"),
+			}
+			if a.infoCopyValue != "" {
+				hints = append([]string{a.styles.KeyHint("c", "copy")}, hints...)
+			}
 		case modalUpdate:
 			if a.updater != nil && a.updater.running {
 				hints = []string{
@@ -1208,6 +1287,9 @@ func (a *App) viewModal() string {
 
 	case modalMenu:
 		return a.viewMenu()
+
+	case modalInfo:
+		return a.viewInfoModal()
 
 	case modalSubStrategyWarn:
 		cardW := clamp(a.width-14, 54, 76)
