@@ -22,8 +22,15 @@ func TestInferPiModelSpec(t *testing.T) {
 		{
 			name:          "opencode-go deepseek v4.1 flash",
 			id:            "opencode-go/deepseek-v4.1-flash",
-			wantContext:   128000,
-			wantMaxTokens: 16384,
+			wantContext:   1048576,
+			wantMaxTokens: 32768,
+			wantReasoning: true,
+		},
+		{
+			name:          "vercel deepseek v4.1 flash 1214",
+			id:            "vercel-token-pass/deepseek/deepseek-v4.1-flash-1214",
+			wantContext:   1048576,
+			wantMaxTokens: 262144,
 			wantReasoning: true,
 		},
 		{
@@ -109,12 +116,13 @@ func TestInferPiModelSpecRespectsAccountContextWindowOverride(t *testing.T) {
 	}
 
 	// Minimum positive window across enabled backing accounts wins (32768, ignoring disabled a3).
+	// deepseek-v4.1-flash defaults to 32768 max output tokens, which clamps to 32768/4 = 8192.
 	got := inferPiModelSpec(entry.ID, cfg, entry)
 	if got.ContextWindow != 32768 {
 		t.Fatalf("ContextWindow = %d, want 32768", got.ContextWindow)
 	}
-	if got.MaxTokens != 16384 {
-		t.Fatalf("MaxTokens = %d, want 16384", got.MaxTokens)
+	if got.MaxTokens != 8192 {
+		t.Fatalf("MaxTokens = %d, want 8192", got.MaxTokens)
 	}
 
 	// If account ContextWindow is smaller than default MaxTokens, MaxTokens is clamped below ContextWindow.
@@ -125,6 +133,44 @@ func TestInferPiModelSpecRespectsAccountContextWindowOverride(t *testing.T) {
 	}
 	if got.MaxTokens >= got.ContextWindow || got.MaxTokens <= 0 {
 		t.Fatalf("expected clamped MaxTokens < ContextWindow, got MaxTokens=%d ContextWindow=%d", got.MaxTokens, got.ContextWindow)
+	}
+}
+
+func TestInferPiModelSpecUsesModelMetaLimits(t *testing.T) {
+	cfg := config.Default()
+	cfg.Accounts = []config.AccountConfig{
+		{
+			ID:      "v1",
+			Enabled: true,
+			Kind:    config.KindAPIKey,
+			ModelMeta: map[string]config.ModelMeta{
+				"vendor/model-x": {ContextWindow: 500000, MaxTokens: 64000},
+			},
+		},
+		{
+			ID:      "v2",
+			Enabled: true,
+			Kind:    config.KindAPIKey,
+			ModelMeta: map[string]config.ModelMeta{
+				"vendor/model-x": {ContextWindow: 1000000, MaxTokens: 128000},
+			},
+		},
+	}
+	entry := &router.ModelEntry{
+		ID:         "pool/vendor/model-x",
+		Upstream:   "vendor/model-x",
+		AccountIDs: []string{"v1", "v2"},
+	}
+	got := inferPiModelSpec(entry.ID, cfg, entry)
+	if got.ContextWindow != 500000 || got.MaxTokens != 64000 {
+		t.Fatalf("got %+v, want {ContextWindow:500000 MaxTokens:64000}", got)
+	}
+
+	// Explicit per-account ContextWindow overrides ModelMeta.
+	cfg.Accounts[0].ContextWindow = 250000
+	got = inferPiModelSpec(entry.ID, cfg, entry)
+	if got.ContextWindow != 250000 {
+		t.Fatalf("ContextWindow = %d, want 250000", got.ContextWindow)
 	}
 }
 
@@ -179,11 +225,11 @@ func TestPiModelsJSONPopulatesLimitsInConnectAndHarness(t *testing.T) {
 		if m.ID != "opencode-go/deepseek-v4.1-flash" {
 			t.Fatalf("id = %q", m.ID)
 		}
-		if m.ContextWindow != 128000 {
-			t.Fatalf("contextWindow = %d, want 128000", m.ContextWindow)
+		if m.ContextWindow != 1048576 {
+			t.Fatalf("contextWindow = %d, want 1048576", m.ContextWindow)
 		}
-		if m.MaxTokens != 16384 {
-			t.Fatalf("maxTokens = %d, want 16384", m.MaxTokens)
+		if m.MaxTokens != 32768 {
+			t.Fatalf("maxTokens = %d, want 32768", m.MaxTokens)
 		}
 		if m.Reasoning == nil || !*m.Reasoning {
 			t.Fatalf("reasoning = %v, want true", m.Reasoning)

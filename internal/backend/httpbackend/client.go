@@ -336,6 +336,16 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		Go               *struct {
 			Training bool `json:"training"`
 		} `json:"go"`
+		ContextWindow       int `json:"context_window"`
+		ContextLength       int `json:"context_length"`
+		MaxContextTokens    int `json:"max_context_tokens"`
+		MaxTokens           int `json:"max_tokens"`
+		MaxOutputTokens     int `json:"max_output_tokens"`
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+		TopProvider         *struct {
+			ContextLength       int `json:"context_length"`
+			MaxCompletionTokens int `json:"max_completion_tokens"`
+		} `json:"top_provider"`
 	}
 	var parsed struct {
 		Data   []listed `json:"data"`
@@ -366,10 +376,38 @@ func (c *Client) fetchModelList(ctx context.Context, acct config.AccountConfig, 
 		seen[id] = true
 		res.Models = append(res.Models, id)
 		input, output := m.Cost.Text.Input.Price, m.Cost.Text.Output.Price
+		ctxWin := m.ContextWindow
+		if ctxWin <= 0 {
+			ctxWin = m.ContextLength
+		}
+		if ctxWin <= 0 {
+			ctxWin = m.MaxContextTokens
+		}
+		if ctxWin <= 0 && m.TopProvider != nil {
+			ctxWin = m.TopProvider.ContextLength
+		}
+		maxTok := m.MaxTokens
+		if maxTok <= 0 {
+			maxTok = m.MaxOutputTokens
+		}
+		if maxTok <= 0 {
+			maxTok = m.MaxCompletionTokens
+		}
+		if maxTok <= 0 && m.TopProvider != nil {
+			maxTok = m.TopProvider.MaxCompletionTokens
+		}
+		if ctxWin < 0 {
+			ctxWin = 0
+		}
+		if maxTok < 0 {
+			maxTok = 0
+		}
 		meta := config.ModelMeta{
 			Free:            input != nil && *input == 0 && output != nil && *output == 0,
 			TrainsOnPrompts: m.Go != nil && m.Go.Training,
 			Embedding:       embedding,
+			ContextWindow:   ctxWin,
+			MaxTokens:       maxTok,
 		}
 		if meta != (config.ModelMeta{}) {
 			if res.ModelMeta == nil {

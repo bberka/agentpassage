@@ -250,6 +250,10 @@ var menuCases = []menuCase{
 		ok: func(a *App) bool { return a.srv.Config().Catalog.ShowEffortVariants }},
 	{name: "models/fetch", screen: "3", path: []string{"Fetch models"}, key: "f",
 		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Fetching all models") }},
+	{name: "models/disable duplicates", screen: "3", path: []string{"Disable duplicates"},
+		ok: func(a *App) bool { return a.statusMsg == "No duplicate agent models found" }},
+	{name: "models/import local servers", screen: "3", path: []string{"Import local servers"},
+		ok: func(a *App) bool { return strings.HasPrefix(a.statusMsg, "Scanning local model servers") }},
 
 	// Routing, selected row
 	{name: "routing/strategy", screen: "4", path: []string{"Strategy"}, key: "s",
@@ -282,6 +286,10 @@ var menuCases = []menuCase{
 		}},
 	// Routing, whole screen
 	{name: "routing/add", screen: "4", path: []string{"Add rule"}, key: "a", opened: modalEditText, title: "Add Routing Rule"},
+	{name: "routing/explain route", screen: "4", path: []string{"Explain route"},
+		ok: func(a *App) bool {
+			return a.modal == modalMenu && a.menu != nil && strings.HasSuffix(a.menu.title, " · Explain Route") && len(a.menu.items) > 0
+		}},
 
 	// Dashboard
 	{name: "dashboard/install", screen: "1", path: []string{"Install tools"}, key: "i", opened: modalWelcome},
@@ -416,7 +424,7 @@ func TestEveryMenuItemHasACase(t *testing.T) {
 		}
 		for _, it := range app.menu.items {
 			paths := []string{it.label}
-			if it.sub != nil {
+			if it.sub != nil && !covered[o.screen+"/"+it.label] {
 				paths = nil
 				for _, s := range it.sub() {
 					paths = append(paths, it.label+"/"+s.label)
@@ -468,13 +476,13 @@ func TestMenuHidesItemsThatDoNotApply(t *testing.T) {
 		t.Errorf("menu with no accounts: %v", labels)
 	}
 
-	// With no rules, adding one is the only action.
+	// With no rules, only the screen-level actions remain.
 	app = newMenuApp(t, "4", 0)
 	cfg = app.srv.Config()
 	cfg.Routing = nil
 	_ = app.srv.ReloadConfig(cfg)
 	app.Update(enterKey)
-	if labels := menuLabels(app); len(labels) != 1 || labels[0] != "Add rule" {
+	if labels := menuLabels(app); len(labels) != 2 || labels[0] != "Add rule" || labels[1] != "Explain route" {
 		t.Errorf("menu with no rules: %v", labels)
 	}
 }

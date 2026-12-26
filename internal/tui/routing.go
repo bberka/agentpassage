@@ -105,7 +105,10 @@ func (a *App) updateRouting(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // An index outside the rules leaves only the screen items.
 func (a *App) ruleMenu(idx int) menuBuilder {
 	return func() (row, screen []menuItem) {
-		screen = []menuItem{{label: "Add rule", key: "a", run: a.addRule}}
+		screen = []menuItem{
+			{label: "Add rule", key: "a", run: a.addRule},
+			{label: "Explain route", subTitle: "Explain Route", sub: a.explainRouteItems},
+		}
 		rules := a.srv.Config().Routing
 		if idx < 0 || idx >= len(rules) {
 			return nil, screen

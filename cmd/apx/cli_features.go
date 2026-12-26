@@ -115,97 +115,70 @@ func cmdAccounts(args []string) error {
 
 	case "edit":
 		if len(args) == 0 {
-			return fmt.Errorf("usage: apx accounts edit <id|name> [--expose pool|prefix|both] [--prefix p-] [--hourly-limit N] [--daily-limit N] [--weekly-limit N] [--concurrency N] [--active-hours SCHEDULE] [--permission deny|auto-approve|ask]")
+			return fmt.Errorf("%s", accountsEditUsage)
 		}
 		target := args[0]
-		dataDir, _, _, _, logs, err := loadRuntime(0, "", false)
+		dataDir, _, sec, _, logs, err := loadRuntime(0, "", false)
 		if err != nil {
 			return err
 		}
 		defer logs.Close()
+		var newName string
 		cfg, err := config.Update(dataDir, func(cfg *config.Config) error {
 			acct := cfg.FindAccount(target)
 			if acct == nil {
 				return fmt.Errorf("account %q not found", target)
 			}
-			for i := 1; i < len(args); i++ {
-				val := ""
-				if i+1 < len(args) {
-					val = args[i+1]
-				}
-				switch args[i] {
-				case "--expose":
-					i++
-					acct.ExposeMode = val
-				case "--prefix":
-					i++
-					acct.ModelPrefix = val
-				case "--hourly-limit":
-					i++
-					n, err := strconv.Atoi(val)
-					if err != nil {
-						return fmt.Errorf("invalid --hourly-limit %q", val)
-					}
-					acct.HourlyLimit = n
-				case "--daily-limit":
-					i++
-					n, err := strconv.Atoi(val)
-					if err != nil {
-						return fmt.Errorf("invalid --daily-limit %q", val)
-					}
-					acct.DailyLimit = n
-				case "--weekly-limit":
-					i++
-					n, err := strconv.Atoi(val)
-					if err != nil {
-						return fmt.Errorf("invalid --weekly-limit %q", val)
-					}
-					acct.WeeklyLimit = n
-				case "--concurrency":
-					i++
-					n, err := strconv.Atoi(val)
-					if err != nil || n < 1 {
-						return fmt.Errorf("invalid --concurrency %q", val)
-					}
-					acct.MaxConcurrency = n
-				case "--active-hours":
-					if i+1 == len(args) || strings.HasPrefix(val, "--") {
-						return fmt.Errorf("--active-hours requires a schedule (pass an empty string for always active)")
-					}
-					i++
-					if _, err := config.ParseActiveHours(val); err != nil {
-						return err
-					}
-					acct.ActiveHours = strings.TrimSpace(val)
-				case "--permission":
-					i++
-					acct.PermissionMode = val
-					acct.PermissionModeExplicit = val != ""
-				case "--daily-budget-usd":
-					i++
-					v, err := strconv.ParseFloat(val, 64)
-					if err != nil || v < 0 {
-						return fmt.Errorf("invalid --daily-budget-usd %q", val)
-					}
-					acct.DailyBudgetUSD = v
-				case "--monthly-budget-usd":
-					i++
-					v, err := strconv.ParseFloat(val, 64)
-					if err != nil || v < 0 {
-						return fmt.Errorf("invalid --monthly-budget-usd %q", val)
-					}
-					acct.MonthlyBudgetUSD = v
-				}
+			nn, err := applyAccountEditFlags(acct, args[1:])
+			if err != nil {
+				return err
 			}
+			newName = nn
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		acct := cfg.FindAccount(target)
+		lookup := target
+		if newName != "" {
+			renamedCfg, finalID, err := renameAccountInStore(dataDir, sec, target, newName)
+			if err != nil {
+				return err
+			}
+			cfg = renamedCfg
+			lookup = finalID
+		}
+		acct := cfg.FindAccount(lookup)
 		gateway.NotifyRunningDaemon(cfg)
 		fmt.Printf("Updated account %s/%s.\n", acct.Backend, acct.Name)
 		return nil
+
+	case "rename":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: apx accounts rename <id|name> <new-name>")
+		}
+		dataDir, _, sec, _, logs, err := loadRuntime(0, "", false)
+		if err != nil {
+			return err
+		}
+		defer logs.Close()
+		cfg, finalID, err := renameAccountInStore(dataDir, sec, args[0], args[1])
+		if err != nil {
+			return err
+		}
+		acct := cfg.FindAccount(finalID)
+		gateway.NotifyRunningDaemon(cfg)
+		fmt.Printf("Renamed account to %s/%s.\n", acct.Backend, acct.Name)
+		return nil
+
+	case "login":
+		return cmdAccountsLogin(args)
+
+	case "test":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: apx accounts test <id|name>")
+		}
+		return cmdHealth(args)
 
 	case "start-command":
 		return cmdAccountStartCommand(args)
@@ -268,7 +241,7 @@ func cmdAccounts(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("usage: apx accounts [list|add|enable|disable|edit|start-command|remove]")
+		return fmt.Errorf("usage: apx accounts [list|add|enable|disable|edit|rename|login|test|start-command|remove]")
 	}
 }
 
@@ -878,6 +851,11 @@ Use --json for structured output and --yes to skip interactive prompts.
   apx limits [list --json]
   apx limits set [account] --every 1d --weekly 20 [--monthly 5] [--balance 1.50]
   apx limits allow <account>
+  apx config list [--json] [--reveal]
+  apx config get <key> [--json] [--reveal]
+  apx config set <key> <value>
+  apx config unset <key>
+  apx config rotate-local-key [--yes] [--json] [--reveal]
   apx keys list --json
   apx privacy status --json
   apx usage --period 24h --refresh --json
@@ -887,10 +865,15 @@ Use --json for structured output and --yes to skip interactive prompts.
   apx add --kind acp --backend agy --name work
   apx add --kind api_key --backend deepseek --name main --api-key <key>
   apx accounts enable|disable <id|name>
-  apx accounts edit <id|name> --expose pool|prefix|both --prefix p- --hourly-limit 50 --weekly-limit 500
+  apx accounts edit <id|name> [--name <n>] [--expose pool|prefix|both] [--prefix p-] [--context-window N] [--env KEY=VAL] [--sandbox off|landlock|bwrap] ...
+  apx accounts rename <id|name> <new-name>
+  apx accounts login <id|name> [--api-key <key>]
+  apx accounts test <id|name>
   apx accounts remove <id|name> --yes
   apx models fetch <account>
   apx models enable|disable <account> <model|all>
+  apx models rename <model-id> <name|clear>
+  apx models alias <model-id> <alias|clear>
 
 ## Routing, Project Scoping & Model Fallback
   apx routing add "agy/*" --strategy failover --retry-429 true --fallback "codex/gpt-5,deepseek/deepseek-chat"
