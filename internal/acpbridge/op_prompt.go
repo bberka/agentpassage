@@ -79,6 +79,15 @@ type promptTurnSpec struct {
 	turnDone        chan struct{}
 }
 
+func truncateTitle(text string, maxRunes int) string {
+	t := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	r := []rune(t)
+	if len(r) > maxRunes {
+		return string(r[:maxRunes]) + "..."
+	}
+	return t
+}
+
 func parseCompactCommand(text string) (focus string, ok bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "/compact" {
@@ -125,11 +134,7 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	if !isCompact {
 		bs.history = append(bs.history, backend.Message{Role: "user", Content: userText, Attachments: atts})
 		if bs.title == "" && userText != "" {
-			t := strings.TrimSpace(strings.SplitN(userText, "\n", 2)[0])
-			if len(t) > 64 {
-				t = t[:64] + "..."
-			}
-			bs.title = t
+			bs.title = truncateTitle(userText, 64)
 		}
 		bs.updatedAt = time.Now()
 	}
@@ -142,12 +147,6 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	reqMCP := bs.mcpServers
 	prepared := bs.prepared
 	b.sessMu.Unlock()
-
-	if !isCompact {
-		// Persist the prompt before starting the turn so a hard host crash
-		// mid-turn does not drop the in-flight user message.
-		b.saveSession(bs)
-	}
 
 	onCommands := b.commandReceiver(bs, b.notify)
 	msgID := append(json.RawMessage(nil), msg.ID...)
@@ -162,6 +161,13 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	bs.turnDone = turnDone
 	bs.cancel = promptCancel
 	bs.promptMu.Unlock()
+
+	if !isCompact {
+		// Persist the prompt after cancelling any interrupted turn (so cancel
+		// isn't stalled behind disk I/O) and before starting the new turn so a
+		// hard host crash mid-turn does not drop the in-flight user message.
+		b.saveSession(bs)
+	}
 
 	permMode, upstreamACPMode := b.resolvePromptPermissions(reqMode, reqHostMode)
 	permHandler := b.buildPermissionHandler(bs.id, permMode)
@@ -487,12 +493,8 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	} else {
 		bs.history = append(bs.history, backend.Message{Role: "assistant", Content: replySB.String()})
 	}
-	if bs.title == "" && spec.userText != "" {
-		t := strings.TrimSpace(strings.SplitN(spec.userText, "\n", 2)[0])
-		if len(t) > 64 {
-			t = t[:64] + "..."
-		}
-		bs.title = t
+	if !spec.isCompact && bs.title == "" && spec.userText != "" {
+		bs.title = truncateTitle(spec.userText, 64)
 	}
 	bs.updatedAt = time.Now()
 	b.sessMu.Unlock()

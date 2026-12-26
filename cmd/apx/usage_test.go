@@ -35,6 +35,28 @@ func TestFormatQuotaTableShowsAllGroups(t *testing.T) {
 				},
 			},
 		},
+		{
+			// Claude account with 5h/Weekly in Primary/Secondary and overflow Fable in Groups.
+			AccountName: "claude/acct",
+			PlanType:    "max",
+			Source:      "claude-live",
+			Local5h:     3,
+			Local7d:     9,
+			Primary:     &quota.Window{Label: "5h", LeftPercent: 80},
+			Secondary:   &quota.Window{Label: "weekly", LeftPercent: 70},
+			Groups: []quota.QuotaGroup{
+				{
+					ID:        "fable",
+					Name:      "Fable",
+					Secondary: &quota.Window{Label: "fable", LeftPercent: 40},
+				},
+			},
+		},
+		{
+			AccountName: "agy/broken",
+			Source:      "local-tracked",
+			Error:       "agy profile has no login",
+		},
 	}
 
 	out := formatQuotaTable(accounts, now)
@@ -44,12 +66,22 @@ func TestFormatQuotaTableShowsAllGroups(t *testing.T) {
 		"5h: 51% left",
 		"weekly: 46% left",
 		"12 / 40 reqs",
+		"claude/acct",
+		"5h: 80% left",
+		"weekly: 70% left",
+		"claude/acct · Fable",
+		"fable: 40% left",
+		"3 / 9 reqs",
+		"agy profile has no login",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("formatQuotaTable missing %q:\n%s", want, out)
 		}
 	}
 	if strings.Count(out, "12 / 40 reqs") != 1 {
-		t.Fatalf("expected local counts once on first group row:\n%s", out)
+		t.Fatalf("expected agy local counts once:\n%s", out)
+	}
+	if strings.Count(out, "3 / 9 reqs") != 1 {
+		t.Fatalf("expected claude local counts once:\n%s", out)
 	}
 }

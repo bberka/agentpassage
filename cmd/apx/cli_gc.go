@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,14 +30,15 @@ type gcCategorySummary struct {
 }
 
 type gcReport struct {
-	Apply      bool                `json:"apply"`
-	Categories []gcCategorySummary `json:"categories"`
-	TotalFiles int                 `json:"total_files"`
-	TotalBytes int64               `json:"total_bytes"`
-	Removed    int                 `json:"removed"`
-	Reclaimed  int64               `json:"reclaimed_bytes"`
-	Failed     int                 `json:"failed"`
-	AgyHint    *gcCategorySummary  `json:"agy_hint,omitempty"`
+	Apply        bool                `json:"apply"`
+	Categories   []gcCategorySummary `json:"categories"`
+	TotalFiles   int                 `json:"total_files"`
+	TotalBytes   int64               `json:"total_bytes"`
+	Removed      int                 `json:"removed"`
+	Reclaimed    int64               `json:"reclaimed_bytes"`
+	Failed       int                 `json:"failed"`
+	SessionsHint *gcCategorySummary  `json:"sessions_hint,omitempty"`
+	AgyHint      *gcCategorySummary  `json:"agy_hint,omitempty"`
 }
 
 type gcOptions struct {
@@ -52,10 +54,10 @@ func cmdGC(args []string) error {
 	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
 	var opt gcOptions
 	fs.BoolVar(&opt.Apply, "apply", false, "delete matched files (default is dry-run)")
-	fs.IntVar(&opt.SessionsDays, "sessions-days", 30, "prune apx session files older than N days (0 skips)")
-	fs.IntVar(&opt.KeepBackups, "keep-backups", 5, "keep the newest N dated config.toml backup/corrupt files")
-	fs.BoolVar(&opt.IncludeAgy, "include-agy", false, "also prune old files under profiles/agy/*/.gemini/antigravity-cli/{conversations,brain}")
-	fs.IntVar(&opt.AgyDays, "agy-days", 30, "age threshold in days for agy conversation/brain files")
+	fs.IntVar(&opt.SessionsDays, "sessions-days", 0, "prune apx session JSON files older than N days (0 keeps all; breaks resume for pruned threads)")
+	fs.IntVar(&opt.KeepBackups, "keep-backups", 5, "keep the newest N dated config.toml backup files per prefix")
+	fs.BoolVar(&opt.IncludeAgy, "include-agy", false, "also prune old conversation units under profiles/agy/*/.gemini/antigravity-cli/{conversations,brain}")
+	fs.IntVar(&opt.AgyDays, "agy-days", 30, "age threshold in days for agy conversation/brain units")
 	fs.BoolVar(&opt.JSON, "json", false, "print report as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -97,8 +99,13 @@ func cmdGC(args []string) error {
 	} else {
 		fmt.Printf("Total reclaimable: %d file(s), %s\n", rep.TotalFiles, fmtBytes(rep.TotalBytes))
 	}
+	if rep.SessionsHint != nil && rep.SessionsHint.Files > 0 {
+		fmt.Printf("\nHint: sessions/ has %d file(s) (%s) older than 30d.\n",
+			rep.SessionsHint.Files, fmtBytes(rep.SessionsHint.Bytes))
+		fmt.Println("      Pass --sessions-days 30 (and --apply) to prune them (breaks resume for those threads).")
+	}
 	if rep.AgyHint != nil && rep.AgyHint.Files > 0 {
-		fmt.Printf("\nHint: profiles/agy has %d old file(s) (%s) older than %dd in conversations/brain.\n",
+		fmt.Printf("\nHint: profiles/agy has %d old file(s) (%s) in conversation/brain units older than %dd.\n",
 			rep.AgyHint.Files, fmtBytes(rep.AgyHint.Bytes), opt.AgyDays)
 		fmt.Printf("      Re-run with --include-agy --agy-days %d (and --apply) to prune them.\n", opt.AgyDays)
 	}
@@ -110,6 +117,22 @@ func runGC(dataDir string, opt gcOptions, now time.Time) gcReport {
 	cands = append(cands, collectStaleBinFiles(dataDir)...)
 	cands = append(cands, collectOldBackups(dataDir, opt.KeepBackups)...)
 	cands = append(cands, collectOldSessions(dataDir, opt.SessionsDays, now)...)
+
+	var sessionsHint *gcCategorySummary
+	if opt.SessionsDays == 0 {
+		old := collectOldSessions(dataDir, 30, now)
+		var n int
+		var sz int64
+		for _, c := range old {
+			if c.Category == "sessions" {
+				n++
+				sz += c.Bytes
+			}
+		}
+		if n > 0 {
+			sessionsHint = &gcCategorySummary{Category: "sessions", Files: n, Bytes: sz}
+		}
+	}
 
 	agyCands := collectOldAgyFiles(dataDir, opt.AgyDays, now)
 	var agyHint *gcCategorySummary
@@ -127,7 +150,7 @@ func runGC(dataDir string, opt gcOptions, now time.Time) gcReport {
 		}
 	}
 
-	rep := gcReport{Apply: opt.Apply, AgyHint: agyHint}
+	rep := gcReport{Apply: opt.Apply, SessionsHint: sessionsHint, AgyHint: agyHint}
 	byCat := make(map[string]*gcCategorySummary)
 	var order []string
 	for _, c := range cands {
@@ -158,19 +181,31 @@ func runGC(dataDir string, opt gcOptions, now time.Time) gcReport {
 	return rep
 }
 
+func isStaleBinName(name string) bool {
+	if strings.HasPrefix(name, ".update_test") || strings.HasSuffix(name, ".old") || strings.HasSuffix(name, ".old.exe") {
+		return true
+	}
+	if idx := strings.LastIndex(name, ".old."); idx > 0 {
+		suffix := name[idx+len(".old."):]
+		if _, err := strconv.Atoi(suffix); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func collectStaleBinFiles(dataDir string) []gcCandidate {
 	binDir := filepath.Join(dataDir, "bin")
+	if isSymlink(binDir) {
+		return nil
+	}
 	entries, err := os.ReadDir(binDir)
 	if err != nil {
 		return nil
 	}
 	var out []gcCandidate
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".old") && !strings.HasPrefix(name, ".update_test") {
+		if !e.Type().IsRegular() || !isStaleBinName(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
@@ -179,7 +214,7 @@ func collectStaleBinFiles(dataDir string) []gcCandidate {
 		}
 		out = append(out, gcCandidate{
 			Category: "bin-leftovers",
-			Path:     filepath.Join(binDir, name),
+			Path:     filepath.Join(binDir, e.Name()),
 			Bytes:    info.Size(),
 		})
 	}
@@ -196,47 +231,66 @@ func collectOldBackups(dataDir string, keep int) []gcCandidate {
 		size    int64
 		modTime time.Time
 	}
-	var items []backupItem
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
+	collectPrefix := func(prefix string) []gcCandidate {
+		var items []backupItem
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			items = append(items, backupItem{
+				path:    filepath.Join(dataDir, e.Name()),
+				size:    info.Size(),
+				modTime: info.ModTime(),
+			})
 		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "config.toml.bak-") && !strings.HasPrefix(name, "config.toml.corrupt-") {
-			continue
+		if len(items) <= keep {
+			return nil
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		items = append(items, backupItem{
-			path:    filepath.Join(dataDir, name),
-			size:    info.Size(),
-			modTime: info.ModTime(),
+		sort.Slice(items, func(i, j int) bool {
+			if !items[i].modTime.Equal(items[j].modTime) {
+				return items[i].modTime.After(items[j].modTime)
+			}
+			return items[i].path > items[j].path
 		})
-	}
-	if len(items) <= keep {
-		return nil
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if !items[i].modTime.Equal(items[j].modTime) {
-			return items[i].modTime.After(items[j].modTime)
+		var out []gcCandidate
+		for _, it := range items[keep:] {
+			out = append(out, gcCandidate{
+				Category: "config-backups",
+				Path:     it.path,
+				Bytes:    it.size,
+			})
 		}
-		return items[i].path > items[j].path
-	})
+		return out
+	}
 	var out []gcCandidate
-	for _, it := range items[keep:] {
-		out = append(out, gcCandidate{
-			Category: "config-backups",
-			Path:     it.path,
-			Bytes:    it.size,
-		})
-	}
+	out = append(out, collectPrefix("config.toml.bak-")...)
+	out = append(out, collectPrefix("config.toml.corrupt-")...)
 	return out
+}
+
+func sessionUpdatedAt(path string, fallback time.Time) time.Time {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fallback
+	}
+	var hdr struct {
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+	if json.Unmarshal(raw, &hdr) != nil || hdr.UpdatedAt.IsZero() {
+		return fallback
+	}
+	return hdr.UpdatedAt
 }
 
 func collectOldSessions(dataDir string, days int, now time.Time) []gcCandidate {
 	sessDir := filepath.Join(dataDir, "sessions")
+	if isSymlink(sessDir) {
+		return nil
+	}
 	entries, err := os.ReadDir(sessDir)
 	if err != nil {
 		return nil
@@ -245,7 +299,7 @@ func collectOldSessions(dataDir string, days int, now time.Time) []gcCandidate {
 	tmpCutoff := now.Add(-time.Hour)
 	var out []gcCandidate
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
@@ -253,22 +307,68 @@ func collectOldSessions(dataDir string, days int, now time.Time) []gcCandidate {
 		if err != nil {
 			continue
 		}
+		fullPath := filepath.Join(sessDir, name)
 		switch {
 		case strings.HasSuffix(name, ".tmp") && info.ModTime().Before(tmpCutoff):
 			out = append(out, gcCandidate{
 				Category: "session-temps",
-				Path:     filepath.Join(sessDir, name),
+				Path:     fullPath,
 				Bytes:    info.Size(),
 			})
 		case days > 0 && strings.HasSuffix(name, ".json") && info.ModTime().Before(cutoff):
-			out = append(out, gcCandidate{
-				Category: "sessions",
-				Path:     filepath.Join(sessDir, name),
-				Bytes:    info.Size(),
-			})
+			if sessionUpdatedAt(fullPath, info.ModTime()).Before(cutoff) {
+				out = append(out, gcCandidate{
+					Category: "sessions",
+					Path:     fullPath,
+					Bytes:    info.Size(),
+				})
+			}
 		}
 	}
 	return out
+}
+
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink != 0
+}
+
+func safeRealSubdir(root, path string) (string, bool) {
+	if isSymlink(path) {
+		return "", false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(realRoot, realPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return realPath, true
+}
+
+func convStem(name string) string {
+	for _, suffix := range []string{"-wal", "-shm", "-journal", ".tmp"} {
+		if strings.HasSuffix(name, suffix) {
+			name = strings.TrimSuffix(name, suffix)
+		}
+	}
+	if idx := strings.IndexByte(name, '.'); idx > 0 {
+		return name[:idx]
+	}
+	return name
 }
 
 func collectOldAgyFiles(dataDir string, days int, now time.Time) []gcCandidate {
@@ -276,25 +376,36 @@ func collectOldAgyFiles(dataDir string, days int, now time.Time) []gcCandidate {
 		return nil
 	}
 	agyRoot := filepath.Join(dataDir, "profiles", "agy")
+	if isSymlink(filepath.Join(dataDir, "profiles")) || isSymlink(agyRoot) {
+		return nil
+	}
 	accounts, err := os.ReadDir(agyRoot)
 	if err != nil {
 		return nil
 	}
 	cutoff := now.AddDate(0, 0, -days)
+	tmpCutoff := now.Add(-time.Hour)
 	var out []gcCandidate
 	for _, acct := range accounts {
-		if !acct.IsDir() {
+		if !acct.IsDir() || acct.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		cliDir := filepath.Join(agyRoot, acct.Name(), ".gemini", "antigravity-cli")
+		geminiDir := filepath.Join(agyRoot, acct.Name(), ".gemini")
+		if _, ok := safeRealSubdir(agyRoot, geminiDir); !ok {
+			continue
+		}
+		cliDir := filepath.Join(geminiDir, "antigravity-cli")
+		if _, ok := safeRealSubdir(agyRoot, cliDir); !ok {
+			continue
+		}
 		// Leftover .tmp files at CLI root.
 		if rootEntries, err := os.ReadDir(cliDir); err == nil {
 			for _, e := range rootEntries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".tmp") {
+				if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".tmp") {
 					continue
 				}
 				info, err := e.Info()
-				if err != nil || !info.ModTime().Before(now.Add(-time.Hour)) {
+				if err != nil || !info.ModTime().Before(tmpCutoff) {
 					continue
 				}
 				out = append(out, gcCandidate{
@@ -304,23 +415,94 @@ func collectOldAgyFiles(dataDir string, days int, now time.Time) []gcCandidate {
 				})
 			}
 		}
-		for _, sub := range []string{"conversations", "brain"} {
-			subDir := filepath.Join(cliDir, sub)
-			_ = filepath.WalkDir(subDir, func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				info, err := d.Info()
-				if err != nil || !info.ModTime().Before(cutoff) {
-					return nil
-				}
-				out = append(out, gcCandidate{
-					Category: "agy-profiles",
-					Path:     path,
-					Bytes:    info.Size(),
-				})
+
+		// Group conversations/ files by stem (keeps SQLite db + -wal/-shm/-journal together).
+		convDir := filepath.Join(cliDir, "conversations")
+		if _, ok := safeRealSubdir(agyRoot, convDir); ok {
+			out = append(out, collectGroupedUnits(convDir, cutoff)...)
+		}
+		// Group brain/ entries per conversation subdirectory (or loose file stem).
+		brainDir := filepath.Join(cliDir, "brain")
+		if _, ok := safeRealSubdir(agyRoot, brainDir); ok {
+			out = append(out, collectGroupedUnits(brainDir, cutoff)...)
+		}
+	}
+	return out
+}
+
+func collectGroupedUnits(baseDir string, cutoff time.Time) []gcCandidate {
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return nil
+	}
+	type unit struct {
+		newest time.Time
+		files  []gcCandidate
+	}
+	units := make(map[string]*unit)
+	addFile := func(key, path string, size int64, modTime time.Time) {
+		u, ok := units[key]
+		if !ok {
+			u = &unit{}
+			units[key] = u
+		}
+		if modTime.After(u.newest) {
+			u.newest = modTime
+		}
+		u.files = append(u.files, gcCandidate{
+			Category: "agy-profiles",
+			Path:     path,
+			Bytes:    size,
+		})
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		full := filepath.Join(baseDir, e.Name())
+		if e.Type().IsRegular() {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			addFile("f:"+convStem(e.Name()), full, info.Size(), info.ModTime())
+			continue
+		}
+		if !e.IsDir() {
+			continue
+		}
+		key := "d:" + e.Name()
+		_ = filepath.WalkDir(full, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
 				return nil
-			})
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			addFile(key, path, info.Size(), info.ModTime())
+			return nil
+		})
+	}
+	var keys []string
+	for k := range units {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []gcCandidate
+	for _, k := range keys {
+		u := units[k]
+		if len(u.files) > 0 && u.newest.Before(cutoff) {
+			out = append(out, u.files...)
 		}
 	}
 	return out

@@ -1366,7 +1366,7 @@ func (a *App) runHealthCheckCmd(accountID string) tea.Cmd {
 
 func (a *App) refreshQuotaCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		rep, err := a.srv.RefreshQuotaNow(ctx, "")
 		return quotaRefreshDoneMsg{report: rep, err: err}

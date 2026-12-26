@@ -246,11 +246,20 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	if err != nil {
 		return
 	}
+	// Serialize writes per session so concurrent saves never race on Windows
+	// os.Rename sharing rules.
+	bs.saveMu.Lock()
+	defer bs.saveMu.Unlock()
 	// Written aside under its own name and renamed, so a reader or a second
 	// `apx acp` process saving the same conversation never sees half a file.
 	safe := filepath.Base(bs.id)
 	tmp, err := os.CreateTemp(dir, safe+".*.tmp")
 	if err != nil {
+		if s.gw != nil {
+			if logs := s.gw.Logs(); logs != nil {
+				logs.Warn("acp", fmt.Sprintf("could not create temp session file for %s: %v", bs.id, err))
+			}
+		}
 		return
 	}
 	_, err = tmp.Write(raw)
@@ -262,6 +271,11 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
+		if s.gw != nil {
+			if logs := s.gw.Logs(); logs != nil {
+				logs.Warn("acp", fmt.Sprintf("could not save session %s: %v", bs.id, err))
+			}
+		}
 	}
 }
 

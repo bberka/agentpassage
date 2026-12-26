@@ -164,7 +164,18 @@ func TestHandlePromptSavesUserMessageBeforeTurnCompletes(t *testing.T) {
 	if reloaded.title != "persist me before crash" {
 		t.Fatalf("expected title persisted, got %q", reloaded.title)
 	}
+	if reloaded.updatedAt.IsZero() {
+		t.Fatal("expected updatedAt persisted")
+	}
 
 	cancel()
 	b.promptWG.Wait()
+}
+
+func TestTruncateTitleUTF8Safe(t *testing.T) {
+	in := strings.Repeat("ş", 70)
+	got := truncateTitle(in, 64)
+	if !strings.HasSuffix(got, "...") || len([]rune(strings.TrimSuffix(got, "..."))) != 64 {
+		t.Fatalf("unexpected truncated title: %q", got)
+	}
 }

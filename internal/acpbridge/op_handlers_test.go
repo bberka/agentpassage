@@ -405,6 +405,7 @@ func TestHandlePromptErrorsAndSuccess(t *testing.T) {
 	defer up.Close()
 
 	cfg := config.Default()
+	cfg.ACP.APIKeyHarness = config.APIKeyHarnessBuiltin
 	cfg.Accounts = []config.AccountConfig{
 		{
 			ID: "acct-1", Name: "a1", Kind: config.KindAPIKey, Backend: "deepseek",

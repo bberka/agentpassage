@@ -203,7 +203,7 @@ Usage:
   apx restore <file.tar.gz>       Restore a backup (refuses while apx runs; --force overrides); replaced files go to restore-backup-<time>/
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
-  apx gc [--apply] [--sessions-days 30] [--keep-backups 5] [--include-agy] [--agy-days 30] [--json]
+  apx gc [--apply] [--sessions-days 0] [--keep-backups 5] [--include-agy] [--agy-days 30] [--json]
                                   Preview or remove stale binaries, backups, sessions, and old agy history
   apx agent-guide                 Print compact CLI automation reference for AI agents
   apx update [all|tools] [--check] [--yes]
@@ -1136,14 +1136,14 @@ func cmdUsage(args []string) error {
 	if attached && !*refresh {
 		qrep = srv.LiveQuota()
 		if qrep.UpdatedAt.IsZero() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			if r, err := srv.RefreshQuotaNow(ctx, ""); err == nil {
 				qrep = r
 			}
 			cancel()
 		}
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		if r, err := srv.RefreshQuotaNow(ctx, ""); err == nil {
 			qrep = r
 		} else {
@@ -1219,10 +1219,12 @@ func cmdUsage(args []string) error {
 
 // formatQuotaTable renders subscription limits, expanding accounts that report
 // multiple quota groups (such as agy's Claude & GPT and Gemini pools) into one
-// row per group to match the TUI usage view.
+// row per group to match the TUI usage view. If Primary/Secondary are not
+// already represented in Groups (e.g. Claude's overflow Fable limit), they are
+// printed on the account's main row before the extra group rows.
 func formatQuotaTable(accounts []quota.AccountQuota, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n", "ACCOUNT", "PLAN", "PRIMARY / HOURLY", "WEEKLY / SECONDARY", "APX 5h/7d")
+	fmt.Fprintf(&b, "  %-28s %-10s %-34s %-34s %s\n", "ACCOUNT", "PLAN", "PRIMARY / HOURLY", "WEEKLY / SECONDARY", "APX 5h/7d")
 	fmtWin := func(w *quota.Window) string {
 		if w == nil {
 			return "—"
@@ -1232,6 +1234,18 @@ func formatQuotaTable(accounts []quota.AccountQuota, now time.Time) string {
 			s += " (resets " + r + ")"
 		}
 		return s
+	}
+	sameWin := func(a, b *quota.Window) bool {
+		if a == nil || b == nil {
+			return false
+		}
+		if a.Label != b.Label || a.LeftPercent != b.LeftPercent {
+			return false
+		}
+		if (a.ResetsAt == nil) != (b.ResetsAt == nil) {
+			return false
+		}
+		return a.ResetsAt == nil || a.ResetsAt.Equal(*b.ResetsAt)
 	}
 	for _, q := range accounts {
 		plan := q.PlanType
@@ -1246,25 +1260,52 @@ func formatQuotaTable(accounts []quota.AccountQuota, now time.Time) string {
 			prim := fmtWin(q.Primary)
 			if q.Primary == nil && q.Credits != "" {
 				prim = q.Credits
+			} else if q.Primary == nil && q.Secondary == nil && q.Error != "" {
+				prim = truncateRunes(q.Error, 34)
 			}
-			fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n",
+			fmt.Fprintf(&b, "  %-28s %-10s %-34s %-34s %s\n",
 				q.AccountName, plan, prim, fmtWin(q.Secondary), localCol)
 			continue
 		}
-		for i, g := range q.Groups {
+		hasMain := q.Primary != nil || q.Secondary != nil
+		covered := false
+		if hasMain {
+			for _, g := range q.Groups {
+				if sameWin(q.Primary, g.Primary) || sameWin(q.Secondary, g.Secondary) {
+					covered = true
+					break
+				}
+			}
+		}
+		localShown := false
+		if hasMain && !covered {
+			fmt.Fprintf(&b, "  %-28s %-10s %-34s %-34s %s\n",
+				q.AccountName, plan, fmtWin(q.Primary), fmtWin(q.Secondary), localCol)
+			localShown = true
+		}
+		for _, g := range q.Groups {
 			name := q.AccountName
 			if g.Name != "" {
 				name = q.AccountName + " · " + g.Name
 			}
 			loc := ""
-			if i == 0 {
+			if !localShown {
 				loc = localCol
+				localShown = true
 			}
-			fmt.Fprintf(&b, "  %-28s %-10s %-28s %-26s %s\n",
+			fmt.Fprintf(&b, "  %-28s %-10s %-34s %-34s %s\n",
 				name, plan, fmtWin(g.Primary), fmtWin(g.Secondary), loc)
 		}
 	}
 	return b.String()
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max-1]) + "…"
 }
 
 func cmdHealth(args []string) error {
