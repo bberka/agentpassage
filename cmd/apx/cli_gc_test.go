@@ -123,3 +123,49 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 		}
 	}
 }
+
+func TestRunGCPrunesOnlyOldOrphanedAgyUnits(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+	recent := now.Add(-2 * time.Hour)
+
+	// One apx session references "keep-id".
+	writeTimedJSON(t, filepath.Join(dir, "sessions", "s1.json"), `{"id":"s1","updated_at":"2026-12-20T00:00:00Z","agent_session":{"session_id":"keep-id"}}`, old)
+
+	cliDir := filepath.Join(dir, "profiles", "agy", "acct1", ".gemini", "antigravity-cli")
+	keepDB := filepath.Join(cliDir, "conversations", "keep-id.db")
+	orphOldDB := filepath.Join(cliDir, "conversations", "orph-old.db")
+	orphOldWAL := filepath.Join(cliDir, "conversations", "orph-old.db-wal")
+	orphNewDB := filepath.Join(cliDir, "conversations", "orph-new.db")
+	orphBrainDir := filepath.Join(cliDir, "brain", "orph-old")
+	orphBrainFile := filepath.Join(orphBrainDir, "note.txt")
+	keepBrainFile := filepath.Join(cliDir, "brain", "keep-id", "note.txt")
+
+	writeTimedFile(t, keepDB, 100, old)
+	writeTimedFile(t, orphOldDB, 200, old)
+	writeTimedFile(t, orphOldWAL, 50, old)
+	writeTimedFile(t, orphNewDB, 150, recent)
+	writeTimedFile(t, orphBrainFile, 80, old)
+	writeTimedFile(t, keepBrainFile, 90, old)
+
+	dry := runGC(dir, gcOptions{Apply: false, AgyDays: 30, AgyOrphanHours: 24}, now)
+	if dry.AgyOrphansHint == nil || dry.AgyOrphansHint.Files != 3 || dry.AgyOrphansHint.Bytes != 330 {
+		t.Fatalf("unexpected orphan hint: %+v", dry.AgyOrphansHint)
+	}
+
+	res := runGC(dir, gcOptions{Apply: true, AgyDays: 30, PruneAgyOrphans: true, AgyOrphanHours: 24}, now)
+	if res.Removed != 3 || res.Failed != 0 {
+		t.Fatalf("unexpected orphan apply result: %+v", res)
+	}
+	for _, p := range []string{orphOldDB, orphOldWAL, orphBrainFile, orphBrainDir} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", p, err)
+		}
+	}
+	for _, p := range []string{keepDB, orphNewDB, keepBrainFile} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s preserved, err=%v", p, err)
+		}
+	}
+}
