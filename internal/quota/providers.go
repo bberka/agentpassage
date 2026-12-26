@@ -276,6 +276,7 @@ func fetchClaudeQuota(ctx context.Context, acct config.AccountConfig, dataDir st
 	}
 	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
+	cmd.WaitDelay = time.Second
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

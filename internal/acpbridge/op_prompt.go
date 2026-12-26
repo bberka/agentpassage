@@ -542,10 +542,13 @@ func (b *bridgeServer) runSyntheticCompact(promptCtx context.Context, spec promp
 
 	b.sessMu.Lock()
 	resume := bs.agentSession
+	// Snapshot history after waiting for spec.previousTurn (in runPromptTurn)
+	// so a previous turn's reply is included in the compacted summary.
+	histSnap := append([]backend.Message(nil), bs.history...)
 	b.sessMu.Unlock()
 
-	msgs := make([]backend.Message, 0, len(spec.histSnap)+1)
-	msgs = append(msgs, spec.histSnap...)
+	msgs := make([]backend.Message, 0, len(histSnap)+1)
+	msgs = append(msgs, histSnap...)
 	msgs = append(msgs, backend.Message{Role: "user", Content: prompt})
 
 	var summarySB strings.Builder
@@ -609,6 +612,11 @@ func (b *bridgeServer) runSyntheticCompact(promptCtx context.Context, spec promp
 	}
 
 	if err != nil {
+		b.sessMu.Lock()
+		bs.agentSession = nil
+		b.sessMu.Unlock()
+		b.gw.DropAgentSession(bs.id)
+		b.saveSession(bs)
 		if errors.Is(err, context.Canceled) || errors.Is(promptCtx.Err(), context.Canceled) {
 			b.replyOK(spec.msgID, map[string]any{"stopReason": "cancelled"})
 			return
@@ -619,6 +627,11 @@ func (b *bridgeServer) runSyntheticCompact(promptCtx context.Context, spec promp
 
 	summary := strings.TrimSpace(summarySB.String())
 	if summary == "" {
+		b.sessMu.Lock()
+		bs.agentSession = nil
+		b.sessMu.Unlock()
+		b.gw.DropAgentSession(bs.id)
+		b.saveSession(bs)
 		b.replyErr(spec.msgID, -32000, "compact returned an empty summary")
 		return
 	}

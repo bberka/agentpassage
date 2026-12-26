@@ -319,6 +319,9 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	}
 	cancelled := false // the agent ended the turn with stop reason "cancelled"
 	defer func() {
+		if sess == nil {
+			return
+		}
 		// A failed turn may be missing from the session, so a later request
 		// replays the full history into a fresh one. A turn the agent reports
 		// as cancelled is in the session, so it stays.
@@ -351,6 +354,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 				w.sessMu.Unlock()
 			}
 			w.closeSession(sess)
+			sess = nil
 			freshReq := req
 			freshReq.ResumeSession = nil
 			newW, newSess, _, rotErr := m.openSession(ctx, acct, freshReq, false)
@@ -1130,7 +1134,7 @@ func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res js
 		}
 		return nil, false, cause
 	}
-	if !errors.Is(ctx.Err(), context.Canceled) {
+	if ctx.Err() == nil {
 		w.abandon(id)
 		return nil, false, cause
 	}
@@ -1336,23 +1340,37 @@ func (w *worker) readStdout(r io.Reader) {
 			}
 		}
 	}
-	w.markClosed()
+	if err := scanner.Err(); err != nil && w.mgr.logs != nil {
+		w.mgr.logs.Warn("acp", fmt.Sprintf("stdout reader stopped for %s: %v", w.account().Name, err))
+	}
+	w.close()
 }
 
+const maxStderrLogBytes = 4096
+
 func (w *worker) readStderr(r io.Reader) {
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	reader := bufio.NewReader(r)
+	for {
+		raw, err := reader.ReadBytes('\n')
+		if len(raw) > 0 {
+			line := strings.TrimSpace(string(raw))
+			if line != "" && w.mgr.logs != nil {
+				if len(line) > maxStderrLogBytes {
+					r := []rune(line)
+					if len(r) > maxStderrLogBytes {
+						line = string(r[:maxStderrLogBytes]) + "...[truncated]"
+					}
+				}
+				w.mgr.logs.Add(logbuf.Entry{
+					Level:   logbuf.LevelInfo,
+					Kind:    "acp",
+					Account: w.account().Name,
+					Message: line,
+				})
+			}
 		}
-		if w.mgr.logs != nil {
-			w.mgr.logs.Add(logbuf.Entry{
-				Level:   logbuf.LevelInfo,
-				Kind:    "acp",
-				Account: w.account().Name,
-				Message: line,
-			})
+		if err != nil {
+			return
 		}
 	}
 }
