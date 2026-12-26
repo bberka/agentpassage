@@ -402,12 +402,15 @@ type LimitsConfig struct {
 
 // ModelMeta is what a provider's model list said about one model. Free models
 // cost nothing, TrainsOnPrompts marks a free model whose use needs the
-// provider's training opt-in, and Embedding marks a model that turns text into
-// vectors instead of chatting.
+// provider's training opt-in, Embedding marks a model that turns text into
+// vectors instead of chatting, and ContextWindow/MaxTokens record the limits
+// advertised by /v1/models when present.
 type ModelMeta struct {
 	Free            bool `toml:"free,omitempty" json:"free,omitempty"`
 	TrainsOnPrompts bool `toml:"trains_on_prompts,omitempty" json:"trains_on_prompts,omitempty"`
 	Embedding       bool `toml:"embedding,omitempty" json:"embedding,omitempty"`
+	ContextWindow   int  `toml:"context_window,omitempty" json:"context_window,omitempty"`
+	MaxTokens       int  `toml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
 }
 
 type AccountConfig struct {

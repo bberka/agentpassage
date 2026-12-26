@@ -51,6 +51,15 @@ func inferPiModelSpec(id string, cfg *config.Config, entry *router.ModelEntry) p
 		spec.Reasoning = true
 	}
 
+	if metaCtx, metaMax := accountModelMetaLimits(cfg, entry); metaCtx > 0 || metaMax > 0 {
+		if metaCtx > 0 {
+			spec.ContextWindow = metaCtx
+		}
+		if metaMax > 0 {
+			spec.MaxTokens = metaMax
+		}
+	}
+
 	if override := accountContextWindow(cfg, entry); override > 0 {
 		spec.ContextWindow = override
 	}
@@ -100,11 +109,21 @@ func defaultSpecForModel(base, tag string) piModelSpec {
 
 	switch {
 	case strings.HasPrefix(base, "deepseek"):
-		spec.ContextWindow = 128000
-		if base == "deepseek-chat" || base == "deepseek-v3" || strings.HasPrefix(base, "deepseek-v3-") {
+		switch {
+		case strings.HasPrefix(base, "deepseek-v4.1-flash-1017"), strings.HasPrefix(base, "deepseek-v4.1-flash-1214"):
+			spec.ContextWindow = 1048576
+			spec.MaxTokens = 262144
+			spec.Reasoning = true
+		case strings.HasPrefix(base, "deepseek-v4.1-flash"):
+			spec.ContextWindow = 1048576
+			spec.MaxTokens = 32768
+			spec.Reasoning = true
+		case base == "deepseek-chat" || base == "deepseek-v3" || strings.HasPrefix(base, "deepseek-v3-"):
+			spec.ContextWindow = 128000
 			spec.MaxTokens = 8192
 			spec.Reasoning = false
-		} else {
+		default:
+			spec.ContextWindow = 128000
 			spec.MaxTokens = 16384
 			spec.Reasoning = true
 		}
@@ -184,6 +203,43 @@ func defaultSpecForModel(base, tag string) piModelSpec {
 	}
 
 	return spec
+}
+
+// accountModelMetaLimits returns the smallest positive ContextWindow and
+// MaxTokens reported in ModelMeta by the enabled backing accounts for entry.
+func accountModelMetaLimits(cfg *config.Config, entry *router.ModelEntry) (minCtx, minMax int) {
+	if cfg == nil || entry == nil || entry.Upstream == "" {
+		return 0, 0
+	}
+	var ids []string
+	if len(entry.AccountIDs) > 0 {
+		ids = entry.AccountIDs
+	} else if entry.AccountID != "" {
+		ids = []string{entry.AccountID}
+	}
+	if len(ids) == 0 {
+		return 0, 0
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	for _, a := range cfg.Accounts {
+		if !a.Enabled || !wanted[a.ID] || len(a.ModelMeta) == 0 {
+			continue
+		}
+		meta, ok := a.ModelMeta[entry.Upstream]
+		if !ok {
+			continue
+		}
+		if meta.ContextWindow > 0 && (minCtx == 0 || meta.ContextWindow < minCtx) {
+			minCtx = meta.ContextWindow
+		}
+		if meta.MaxTokens > 0 && (minMax == 0 || meta.MaxTokens < minMax) {
+			minMax = meta.MaxTokens
+		}
+	}
+	return minCtx, minMax
 }
 
 // accountContextWindow returns the smallest positive ContextWindow configured
