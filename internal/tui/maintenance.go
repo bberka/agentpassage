@@ -23,7 +23,6 @@ import (
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/router"
 	"github.com/bberka/agentpassage/internal/secrets"
-	"github.com/bberka/agentpassage/internal/service"
 )
 
 type benchDoneMsg struct {
@@ -658,7 +657,7 @@ func (a *App) confirmUninstallAll() {
 	a.askConfirm("Uninstall apx", b.String(), "uninstall", func() {
 		results, errs := connectDisconnectAll()
 		var svcErr error
-		if st := service.Status(); st.Installed || st.Running {
+		if st := serviceStatus(); st.Installed || st.Running {
 			svcErr = serviceUninstall()
 		}
 		var lines []string

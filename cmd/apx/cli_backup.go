@@ -10,24 +10,12 @@ import (
 
 const maxProfileFile = backup.MaxProfileFile
 
-func backupSkipped(rel string, isDir bool, size int64, full bool) bool {
-	return backup.Skipped(rel, isDir, size, full)
-}
-
 func backupData(dataDir, out string, full bool, extra map[string]string) (int, int, error) {
 	return backup.Create(dataDir, out, full, extra)
 }
 
 func restoreData(dataDir, in string) (int, string, error) {
 	return backup.Restore(dataDir, in)
-}
-
-func restoreDataSkipping(dataDir, in string) (int, int, string, error) {
-	return backup.RestoreSkipping(dataDir, in)
-}
-
-func keyringSecrets(dataDir string) map[string]string {
-	return backup.KeyringSecrets(dataDir)
 }
 
 func portServing(port int) bool {
