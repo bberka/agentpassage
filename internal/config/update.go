@@ -251,13 +251,10 @@ func backupPaths(path string, count int) []string {
 	return out
 }
 
-// rotateConfigBackup saves the current config.toml into the rolling backup set
-// before it is replaced. Corrupted or empty files are never rotated into backups,
+// rotateConfigBackupFrom saves the current config.toml into the rolling backup
+// set before it is replaced. When prevValid is true, prev holds the already
+// parsed bytes of path. Corrupted or empty files are never rotated into backups,
 // and identical consecutive saves skip rotation so older distinct states survive.
-func rotateConfigBackup(path string) {
-	rotateConfigBackupFrom(path, nil, false)
-}
-
 func rotateConfigBackupFrom(path string, prev []byte, prevValid bool) {
 	if !prevValid {
 		var err error
