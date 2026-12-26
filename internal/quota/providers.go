@@ -911,8 +911,11 @@ func agyProfileHasOwnLogin(profileDir string) bool {
 	return agylogin.Email(profileDir) != ""
 }
 
-// runAgyUsage runs `agy /usage` once. timedOut reports that the run was killed
-// at its deadline without printing anything.
+// runAgyUsage runs `agy usage --json` once (falling back to the legacy
+// `--print /usage --output-format json` form for older agy binaries that lack
+// the `usage` subcommand). The subcommand creates no conversation DB on disk
+// and finishes much faster than print mode. timedOut reports that the run was
+// killed at its deadline without printing anything.
 func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dataDir string) (q AccountQuota, timedOut bool, err error) {
 	qctx, cancel := context.WithTimeout(ctx, agyUsageTimeout)
 	defer cancel()
@@ -922,7 +925,6 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	// CREATE_NO_WINDOW (which flashes visible console/Windows Terminal windows
 	// on Windows). Applied before CustomEnv so users can still override it.
 	env = setEnvVar(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-	agyArgs := []string{"--print", "/usage", "--output-format", "json"}
 	if !acct.UseHostProfile {
 		pdir, err := config.ProfileDir(dataDir, acct.Backend, acct.Name)
 		if err != nil {
@@ -946,11 +948,27 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	for k, v := range acct.CustomEnv {
 		env = setEnvVar(env, k, v)
 	}
+
+	raw, runErr := runAgyCmd(qctx, acct, dataDir, bin, []string{"usage", "--json"}, env)
+	if runErr != nil && qctx.Err() == nil && isAgyUnknownUsageSubcmd(raw) {
+		raw, runErr = runAgyCmd(qctx, acct, dataDir, bin, []string{"--print", "/usage", "--output-format", "json"}, env)
+	}
+	if len(raw) == 0 && runErr != nil {
+		if errors.Is(qctx.Err(), context.DeadlineExceeded) {
+			return AccountQuota{}, true, fmt.Errorf("agy /usage timed out: %w", runErr)
+		}
+		return AccountQuota{}, false, runErr
+	}
+	q, err = ParseAgyUsageOutput(raw, time.Now())
+	return q, false, err
+}
+
+func runAgyCmd(ctx context.Context, acct config.AccountConfig, dataDir, bin string, agyArgs, env []string) ([]byte, error) {
 	argv, env, err := sandboxed(acct, dataDir, append([]string{bin}, agyArgs...), env)
 	if err != nil {
-		return AccountQuota{}, false, err
+		return nil, err
 	}
-	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
+	cmd := procutil.HideWindow(exec.CommandContext(ctx, argv[0], argv[1:]...))
 	cmd.WaitDelay = time.Second      // don't wait on pipes held open by agy's children
 	cmd.Stdin = bytes.NewReader(nil) // never hang waiting for interactive auth code
 	cmd.Env = env
@@ -964,14 +982,18 @@ func runAgyUsage(ctx context.Context, bin string, acct config.AccountConfig, dat
 	if len(raw) == 0 {
 		raw = bytes.TrimSpace(stderr.Bytes())
 	}
-	if len(raw) == 0 && runErr != nil {
-		if errors.Is(qctx.Err(), context.DeadlineExceeded) {
-			return AccountQuota{}, true, fmt.Errorf("agy /usage timed out: %w", runErr)
-		}
-		return AccountQuota{}, false, runErr
+	return raw, runErr
+}
+
+func isAgyUnknownUsageSubcmd(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
 	}
-	q, err = ParseAgyUsageOutput(raw, time.Now())
-	return q, false, err
+	s := strings.ToLower(string(raw))
+	return strings.Contains(s, "unknown command") ||
+		strings.Contains(s, "unknown flag") ||
+		strings.Contains(s, "unrecognized") ||
+		strings.Contains(s, "usage of agy")
 }
 
 type agyUsageGroup struct {
