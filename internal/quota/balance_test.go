@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -51,6 +52,9 @@ func TestReportKeepsBalances(t *testing.T) {
 
 // An agy run killed at its deadline (cold start) is retried once.
 func TestAgyQuotaRetriesAfterTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture not executable on Windows")
+	}
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")
 	script := `#!/bin/sh

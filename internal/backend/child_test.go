@@ -169,6 +169,53 @@ func TestSanitizeChildEnvPreservesHostGitConfigWhenWindowsHomeIsIsolated(t *test
 	}
 }
 
+func TestSanitizeChildEnvPreservesHostToolCaches(t *testing.T) {
+	hostHome := t.TempDir()
+	profile := t.TempDir()
+	acct := config.AccountConfig{ID: "agy-cli", Backend: "agy"}
+
+	// Explicit overrides or existing baseEnv values are preserved untouched.
+	customCargo := filepath.Join(t.TempDir(), "custom-cargo")
+	got := SanitizeChildEnv(
+		[]string{"HOME=" + hostHome, "USERPROFILE=" + hostHome, "CARGO_HOME=" + customCargo},
+		[]string{"HOME=" + profile, "USERPROFILE=" + profile},
+		acct,
+	)
+	for _, key := range []string{
+		"GOPATH", "GOMODCACHE", "GOCACHE",
+		"RUSTUP_HOME", "npm_config_cache", "PNPM_HOME", "PNPM_STORE_DIR",
+		"YARN_CACHE_FOLDER", "BUN_INSTALL_CACHE_DIR", "DENO_DIR",
+		"PIP_CACHE_DIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_TOOL_DIR",
+		"GRADLE_USER_HOME", "NUGET_PACKAGES", "XDG_CACHE_HOME", "HF_HOME",
+		"PLAYWRIGHT_BROWSERS_PATH",
+	} {
+		val, ok := envLookup(got, key)
+		if !ok || val == "" {
+			t.Errorf("expected %s to be set for isolated unsandboxed profile", key)
+			continue
+		}
+		if strings.HasPrefix(val, profile) {
+			t.Errorf("%s points into isolated profile: %q", key, val)
+		}
+	}
+	if val, _ := envLookup(got, "CARGO_HOME"); val != customCargo {
+		t.Errorf("CARGO_HOME = %q, want existing %q", val, customCargo)
+	}
+
+	// Sandboxed accounts must not receive host tool caches.
+	sbAcct := config.AccountConfig{ID: "agy-sb", Backend: "agy", Sandbox: config.SandboxMode("landlock")}
+	sbGot := SanitizeChildEnv(
+		[]string{"HOME=" + hostHome, "USERPROFILE=" + hostHome},
+		[]string{"HOME=" + profile, "USERPROFILE=" + profile},
+		sbAcct,
+	)
+	for _, key := range []string{"GOPATH", "CARGO_HOME", "RUSTUP_HOME", "PNPM_STORE_DIR", "UV_CACHE_DIR"} {
+		if val, ok := envLookup(sbGot, key); ok {
+			t.Errorf("sandboxed account should not inherit %s=%q", key, val)
+		}
+	}
+}
+
 func TestSanitizeChildEnvPreservesGHKeyringShim(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell shim not used on Windows")

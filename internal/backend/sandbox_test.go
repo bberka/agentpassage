@@ -1,8 +1,10 @@
 package backend
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -27,8 +29,12 @@ func writeFile(t *testing.T, path, body string) {
 // shares with every account: skills that are on and MCP servers that are
 // approved. A server that was never approved opens nothing.
 func TestSandboxSharedListsApprovedSkillsAndServers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sandbox.Shareable uses POSIX path checks (sandboxing is Linux-only)")
+	}
 	home, data, work := sandbox.Resolve(t.TempDir()), sandbox.Resolve(t.TempDir()), sandbox.Resolve(t.TempDir())
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	approved := filepath.Join(home, "tools", "approved")
 	pending := filepath.Join(home, "tools", "pending")
 	writeFile(t, filepath.Join(home, ".claude", "skills", "review", "SKILL.md"), "---\nname: review\n---\n")
@@ -37,9 +43,16 @@ func TestSandboxSharedListsApprovedSkillsAndServers(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "package.json"), "{}")
 		writeFile(t, filepath.Join(dir, "dist", "index.js"), "x")
 	}
-	writeFile(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{
-		"approved":{"command":"no-such-program-apx-test","args":["`+filepath.Join(approved, "dist", "index.js")+`"]},
-		"pending":{"command":"no-such-program-apx-test","args":["`+filepath.Join(pending, "dist", "index.js")+`"]}}}`)
+	cfgRaw, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"approved": map[string]any{"command": "no-such-program-apx-test", "args": []string{filepath.Join(approved, "dist", "index.js")}},
+			"pending":  map[string]any{"command": "no-such-program-apx-test", "args": []string{filepath.Join(pending, "dist", "index.js")}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".claude.json"), string(cfgRaw))
 	servers, err := hostmcp.LoadAll(home, "claude", "")
 	if err != nil {
 		t.Fatal(err)
