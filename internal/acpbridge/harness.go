@@ -15,7 +15,7 @@ import (
 	"github.com/bberka/agentpassage/internal/connect"
 )
 
-const managedHarnessName = "_apx-harness"
+const managedHarnessName = "apx-harness"
 
 // ensureLoopback starts an ephemeral 127.0.0.1:0 HTTP listener serving the
 // gateway's own /v1 handler so managed ACP harnesses can call back into apx
