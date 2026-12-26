@@ -162,3 +162,49 @@ func TestConfigCorruptBackupFallsBackToOlderSlot(t *testing.T) {
 		t.Fatalf("recovered port = %d, want 9001 from .bak.1", loaded.Server.Port)
 	}
 }
+
+func TestConfigNoOpUpdateSkipsRewriteAndBackup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Default()
+	cfg.Server.Port = 9200
+	if err := Save(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(ConfigPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateCreated(dir, func(disk *Config, created bool) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(ConfigPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatalf("no-op UpdateCreated replaced config.toml inode")
+	}
+	if _, err := os.Stat(ConfigPath(dir) + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("no-op UpdateCreated should not create .bak, got err=%v", err)
+	}
+
+	// A real update rotates the previous file into .bak without corrupting it.
+	if _, err := UpdateCreated(dir, func(disk *Config, created bool) error {
+		disk.Server.Port = 9201
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bakData, err := os.ReadFile(ConfigPath(dir) + ".bak")
+	if err != nil {
+		t.Fatalf("missing .bak after real update: %v", err)
+	}
+	bakCfg, err := parseConfigBytes(bakData)
+	if err != nil || bakCfg.Server.Port != 9200 {
+		t.Fatalf(".bak port = %v (err=%v), want 9200", bakCfg, err)
+	}
+	curCfg, err := readConfigFile(dir)
+	if err != nil || curCfg.Server.Port != 9201 {
+		t.Fatalf("config.toml port = %v (err=%v), want 9201", curCfg, err)
+	}
+}

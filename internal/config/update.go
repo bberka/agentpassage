@@ -49,51 +49,60 @@ func update(dataDir string, mutate func(*Config, bool) error) (*Config, error) {
 	}
 	defer unlock()
 
-	cfg, created, err := loadUnlocked(dataDir)
+	cfg, raw, created, err := loadUnlocked(dataDir)
 	if err != nil {
 		return nil, err
 	}
 	if err := mutate(cfg, created); err != nil {
 		return nil, err
 	}
-	if err := saveUnlocked(dataDir, cfg); err != nil {
+	if err := saveUnlockedWithPrev(dataDir, cfg, raw, !created && len(raw) > 0); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-func loadUnlocked(dataDir string) (*Config, bool, error) {
-	cfg, err := readConfigFile(dataDir)
+func loadUnlocked(dataDir string) (*Config, []byte, bool, error) {
+	cfg, raw, err := readConfigFileRaw(dataDir)
 	if err == nil {
-		return cfg, false, nil
+		return cfg, raw, false, nil
 	}
 	if recovered, ok := recoverConfigUnlocked(dataDir, err); ok {
-		return recovered, false, nil
+		return recovered, nil, false, nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		cfg = Default()
 		if err := saveUnlocked(dataDir, cfg); err != nil {
-			return nil, true, err
+			return nil, nil, true, err
 		}
-		return cfg, true, nil
+		return cfg, nil, true, nil
 	}
-	return nil, false, err
+	return nil, nil, false, err
 }
 
 // readConfigFile reads an existing config. It does not create the file and
 // does not take the lock.
 func readConfigFile(dataDir string) (*Config, error) {
+	cfg, _, err := readConfigFileRaw(dataDir)
+	return cfg, err
+}
+
+func readConfigFileRaw(dataDir string) (*Config, []byte, error) {
 	if err := EnsureDirs(dataDir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	data, err := os.ReadFile(ConfigPath(dataDir))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, fmt.Errorf("read config: %w", err)
+		return nil, nil, fmt.Errorf("read config: %w", err)
 	}
-	return parseConfigBytes(data)
+	cfg, err := parseConfigBytes(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, data, nil
 }
 
 func parseConfigBytes(data []byte) (*Config, error) {
@@ -186,6 +195,10 @@ func createIfAbsent(dataDir string) (*Config, bool, error) {
 }
 
 func saveUnlocked(dataDir string, cfg *Config) error {
+	return saveUnlockedWithPrev(dataDir, cfg, nil, false)
+}
+
+func saveUnlockedWithPrev(dataDir string, cfg *Config, prevRaw []byte, prevValid bool) error {
 	if cfg == nil {
 		return fmt.Errorf("save config: nil config")
 	}
@@ -204,6 +217,7 @@ func saveUnlocked(dataDir string, cfg *Config) error {
 		}
 	}
 	var buf strings.Builder
+	buf.Grow(max(len(prevRaw), 4096))
 	enc := toml.NewEncoder(&buf)
 	if err := enc.Encode(&toEncode); err != nil {
 		return fmt.Errorf("encode config: %w", err)
@@ -212,8 +226,13 @@ func saveUnlocked(dataDir string, cfg *Config) error {
 	if len(encoded) == 0 {
 		return fmt.Errorf("encode config: empty output")
 	}
+	// When Update loaded valid bytes and nothing changed after encoding, skip
+	// backup rotation and the fsync'd rewrite completely.
+	if prevValid && bytes.Equal(prevRaw, encoded) {
+		return nil
+	}
 	path := ConfigPath(dataDir)
-	rotateConfigBackup(path)
+	rotateConfigBackupFrom(path, prevRaw, prevValid)
 	if err := writeFileAtomic(path, encoded, 0o600); err != nil {
 		return fmt.Errorf("commit config file: %w", err)
 	}
@@ -236,12 +255,19 @@ func backupPaths(path string, count int) []string {
 // before it is replaced. Corrupted or empty files are never rotated into backups,
 // and identical consecutive saves skip rotation so older distinct states survive.
 func rotateConfigBackup(path string) {
-	prev, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	if _, err := parseConfigBytes(prev); err != nil {
-		return
+	rotateConfigBackupFrom(path, nil, false)
+}
+
+func rotateConfigBackupFrom(path string, prev []byte, prevValid bool) {
+	if !prevValid {
+		var err error
+		prev, err = os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		if _, err := parseConfigBytes(prev); err != nil {
+			return
+		}
 	}
 	slots := backupPaths(path, maxConfigBackups)
 	if curBak, err := os.ReadFile(slots[0]); err == nil && bytes.Equal(curBak, prev) {
@@ -251,6 +277,13 @@ func rotateConfigBackup(path string) {
 		if _, err := os.Stat(slots[i-1]); err == nil {
 			_ = os.Rename(slots[i-1], slots[i])
 		}
+	}
+	// Hardlink the existing synced inode into .bak instead of copying and
+	// fsyncing the entire file a second time; writeFileAtomic replaces path
+	// with a new inode via rename, leaving .bak intact.
+	_ = os.Remove(slots[0])
+	if err := os.Link(path, slots[0]); err == nil {
+		return
 	}
 	_ = writeFileAtomic(slots[0], prev, 0o600)
 }
