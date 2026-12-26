@@ -55,6 +55,9 @@ func (b *bridgeServer) handleSessionLoad(msg rpcMsg) {
 	_ = json.Unmarshal(msg.Params, &p)
 	bs, ok := b.loadOrGetSession(p.SessionID)
 	if !ok {
+		if logs := b.gw.Logs(); logs != nil {
+			logs.Warn("acp", fmt.Sprintf("session/load could not find session %s", p.SessionID))
+		}
 		b.replyErr(msg.ID, -32602, "session not found: "+p.SessionID)
 		return
 	}

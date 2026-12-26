@@ -1,6 +1,9 @@
 package acpbridge
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -121,4 +124,47 @@ func TestSessionLoadDropsLegacyAndOrphanedToolMessages(t *testing.T) {
 	if !reflect.DeepEqual(reloaded.history, want) {
 		t.Fatalf("sanitized history mismatch\ngot:  %+v\nwant: %+v", reloaded.history, want)
 	}
+}
+
+func TestHandlePromptSavesUserMessageBeforeTurnCompletes(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newBridgeServer(New(gw), ctx, &bytes.Buffer{})
+	prepared := make(chan struct{}) // stays open so the turn blocks before running
+	bs := &bridgeSession{
+		id:       "crash-save-sess",
+		cwd:      dir,
+		model:    "deepseek/deepseek-chat",
+		prepared: prepared,
+	}
+	b.sess[bs.id] = bs
+
+	b.handlePrompt(rpcMsg{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("1"),
+		Method:  "session/prompt",
+		Params:  json.RawMessage(`{"sessionId":"crash-save-sess","prompt":[{"type":"text","text":"persist me before crash"}]}`),
+	})
+
+	// Read from disk while the turn is still blocked on prepared.
+	reloaded, ok := New(gw).loadOrGetSession(bs.id)
+	if !ok {
+		t.Fatal("expected session file to exist before turn completes")
+	}
+	if len(reloaded.history) != 1 || reloaded.history[0].Role != "user" || reloaded.history[0].Content != "persist me before crash" {
+		t.Fatalf("expected in-flight user message persisted, got %+v", reloaded.history)
+	}
+	if reloaded.title != "persist me before crash" {
+		t.Fatalf("expected title persisted, got %q", reloaded.title)
+	}
+
+	cancel()
+	b.promptWG.Wait()
 }

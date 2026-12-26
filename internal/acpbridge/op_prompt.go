@@ -124,6 +124,14 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	}
 	if !isCompact {
 		bs.history = append(bs.history, backend.Message{Role: "user", Content: userText, Attachments: atts})
+		if bs.title == "" && userText != "" {
+			t := strings.TrimSpace(strings.SplitN(userText, "\n", 2)[0])
+			if len(t) > 64 {
+				t = t[:64] + "..."
+			}
+			bs.title = t
+		}
+		bs.updatedAt = time.Now()
 	}
 	histSnap := append([]backend.Message(nil), bs.history...)
 	reqModel := bs.model
@@ -134,6 +142,12 @@ func (b *bridgeServer) handlePrompt(msg rpcMsg) {
 	reqMCP := bs.mcpServers
 	prepared := bs.prepared
 	b.sessMu.Unlock()
+
+	if !isCompact {
+		// Persist the prompt before starting the turn so a hard host crash
+		// mid-turn does not drop the in-flight user message.
+		b.saveSession(bs)
+	}
 
 	onCommands := b.commandReceiver(bs, b.notify)
 	msgID := append(json.RawMessage(nil), msg.ID...)
@@ -482,6 +496,11 @@ func (b *bridgeServer) runPromptTurn(promptCtx context.Context, spec promptTurnS
 	}
 	bs.updatedAt = time.Now()
 	b.sessMu.Unlock()
+	if stopReason == "max_turn_requests" {
+		if logs := b.gw.Logs(); logs != nil {
+			logs.Warn("acp", fmt.Sprintf("session %s stopped at max_turn_requests (%d tool rounds)", bs.id, maxToolRounds))
+		}
+	}
 	b.saveSession(bs)
 	b.replyOK(spec.msgID, map[string]any{"stopReason": stopReason})
 }
