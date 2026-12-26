@@ -441,6 +441,7 @@ func preserveHostToolCaches(baseEnv []string, overrides map[string]string) {
 		setIfUnset("PLAYWRIGHT_BROWSERS_PATH", filepath.Join(xdgCache, "ms-playwright"))
 	}
 	setIfUnset("BUN_INSTALL_CACHE_DIR", filepath.Join(home, ".bun", "install", "cache"))
+	setIfUnset("VP_HOME", filepath.Join(home, ".vite-plus"))
 
 	// Python / pip / uv / HuggingFace.
 	if isWin {
