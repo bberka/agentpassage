@@ -2,6 +2,8 @@ package acpbridge
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -231,6 +233,7 @@ func newResumeBridgeGateway(t *testing.T, dir string, accounts []config.AccountC
 	cfg.Accounts = accounts
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 	t.Cleanup(gw.ACP().Close)
 	return gw
 }
@@ -585,7 +588,7 @@ func TestBridgeTurnCancelledWhileWaitingKeepsAgentSession(t *testing.T) {
 		}
 
 		// B ended last and left the session A kept in the conversation's file.
-		raw, err := os.ReadFile(filepath.Join(dir, "sessions", h.sid+".json"))
+		raw, err := readSessionJSON(filepath.Join(dir, "sessions", h.sid+".json.gz"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +630,7 @@ func TestBridgeRestartResumesAgentSession(t *testing.T) {
 	})
 
 	// The stored entry names the agent session and holds no prompt text.
-	raw, err := os.ReadFile(filepath.Join(dir, "sessions", sid+".json"))
+	raw, err := readSessionJSON(filepath.Join(dir, "sessions", sid+".json.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -768,7 +771,7 @@ func TestBridgeRestartAfterFailedTurnPastesHistory(t *testing.T) {
 		}
 	})
 	// The failed turn may be half in the agent session, so its ID is gone.
-	raw, err := os.ReadFile(filepath.Join(dir, "sessions", sid+".json"))
+	raw, err := readSessionJSON(filepath.Join(dir, "sessions", sid+".json.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,16 +795,20 @@ func TestBridgeRestartHistoryMismatchPastesHistory(t *testing.T) {
 	})
 
 	// The conversation on disk now differs from what the agent session saw.
-	path := filepath.Join(dir, "sessions", sid+".json")
-	raw, err := os.ReadFile(path)
+	path := filepath.Join(dir, "sessions", sid+".json.gz")
+	raw, err := readSessionJSON(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := strings.Replace(string(raw), `"content": "turn one"`, `"content": "turn one, edited"`, 1)
+	edited := strings.Replace(string(raw), `"content":"turn one"`, `"content":"turn one, edited"`, 1)
 	if edited == string(raw) {
 		t.Fatalf("no user message to edit in %s", raw)
 	}
-	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	_, _ = gw.Write([]byte(edited))
+	_ = gw.Close()
+	if err := os.WriteFile(path, gz.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

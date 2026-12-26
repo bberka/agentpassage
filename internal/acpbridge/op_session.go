@@ -1,10 +1,13 @@
 package acpbridge
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +16,29 @@ import (
 
 	"github.com/bberka/agentpassage/internal/backend"
 )
+
+const (
+	sessionIndexFile   = "index.json"
+	sessionIndexVer    = 1
+	maxCachedSessions  = 64
+	sessionFileExtGZ   = ".json.gz"
+	sessionFileExtJSON = ".json"
+)
+
+type sessionIndexEntry struct {
+	ID        string    `json:"id"`
+	Cwd       string    `json:"cwd,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	File      string    `json:"file"`
+	ModUnixNs int64     `json:"mod_ns"`
+	Size      int64     `json:"size"`
+}
+
+type sessionIndex struct {
+	Version int                          `json:"version"`
+	Entries map[string]sessionIndexEntry `json:"entries"`
+}
 
 func (b *bridgeServer) handleSessionNew(msg rpcMsg) {
 	var p struct {
@@ -36,6 +62,7 @@ func (b *bridgeServer) handleSessionNew(msg rpcMsg) {
 	}
 	b.sessMu.Lock()
 	b.sess[sid] = bs
+	b.evictIdleSessionsLocked()
 	b.sessMu.Unlock()
 	b.saveSession(bs)
 
@@ -170,6 +197,7 @@ func (b *bridgeServer) handleSessionFork(msg rpcMsg) {
 	}
 	b.sessMu.Lock()
 	b.sess[newSID] = forked
+	b.evictIdleSessionsLocked()
 	b.sessMu.Unlock()
 	b.saveSession(forked)
 
@@ -242,8 +270,17 @@ func (s *Server) saveSession(bs *bridgeSession) {
 	if ps.UpdatedAt.IsZero() {
 		ps.UpdatedAt = time.Now()
 	}
-	raw, err := json.MarshalIndent(ps, "", "  ")
+	raw, err := json.Marshal(ps)
 	if err != nil {
+		return
+	}
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(raw); err != nil {
+		_ = gw.Close()
+		return
+	}
+	if err := gw.Close(); err != nil {
 		return
 	}
 	// Serialize writes per session so concurrent saves never race on Windows
@@ -262,12 +299,13 @@ func (s *Server) saveSession(bs *bridgeSession) {
 		}
 		return
 	}
-	_, err = tmp.Write(raw)
+	_, err = tmp.Write(gzBuf.Bytes())
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+	target := filepath.Join(dir, safe+sessionFileExtGZ)
 	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(dir, safe+".json"))
+		err = os.Rename(tmp.Name(), target)
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
@@ -276,6 +314,71 @@ func (s *Server) saveSession(bs *bridgeSession) {
 				logs.Warn("acp", fmt.Sprintf("could not save session %s: %v", bs.id, err))
 			}
 		}
+		return
+	}
+	// Clean up any legacy uncompressed copy after the compressed file is safely in place.
+	_ = os.Remove(filepath.Join(dir, safe+sessionFileExtJSON))
+}
+
+func readSessionJSON(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(path, sessionFileExtGZ) {
+		return raw, nil
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	return io.ReadAll(gr)
+}
+
+func (s *Server) evictIdleSessionsLocked() {
+	if len(s.sess) <= maxCachedSessions {
+		return
+	}
+	type cand struct {
+		id        string
+		bs        *bridgeSession
+		updatedAt time.Time
+	}
+	var idle []cand
+	for id, bs := range s.sess {
+		if bs.prepared != nil {
+			select {
+			case <-bs.prepared:
+			default:
+				continue
+			}
+		}
+		bs.promptMu.Lock()
+		busy := bs.cancel != nil
+		done := bs.turnDone
+		bs.promptMu.Unlock()
+		if busy {
+			continue
+		}
+		if done != nil {
+			select {
+			case <-done:
+			default:
+				continue
+			}
+		}
+		idle = append(idle, cand{id: id, bs: bs, updatedAt: bs.updatedAt})
+	}
+	sort.Slice(idle, func(i, j int) bool {
+		return idle[i].updatedAt.Before(idle[j].updatedAt)
+	})
+	for _, c := range idle {
+		if len(s.sess) <= maxCachedSessions {
+			break
+		}
+		delete(s.sess, c.id)
+		c.bs.closeMCPCache()
 	}
 }
 
@@ -294,7 +397,15 @@ func (s *Server) loadOrGetSession(sid string) (*bridgeSession, bool) {
 	if dir == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, filepath.Base(sid)+".json"))
+	base := filepath.Base(sid)
+	var raw []byte
+	var err error
+	for _, ext := range []string{sessionFileExtGZ, sessionFileExtJSON} {
+		raw, err = readSessionJSON(filepath.Join(dir, base+ext))
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, false
 	}
@@ -319,6 +430,7 @@ func (s *Server) loadOrGetSession(sid string) (*bridgeSession, bool) {
 	}
 	s.sessMu.Lock()
 	s.sess[bs.id] = bs
+	s.evictIdleSessionsLocked()
 	s.sessMu.Unlock()
 	return bs, true
 }
@@ -426,22 +538,127 @@ func fromPersistedHistory(hist []persistedMessage) []backend.Message {
 	return out
 }
 
+func loadSessionIndex(dir string) map[string]sessionIndexEntry {
+	raw, err := os.ReadFile(filepath.Join(dir, sessionIndexFile))
+	if err != nil {
+		return make(map[string]sessionIndexEntry)
+	}
+	var idx sessionIndex
+	if json.Unmarshal(raw, &idx) != nil || idx.Version != sessionIndexVer || idx.Entries == nil {
+		return make(map[string]sessionIndexEntry)
+	}
+	return idx.Entries
+}
+
+func saveSessionIndex(dir string, entries map[string]sessionIndexEntry) {
+	raw, err := json.Marshal(sessionIndex{Version: sessionIndexVer, Entries: entries})
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, sessionIndexFile+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, err = tmp.Write(raw)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filepath.Join(dir, sessionIndexFile))
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+}
+
 func (s *Server) listPersistedSessions() []map[string]any {
 	byID := make(map[string]persistedSession)
 	if dir := s.sessionsDir(); dir != "" {
 		if entries, err := os.ReadDir(dir); err == nil {
+			cached := loadSessionIndex(dir)
+			nextCache := make(map[string]sessionIndexEntry, len(entries))
+			dirty := false
+
+			// Prefer .json.gz over .json when both exist for the same session ID.
+			type filePick struct {
+				name  string
+				isGZ  bool
+				modNs int64
+				size  int64
+			}
+			picks := make(map[string]filePick, len(entries))
 			for _, e := range entries {
-				if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				if e.IsDir() {
 					continue
 				}
-				raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				name := e.Name()
+				if name == sessionIndexFile {
+					continue
+				}
+				var key string
+				var isGZ bool
+				switch {
+				case strings.HasSuffix(name, sessionFileExtGZ):
+					key = strings.TrimSuffix(name, sessionFileExtGZ)
+					isGZ = true
+				case strings.HasSuffix(name, sessionFileExtJSON):
+					key = strings.TrimSuffix(name, sessionFileExtJSON)
+				default:
+					continue
+				}
+				info, err := e.Info()
 				if err != nil {
 					continue
 				}
-				var ps persistedSession
-				if json.Unmarshal(raw, &ps) == nil && ps.ID != "" {
-					byID[ps.ID] = ps
+				if prev, ok := picks[key]; ok && prev.isGZ && !isGZ {
+					continue
 				}
+				picks[key] = filePick{name: name, isGZ: isGZ, modNs: info.ModTime().UnixNano(), size: info.Size()}
+			}
+
+			for key, fp := range picks {
+				if ce, ok := cached[key]; ok && ce.File == fp.name && ce.ModUnixNs == fp.modNs && ce.Size == fp.size && ce.ID != "" {
+					nextCache[key] = ce
+					byID[ce.ID] = persistedSession{
+						ID:        ce.ID,
+						Cwd:       ce.Cwd,
+						Title:     ce.Title,
+						UpdatedAt: ce.UpdatedAt,
+					}
+					continue
+				}
+				dirty = true
+				raw, err := readSessionJSON(filepath.Join(dir, fp.name))
+				if err != nil {
+					continue
+				}
+				var ps struct {
+					ID        string    `json:"id"`
+					Cwd       string    `json:"cwd,omitempty"`
+					Title     string    `json:"title,omitempty"`
+					UpdatedAt time.Time `json:"updated_at"`
+				}
+				if json.Unmarshal(raw, &ps) != nil || ps.ID == "" {
+					continue
+				}
+				nextCache[key] = sessionIndexEntry{
+					ID:        ps.ID,
+					Cwd:       ps.Cwd,
+					Title:     ps.Title,
+					UpdatedAt: ps.UpdatedAt,
+					File:      fp.name,
+					ModUnixNs: fp.modNs,
+					Size:      fp.size,
+				}
+				byID[ps.ID] = persistedSession{
+					ID:        ps.ID,
+					Cwd:       ps.Cwd,
+					Title:     ps.Title,
+					UpdatedAt: ps.UpdatedAt,
+				}
+			}
+			if dirty || len(nextCache) != len(cached) {
+				saveSessionIndex(dir, nextCache)
 			}
 		}
 	}

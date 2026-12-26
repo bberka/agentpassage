@@ -203,7 +203,7 @@ Usage:
   apx restore <file.tar.gz>       Restore a backup (refuses while apx runs; --force overrides); replaced files go to restore-backup-<time>/
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
-  apx gc [--apply] [--sessions-days 0] [--keep-backups 5] [--include-agy] [--agy-days 30] [--json]
+  apx gc [--apply] [--sessions-days 0] [--compress-sessions] [--keep-backups 5] [--include-agy] [--agy-days 30] [--json]
                                   Preview or remove stale binaries, backups, sessions, and old agy history
   apx agent-guide                 Print compact CLI automation reference for AI agents
   apx update [all|tools] [--check] [--yes]
@@ -749,6 +749,7 @@ func cmdAdd(args []string) error {
 	}
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	if !*noTest && acct.Kind == config.KindAPIKey {
 		fmt.Printf("Testing %s/%s...\n", acct.Backend, acct.Name)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -946,6 +947,7 @@ func cmdModels(args []string) error {
 
 	case "fetch", "refresh":
 		srv := gateway.New(dataDir, cfg, sec, reg, logs)
+		defer func() { _ = srv.Usage().Close() }()
 		defer srv.ACP().Close()
 		filter := ""
 		if len(args) > 1 {
@@ -1129,6 +1131,7 @@ func cmdUsage(args []string) error {
 	defer logs.Close()
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	attached, _ := srv.AttachIfRunning()
 	if !attached {
 		defer srv.ACP().Close()
@@ -1349,6 +1352,7 @@ func cmdHealth(args []string) error {
 	}
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	attached, _ := srv.AttachIfRunning()
 	if !attached {
 		defer srv.ACP().Close()
