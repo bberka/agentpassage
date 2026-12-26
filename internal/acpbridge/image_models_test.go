@@ -37,6 +37,7 @@ func TestACPModelOptionsExcludeImageModels(t *testing.T) {
 	logs := logbuf.New(20, dir, sec.KnownSecrets)
 	defer logs.Close()
 	gw := gateway.New(dir, cfg, sec, reg, logs)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 	srv := New(gw)
 
 	// Default selection should skip image models and pick openai/gpt-4o.

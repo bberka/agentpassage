@@ -122,6 +122,7 @@ func newPermissionTestGateway(t *testing.T, permMode string, explicit bool) *gat
 	}}
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 	t.Cleanup(gw.ACP().Close)
 	return gw
 }

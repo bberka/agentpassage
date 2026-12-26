@@ -38,6 +38,7 @@ func cmdStatus(args []string) error {
 	defer logs.Close()
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	attached, _ := srv.AttachIfRunning()
 	svc := service.Status()
 	models := router.New(cfg).ListChatModels(false)
@@ -1081,6 +1082,7 @@ func cmdRoutingExplain(args []string) error {
 	}
 	defer logs.Close()
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	attached, _ := srv.AttachIfRunning()
 	if !attached {
 		defer srv.ACP().Close()

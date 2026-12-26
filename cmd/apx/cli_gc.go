@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -30,31 +33,36 @@ type gcCategorySummary struct {
 }
 
 type gcReport struct {
-	Apply        bool                `json:"apply"`
-	Categories   []gcCategorySummary `json:"categories"`
-	TotalFiles   int                 `json:"total_files"`
-	TotalBytes   int64               `json:"total_bytes"`
-	Removed      int                 `json:"removed"`
-	Reclaimed    int64               `json:"reclaimed_bytes"`
-	Failed       int                 `json:"failed"`
-	SessionsHint *gcCategorySummary  `json:"sessions_hint,omitempty"`
-	AgyHint      *gcCategorySummary  `json:"agy_hint,omitempty"`
+	Apply              bool                `json:"apply"`
+	Categories         []gcCategorySummary `json:"categories"`
+	TotalFiles         int                 `json:"total_files"`
+	TotalBytes         int64               `json:"total_bytes"`
+	Removed            int                 `json:"removed"`
+	Reclaimed          int64               `json:"reclaimed_bytes"`
+	Failed             int                 `json:"failed"`
+	CompressedSessions int                 `json:"compressed_sessions,omitempty"`
+	CompressedSaved    int64               `json:"compressed_saved_bytes,omitempty"`
+	CompressHint       *gcCategorySummary  `json:"compress_hint,omitempty"`
+	SessionsHint       *gcCategorySummary  `json:"sessions_hint,omitempty"`
+	AgyHint            *gcCategorySummary  `json:"agy_hint,omitempty"`
 }
 
 type gcOptions struct {
-	Apply        bool
-	SessionsDays int
-	KeepBackups  int
-	IncludeAgy   bool
-	AgyDays      int
-	JSON         bool
+	Apply            bool
+	SessionsDays     int
+	CompressSessions bool
+	KeepBackups      int
+	IncludeAgy       bool
+	AgyDays          int
+	JSON             bool
 }
 
 func cmdGC(args []string) error {
 	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
 	var opt gcOptions
 	fs.BoolVar(&opt.Apply, "apply", false, "delete matched files (default is dry-run)")
-	fs.IntVar(&opt.SessionsDays, "sessions-days", 0, "prune apx session JSON files older than N days (0 keeps all; breaks resume for pruned threads)")
+	fs.IntVar(&opt.SessionsDays, "sessions-days", 0, "prune apx session files older than N days (0 keeps all; breaks resume for pruned threads)")
+	fs.BoolVar(&opt.CompressSessions, "compress-sessions", false, "gzip-compress uncompressed sessions/*.json files to compact .json.gz")
 	fs.IntVar(&opt.KeepBackups, "keep-backups", 5, "keep the newest N dated config.toml backup files per prefix")
 	fs.BoolVar(&opt.IncludeAgy, "include-agy", false, "also prune old conversation units under profiles/agy/*/.gemini/antigravity-cli/{conversations,brain}")
 	fs.IntVar(&opt.AgyDays, "agy-days", 30, "age threshold in days for agy conversation/brain units")
@@ -96,8 +104,16 @@ func cmdGC(args []string) error {
 	if rep.Apply {
 		fmt.Printf("Total: %d/%d file(s) removed, %s reclaimed (%d skipped/locked)\n",
 			rep.Removed, rep.TotalFiles, fmtBytes(rep.Reclaimed), rep.Failed)
+		if rep.CompressedSessions > 0 {
+			fmt.Printf("Compressed: %d session(s), saved %s\n", rep.CompressedSessions, fmtBytes(rep.CompressedSaved))
+		}
 	} else {
 		fmt.Printf("Total reclaimable: %d file(s), %s\n", rep.TotalFiles, fmtBytes(rep.TotalBytes))
+	}
+	if rep.CompressHint != nil && rep.CompressHint.Files > 0 {
+		fmt.Printf("\nHint: sessions/ has %d uncompressed .json file(s) (%s).\n",
+			rep.CompressHint.Files, fmtBytes(rep.CompressHint.Bytes))
+		fmt.Println("      Pass --compress-sessions (and --apply) to gzip-compress them (~80% smaller, keeps resume).")
 	}
 	if rep.SessionsHint != nil && rep.SessionsHint.Files > 0 {
 		fmt.Printf("\nHint: sessions/ has %d file(s) (%s) older than 30d.\n",
@@ -178,7 +194,120 @@ func runGC(dataDir string, opt gcOptions, now time.Time) gcReport {
 	for _, name := range order {
 		rep.Categories = append(rep.Categories, *byCat[name])
 	}
+
+	toCompress := collectUncompressedSessions(dataDir, cands)
+	if opt.CompressSessions && len(toCompress) > 0 {
+		cs := gcCategorySummary{Category: "sessions-compress", Files: len(toCompress)}
+		for _, c := range toCompress {
+			cs.Bytes += c.Bytes
+			if opt.Apply {
+				saved, err := compressSessionFile(c.Path)
+				if err != nil {
+					cs.Failed++
+					rep.Failed++
+				} else {
+					cs.Removed++
+					rep.CompressedSessions++
+					rep.CompressedSaved += saved
+					rep.Reclaimed += saved
+				}
+			}
+		}
+		rep.Categories = append(rep.Categories, cs)
+	} else if !opt.CompressSessions && len(toCompress) > 0 {
+		var total int64
+		for _, c := range toCompress {
+			total += c.Bytes
+		}
+		rep.CompressHint = &gcCategorySummary{Category: "sessions-compress", Files: len(toCompress), Bytes: total}
+	}
 	return rep
+}
+
+func collectUncompressedSessions(dataDir string, deleting []gcCandidate) []gcCandidate {
+	sessDir := filepath.Join(dataDir, "sessions")
+	if isSymlink(sessDir) {
+		return nil
+	}
+	drop := make(map[string]bool, len(deleting))
+	for _, c := range deleting {
+		drop[c.Path] = true
+	}
+	entries, err := os.ReadDir(sessDir)
+	if err != nil {
+		return nil
+	}
+	var out []gcCandidate
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		name := e.Name()
+		if name == "index.json" || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		full := filepath.Join(sessDir, name)
+		if drop[full] {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, gcCandidate{Category: "sessions-compress", Path: full, Bytes: info.Size()})
+	}
+	return out
+}
+
+func compressSessionFile(jsonPath string) (int64, error) {
+	info, err := os.Stat(jsonPath)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return 0, err
+	}
+	// Re-marshal compactly to drop indentation before gzipping.
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return 0, fmt.Errorf("invalid session JSON: %s", jsonPath)
+	}
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	if _, err := gw.Write(compact.Bytes()); err != nil {
+		_ = gw.Close()
+		return 0, err
+	}
+	if err := gw.Close(); err != nil {
+		return 0, err
+	}
+	dir := filepath.Dir(jsonPath)
+	gzPath := jsonPath + ".gz"
+	tmp, err := os.CreateTemp(dir, filepath.Base(jsonPath)+".*.tmp")
+	if err != nil {
+		return 0, err
+	}
+	_, err = tmp.Write(gz.Bytes())
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		_ = os.Chtimes(tmp.Name(), info.ModTime(), info.ModTime())
+		err = os.Rename(tmp.Name(), gzPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return 0, err
+	}
+	if err := os.Remove(jsonPath); err != nil {
+		return 0, err
+	}
+	saved := info.Size() - int64(gz.Len())
+	if saved < 0 {
+		saved = 0
+	}
+	return saved, nil
 }
 
 func isStaleBinName(name string) bool {
@@ -277,6 +406,17 @@ func sessionUpdatedAt(path string, fallback time.Time) time.Time {
 	if err != nil {
 		return fallback
 	}
+	if strings.HasSuffix(path, ".json.gz") {
+		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return fallback
+		}
+		defer gr.Close()
+		raw, err = io.ReadAll(gr)
+		if err != nil {
+			return fallback
+		}
+	}
 	var hdr struct {
 		UpdatedAt time.Time `json:"updated_at"`
 	}
@@ -315,7 +455,7 @@ func collectOldSessions(dataDir string, days int, now time.Time) []gcCandidate {
 				Path:     fullPath,
 				Bytes:    info.Size(),
 			})
-		case days > 0 && strings.HasSuffix(name, ".json") && info.ModTime().Before(cutoff):
+		case days > 0 && name != "index.json" && (strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".json.gz")) && info.ModTime().Before(cutoff):
 			if sessionUpdatedAt(fullPath, info.ModTime()).Before(cutoff) {
 				out = append(out, gcCandidate{
 					Category: "sessions",

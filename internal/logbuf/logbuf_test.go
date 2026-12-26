@@ -103,3 +103,19 @@ func TestLogRotationRotatesOversizedFileOnStartup(t *testing.T) {
 		t.Errorf("apx.log.1 len = %d, want %d", len(bak), len(oversized))
 	}
 }
+
+func TestRingBufferPreservesChronologicalOrder(t *testing.T) {
+	b := New(3, "", nil)
+	for i := 1; i <= 5; i++ {
+		b.Info("test", fmt.Sprintf("e%d", i))
+	}
+	got := b.Entries()
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want 3", len(got))
+	}
+	for i, want := range []string{"e3", "e4", "e5"} {
+		if got[i].Message != want {
+			t.Fatalf("entry[%d] = %q, want %q", i, got[i].Message, want)
+		}
+	}
+}

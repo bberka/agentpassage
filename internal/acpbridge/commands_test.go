@@ -82,6 +82,7 @@ func TestAgentCommandsPassThrough(t *testing.T) {
 	}
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
+	defer func() { _ = gw.Usage().Close() }()
 	defer gw.ACP().Close()
 
 	runBridgeInteractiveRaw(t, gw, func(send func(string), readLine func() map[string]any) {
@@ -203,6 +204,7 @@ func TestSyntheticCompactSummarizesAndResetsUpstreamSession(t *testing.T) {
 	}
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
+	defer func() { _ = gw.Usage().Close() }()
 	defer gw.ACP().Close()
 
 	runBridgeInteractiveRaw(t, gw, func(send func(string), readLine func() map[string]any) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,39 @@ import (
 
 	"github.com/bberka/agentpassage/internal/config"
 )
+
+func readSessionFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(path, ".json.gz") {
+		return raw, nil
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	return io.ReadAll(gr)
+}
+
+func marshalSessionGzip(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(raw); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
 
 const sessionBackupVersion = 1
 
@@ -84,19 +119,31 @@ func cmdImportSessions(args []string) error {
 // exportSessions writes every saved conversation to out. The agent's own
 // session ID is left out: it only resolves on the machine that made it.
 func exportSessions(dataDir, out string) (int, error) {
-	entries, err := os.ReadDir(filepath.Join(dataDir, "sessions"))
+	sessDir := filepath.Join(dataDir, "sessions")
+	entries, err := os.ReadDir(sessDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
-	var files []string
+	picks := make(map[string]string, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
-			files = append(files, filepath.Join(dataDir, "sessions", e.Name()))
+		if e.IsDir() || e.Name() == "index.json" {
+			continue
+		}
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".json.gz"):
+			id := strings.TrimSuffix(name, ".json.gz")
+			picks[id] = filepath.Join(sessDir, name)
+		case strings.HasSuffix(name, ".json"):
+			id := strings.TrimSuffix(name, ".json")
+			if _, ok := picks[id]; !ok {
+				picks[id] = filepath.Join(sessDir, name)
+			}
 		}
 	}
 	b := sessionBackup{Version: sessionBackupVersion, ExportedAt: time.Now().UTC(), Sessions: []map[string]json.RawMessage{}}
-	for _, f := range files {
-		raw, err := os.ReadFile(f)
+	for _, f := range picks {
+		raw, err := readSessionFile(f)
 		if err != nil {
 			return 0, err
 		}
@@ -141,16 +188,24 @@ func importSessions(dataDir, file string, overwrite bool) (added, skipped int, e
 			return added, skipped, fmt.Errorf("backup has a session with an unusable id %q", id)
 		}
 		delete(m, "agent_session")
-		path := filepath.Join(dir, id+".json")
+		gzPath := filepath.Join(dir, id+".json.gz")
+		jsonPath := filepath.Join(dir, id+".json")
 		if !overwrite {
-			if old, err := os.ReadFile(path); err == nil {
-				if !incomingNewer(old, m) {
-					skipped++
-					continue
+			keep := false
+			for _, existing := range []string{gzPath, jsonPath} {
+				if old, err := readSessionFile(existing); err == nil {
+					if !incomingNewer(old, m) {
+						keep = true
+						break
+					}
 				}
 			}
+			if keep {
+				skipped++
+				continue
+			}
 		}
-		data, err := json.MarshalIndent(m, "", "  ")
+		data, err := marshalSessionGzip(m)
 		if err != nil {
 			return added, skipped, err
 		}
@@ -163,12 +218,13 @@ func importSessions(dataDir, file string, overwrite bool) (added, skipped int, e
 			werr = cerr
 		}
 		if werr == nil {
-			werr = os.Rename(tmp.Name(), path)
+			werr = os.Rename(tmp.Name(), gzPath)
 		}
 		if werr != nil {
 			_ = os.Remove(tmp.Name())
 			return added, skipped, werr
 		}
+		_ = os.Remove(jsonPath)
 		added++
 	}
 	return added, skipped, nil

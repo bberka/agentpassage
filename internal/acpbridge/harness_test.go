@@ -224,6 +224,7 @@ func TestAPIKeyHarnessEndToEndLoopback(t *testing.T) {
 	reg, _ := descriptors.LoadRegistry(dir)
 	sec := secrets.NewFileOnly(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	defer func() { _ = gw.Usage().Close() }()
 	defer gw.ACP().Close()
 	defer func() {
 		if u := gw.Usage(); u != nil {
@@ -357,6 +358,7 @@ func TestAPIKeyHarnessFallbackToBuiltin(t *testing.T) {
 	reg, _ := descriptors.LoadRegistry(dir)
 	sec := secrets.NewFileOnly(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	defer func() { _ = gw.Usage().Close() }()
 	defer gw.ACP().Close()
 	defer func() {
 		if u := gw.Usage(); u != nil {
@@ -408,6 +410,7 @@ func TestAPIKeyManagedHarnessValidProfileName(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
 	t.Cleanup(func() {
+		_ = gw.Usage().Close()
 		gw.ACP().Close()
 		if u := gw.Usage(); u != nil {
 			_ = u.Close()

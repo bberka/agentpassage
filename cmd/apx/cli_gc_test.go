@@ -108,4 +108,18 @@ func TestRunGCDryRunAndApply(t *testing.T) {
 			t.Fatalf("expected %s preserved, err=%v", p, err)
 		}
 	}
+
+	// Compress remaining uncompressed session JSON files into .json.gz.
+	comp := runGC(dir, gcOptions{Apply: true, SessionsDays: 0, KeepBackups: 1, CompressSessions: true}, now)
+	if comp.CompressedSessions != 2 {
+		t.Fatalf("expected 2 compressed sessions, got %+v", comp)
+	}
+	for _, p := range []string{touchedFreshSess, freshSess} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected uncompressed %s removed, err=%v", p, err)
+		}
+		if _, err := os.Stat(p + ".gz"); err != nil {
+			t.Fatalf("expected compressed %s.gz present, err=%v", p, err)
+		}
+	}
 }

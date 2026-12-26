@@ -37,6 +37,7 @@ func TestACPTurnStartsAStoppedLocalServer(t *testing.T) {
 		Models: []string{"m"}, MaxConcurrency: 4, StartCommand: []string{os.Args[0]},
 	}}
 	gw := gateway.New(dir, cfg, secrets.NewFileOnly(dir), mustRegistry(dir), nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 	t.Cleanup(gw.StopStartCommands)
 
 	go func() {

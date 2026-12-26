@@ -133,6 +133,7 @@ func TestACPBridgeStdioServerEndToEnd(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	// Send initialize, session/new, set model to b-gemini-4-neon, and prompt over stdio
 	var allOut bytes.Buffer
@@ -224,6 +225,7 @@ func TestACPBridgeThoughtLevelConfigOption(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	var allOut bytes.Buffer
 	var sid1, sid2 string
@@ -316,6 +318,7 @@ func TestACPBridgeModesHiddenByDefault(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	// A session saved by an older apx with the old "auto" default.
 	New(gw).saveSession(&bridgeSession{id: "legacy", model: "m1", mode: "auto"})
@@ -505,6 +508,7 @@ func TestACPBridgeAPIKeyToolMarkup(t *testing.T) {
 			sec := secrets.NewFileOnly(dir)
 			reg, _ := descriptors.LoadRegistry(dir)
 			gw := gateway.New(dir, cfg, sec, reg, nil)
+			t.Cleanup(func() { _ = gw.Usage().Close() })
 
 			var lines []map[string]any
 			runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
@@ -721,6 +725,7 @@ func TestACPBridgeListsSelfPrefixedModelShortID(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	var avail []any
 	runBridgeInteractive(t, gw, func(send func(string), readLine func() map[string]any) {
@@ -762,6 +767,7 @@ func TestACPBridgeAcceptsSavedDoubledModelID(t *testing.T) {
 	sec := secrets.NewFileOnly(dir)
 	reg, _ := descriptors.LoadRegistry(dir)
 	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
 
 	const oldID = "opencode/opencode/beam-free"
 	const listed = "opencode/beam-free"

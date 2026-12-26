@@ -48,6 +48,7 @@ func startSourceAPX(t *testing.T) (string, string, string) {
 	srcCfg.Normalize()
 	reg, _ := descriptors.LoadRegistry(srcDir)
 	srv := gateway.New(srcDir, srcCfg, srcStore, reg, nil)
+	t.Cleanup(func() { _ = srv.Usage().Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts.URL, "src-admin-key", "src-client-key"

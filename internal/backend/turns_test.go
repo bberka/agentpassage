@@ -28,3 +28,20 @@ func TestContinueSession(t *testing.T) {
 		t.Error("full history should continue a session fed turn by turn")
 	}
 }
+
+func TestLastAnsweredEvictsOldestHalf(t *testing.T) {
+	lastAnsweredMu.Lock()
+	clear(lastAnswered)
+	lastAnsweredOrder = nil
+	lastAnsweredMu.Unlock()
+
+	for i := range maxLastAnsweredEntries + 1 {
+		RecordAnswer(string(rune(i+1)), "a1")
+	}
+	if AnsweredElsewhere(string(rune(1)), "a2") {
+		t.Fatal("expected oldest entry to be evicted")
+	}
+	if !AnsweredElsewhere(string(rune(maxLastAnsweredEntries+1)), "a2") {
+		t.Fatal("expected newest entry to remain tracked")
+	}
+}

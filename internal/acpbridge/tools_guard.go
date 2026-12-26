@@ -85,15 +85,32 @@ func isWithin(path, root string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// checkSensitivePath returns errSensitivePath when abs is inside, or is a
-// symlink that resolves into, a protected root. abs must be absolute and
-// already cleaned.
-func checkSensitivePath(abs, dataDir string) error {
+// pathGuard caches the resolved protected roots for a tool runtime so
+// searchFiles does not re-query os.UserHomeDir and EvalSymlinks per file.
+type pathGuard struct {
+	roots []string
+}
+
+func newPathGuard(dataDir string) *pathGuard {
+	return &pathGuard{roots: protectedRoots(dataDir)}
+}
+
+func (g *pathGuard) check(abs string) error {
+	if g == nil || len(g.roots) == 0 {
+		return nil
+	}
 	resolved := resolveExisting(abs)
-	for _, root := range protectedRoots(dataDir) {
+	for _, root := range g.roots {
 		if isWithin(abs, root) || isWithin(resolved, root) {
 			return errSensitivePath
 		}
 	}
 	return nil
+}
+
+// checkSensitivePath returns errSensitivePath when abs is inside, or is a
+// symlink that resolves into, a protected root. abs must be absolute and
+// already cleaned.
+func checkSensitivePath(abs, dataDir string) error {
+	return newPathGuard(dataDir).check(abs)
 }

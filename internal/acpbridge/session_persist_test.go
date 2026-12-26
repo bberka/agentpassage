@@ -46,11 +46,12 @@ func TestSessionPersistToolCallMetadata(t *testing.T) {
 		history: want,
 	})
 
-	raw, err := os.ReadFile(filepath.Join(dir, "sessions", "tool-sess.json"))
+	sessDir := filepath.Join(dir, "sessions")
+	raw, err := readSessionJSON(filepath.Join(sessDir, "tool-sess.json.gz"))
 	if err != nil {
 		t.Fatalf("read persisted session: %v", err)
 	}
-	for _, needle := range []string{`"tool_calls"`, `"tool_call_id": "call_1"`, `"read_file"`} {
+	for _, needle := range []string{`"tool_calls"`, `"tool_call_id":"call_1"`, `"read_file"`} {
 		if !strings.Contains(string(raw), needle) {
 			t.Fatalf("persisted JSON missing %s:\n%s", needle, raw)
 		}
@@ -177,5 +178,47 @@ func TestTruncateTitleUTF8Safe(t *testing.T) {
 	got := truncateTitle(in, 64)
 	if !strings.HasSuffix(got, "...") || len([]rune(strings.TrimSuffix(got, "..."))) != 64 {
 		t.Fatalf("unexpected truncated title: %q", got)
+	}
+}
+
+func TestSessionIndexCachesAndMigratesLegacyJSON(t *testing.T) {
+	dir := t.TempDir()
+	sessDir := filepath.Join(dir, "sessions")
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(sessDir, "legacy-mig.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"id":"legacy-mig","title":"Old Title","updated_at":"2026-12-26T00:00:00Z","history":[{"role":"user","content":"hello"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	sec := secrets.NewFileOnly(dir)
+	reg, _ := descriptors.LoadRegistry(dir)
+	gw := gateway.New(dir, cfg, sec, reg, nil)
+	t.Cleanup(func() { _ = gw.Usage().Close() })
+
+	srv := New(gw)
+	// First list populates index.json.
+	list := srv.listPersistedSessions()
+	if len(list) != 1 || list[0]["title"] != "Old Title" {
+		t.Fatalf("unexpected initial list: %+v", list)
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, sessionIndexFile)); err != nil {
+		t.Fatalf("expected index.json created: %v", err)
+	}
+
+	// Load legacy .json, save, verify migrated to .json.gz and old .json removed.
+	bs, ok := srv.loadOrGetSession("legacy-mig")
+	if !ok {
+		t.Fatal("expected legacy session to load")
+	}
+	bs.title = "New Title"
+	srv.saveSession(bs)
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy .json removed after save, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, "legacy-mig.json.gz")); err != nil {
+		t.Fatalf("expected .json.gz written after save: %v", err)
 	}
 }

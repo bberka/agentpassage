@@ -8,19 +8,48 @@ import (
 
 // lastAnswered maps a session key to the account that last answered it. It is
 // shared by all backends because one conversation can be routed across them.
-var lastAnswered sync.Map
+// Bounded to maxLastAnsweredEntries so long-lived gateways cannot leak memory.
+const maxLastAnsweredEntries = 4096
+
+var (
+	lastAnsweredMu    sync.RWMutex
+	lastAnswered      = make(map[string]string)
+	lastAnsweredOrder []string
+)
 
 // RecordAnswer notes that accountID answered a turn of the conversation.
 func RecordAnswer(sessionKey, accountID string) {
-	if sessionKey != "" {
-		lastAnswered.Store(sessionKey, accountID)
+	if sessionKey == "" {
+		return
 	}
+	lastAnsweredMu.Lock()
+	if _, exists := lastAnswered[sessionKey]; !exists {
+		if len(lastAnswered) >= maxLastAnsweredEntries {
+			// Evict the oldest half to keep active conversations tracked
+			// without doing O(N) work on every store.
+			evict := len(lastAnsweredOrder) / 2
+			if evict == 0 {
+				clear(lastAnswered)
+				lastAnsweredOrder = nil
+			} else {
+				for _, old := range lastAnsweredOrder[:evict] {
+					delete(lastAnswered, old)
+				}
+				lastAnsweredOrder = append([]string(nil), lastAnsweredOrder[evict:]...)
+			}
+		}
+		lastAnsweredOrder = append(lastAnsweredOrder, sessionKey)
+	}
+	lastAnswered[sessionKey] = accountID
+	lastAnsweredMu.Unlock()
 }
 
 // AnsweredElsewhere reports whether another account answered the conversation
 // last, so an upstream session cached for accountID has missed turns.
 func AnsweredElsewhere(sessionKey, accountID string) bool {
-	last, ok := lastAnswered.Load(sessionKey)
+	lastAnsweredMu.RLock()
+	last, ok := lastAnswered[sessionKey]
+	lastAnsweredMu.RUnlock()
 	return ok && last != accountID
 }
 

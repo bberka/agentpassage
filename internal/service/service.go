@@ -3,7 +3,9 @@ package service
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -492,11 +494,61 @@ func Logs(dataDir string, lines int) (string, error) {
 		}
 	}
 	logFile := filepath.Join(dataDir, "logs", "apx.log")
-	raw, err := os.ReadFile(logFile)
+	raw, err := readTailLines(logFile, lines)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", logFile, err)
 	}
-	all := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	return raw, nil
+}
+
+// readTailLines reads only the tail of path sufficient to return the last
+// `lines` non-empty trailing lines without loading a multi-megabyte log file.
+func readTailLines(path string, lines int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := info.Size()
+	if size == 0 {
+		return "", nil
+	}
+	const (
+		minChunk = 64 << 10
+		maxRead  = 4 << 20
+	)
+	chunk := int64(minChunk)
+	var data []byte
+	for {
+		if chunk > maxRead {
+			chunk = maxRead
+		}
+		if chunk > size {
+			chunk = size
+		}
+		offset := size - chunk
+		buf := make([]byte, chunk)
+		n, err := f.ReadAt(buf, offset)
+		if err != nil && !errors.Is(err, io.EOF) && n == 0 {
+			return "", err
+		}
+		data = buf[:n]
+		if offset == 0 || chunk == maxRead || bytes.Count(data, []byte{'\n'}) > lines+1 {
+			break
+		}
+		chunk *= 2
+	}
+	if size > int64(len(data)) {
+		// Drop the potentially partial first line when starting mid-file.
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			data = data[idx+1:]
+		}
+	}
+	all := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(all) > lines {
 		all = all[len(all)-lines:]
 	}
