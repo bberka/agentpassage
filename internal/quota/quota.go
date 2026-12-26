@@ -266,6 +266,8 @@ type Fetcher struct {
 	headerCache map[string]AccountQuota
 	updatedAt   time.Time
 	stopCh      chan struct{}
+	stopCtx     context.Context
+	stopCancel  context.CancelFunc
 	stopOnce    sync.Once
 	running     bool
 	onRefresh   func(Report)
@@ -279,6 +281,7 @@ func (f *Fetcher) SetOnRefresh(fn func(Report)) {
 }
 
 func New(dataDir string, getAccounts func() []config.AccountConfig, getUsage func() usage.Summary, getSecret func(accountID string) string) *Fetcher {
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &Fetcher{
 		dataDir:     dataDir,
 		getAccounts: getAccounts,
@@ -287,6 +290,8 @@ func New(dataDir string, getAccounts func() []config.AccountConfig, getUsage fun
 		cache:       make(map[string]AccountQuota),
 		headerCache: make(map[string]AccountQuota),
 		stopCh:      make(chan struct{}),
+		stopCtx:     stopCtx,
+		stopCancel:  stopCancel,
 	}
 }
 
@@ -327,8 +332,13 @@ func (f *Fetcher) Start() {
 			return
 		}
 		for {
-			// No overall deadline: RefreshAll bounds each account on its own.
-			f.RefreshAll(context.Background())
+			// No overall deadline: RefreshAll bounds each account on its own,
+			// and Stop() cancels stopCtx to abort in-flight probes cleanly.
+			ctx := f.stopCtx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			f.RefreshAll(ctx)
 
 			select {
 			case <-time.After(5 * time.Minute):
@@ -341,6 +351,9 @@ func (f *Fetcher) Start() {
 
 func (f *Fetcher) Stop() {
 	f.stopOnce.Do(func() {
+		if f.stopCancel != nil {
+			f.stopCancel()
+		}
 		close(f.stopCh)
 	})
 }
@@ -362,8 +375,15 @@ func (f *Fetcher) RefreshAll(ctx context.Context) Report {
 		wg.Add(1)
 		go func(a config.AccountConfig) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 			actx, cancel := context.WithTimeout(ctx, accountRefreshTimeout)
 			defer cancel()
 			f.RefreshOne(actx, a)
@@ -563,9 +583,64 @@ func (f *Fetcher) RefreshOne(ctx context.Context, acct config.AccountConfig) Acc
 	q.ModelMeta = cloneModelMeta(acct.ModelMeta)
 
 	f.mu.Lock()
+	if prev, ok := f.cache[acct.ID]; ok {
+		q = keepStaleQuota(prev, q, time.Now())
+	}
 	f.cache[acct.ID] = q
 	f.mu.Unlock()
 	return q
+}
+
+func quotaHasWindows(q AccountQuota) bool {
+	if q.Primary != nil || q.Secondary != nil {
+		return true
+	}
+	for _, g := range q.Groups {
+		if g.Primary != nil || g.Secondary != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func quotaHasActiveWindow(q AccountQuota, now time.Time) bool {
+	active := func(w *Window) bool {
+		return w != nil && (w.ResetsAt == nil || w.ResetsAt.After(now))
+	}
+	if active(q.Primary) || active(q.Secondary) {
+		return true
+	}
+	for _, g := range q.Groups {
+		if active(g.Primary) || active(g.Secondary) {
+			return true
+		}
+	}
+	return false
+}
+
+// keepStaleQuota preserves previously fetched live windows when a refresh fails
+// transiently or returns "unavailable" with no windows, so exhausted accounts
+// are not briefly re-enabled by a timeout or network blip.
+func keepStaleQuota(prev, cur AccountQuota, now time.Time) AccountQuota {
+	if quotaHasWindows(cur) {
+		return cur
+	}
+	if cur.Error == "" && cur.Source != "unavailable" {
+		return cur
+	}
+	if !quotaHasWindows(prev) || !quotaHasActiveWindow(prev, now) {
+		return cur
+	}
+	merged := prev
+	merged.AccountID = cur.AccountID
+	merged.AccountName = cur.AccountName
+	merged.Backend = cur.Backend
+	merged.Kind = cur.Kind
+	merged.ExtraUsage = cur.ExtraUsage
+	merged.ModelMeta = cur.ModelMeta
+	merged.CheckedAt = cur.CheckedAt
+	merged.Error = cur.Error
+	return merged
 }
 
 // Report returns the merged subscription limits + local rolling usage for all enabled accounts.
@@ -780,6 +855,7 @@ func fetchCodexQuota(ctx context.Context, acct config.AccountConfig, dataDir str
 	}
 	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
+	cmd.WaitDelay = time.Second
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -871,6 +947,7 @@ func fetchGrokQuota(ctx context.Context, acct config.AccountConfig, dataDir stri
 	}
 	cmd := procutil.HideWindow(exec.CommandContext(qctx, argv[0], argv[1:]...))
 	cmd.Env = env
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return AccountQuota{}, billErr
