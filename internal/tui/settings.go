@@ -16,7 +16,7 @@ import (
 	"github.com/bberka/agentpassage/internal/service"
 )
 
-const settingsCount = 37
+const settingsCount = 41
 
 // Settings rows that open a menu instead of acting at once.
 const (
@@ -811,6 +811,52 @@ func (a *App) runSetting(idx int) tea.Cmd {
 			}
 			return nil
 		})
+	case 37: // Toggle Auto GC
+		c := a.srv.Config()
+		c.GC.Enabled = !c.GC.Enabled
+		_ = a.srv.ReloadConfig(c)
+		if c.GC.Enabled {
+			a.setStatus("Auto GC enabled (zero-risk leftovers & orphaned agy DBs)", false)
+		} else {
+			a.setStatus("Auto GC disabled", false)
+		}
+		return nil
+	case 38: // Edit Auto GC Interval Hours
+		return a.openEditModal("Auto GC Interval", "Hours between automatic cleanup checks (0 = default 24h)", strconv.Itoa(cfg.GC.IntervalHours), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("enter 0 or a positive number of hours")
+			}
+			c := a.srv.Config()
+			c.GC.IntervalHours = v
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Auto GC interval: %dh", c.GC.EffectiveIntervalHours()), false)
+			return nil
+		})
+	case 39: // Edit Auto GC Orphan Age Hours
+		return a.openEditModal("Auto GC Orphan Age", "Minimum age in hours before an unreferenced agy DB is removed (0 = default 24h)", strconv.Itoa(cfg.GC.OrphanAgeHours), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("enter 0 or a positive number of hours")
+			}
+			c := a.srv.Config()
+			c.GC.OrphanAgeHours = v
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Auto GC orphan age: %dh", c.GC.EffectiveOrphanAgeHours()), false)
+			return nil
+		})
+	case 40: // Edit Auto GC Keep Backups
+		return a.openEditModal("Auto GC Keep Backups", "Newest dated config backups kept per prefix (0 = default 5)", strconv.Itoa(cfg.GC.KeepBackups), func(val string) error {
+			v, err := strconv.Atoi(orZero(val))
+			if err != nil || v < 0 {
+				return fmt.Errorf("enter 0 or a positive count")
+			}
+			c := a.srv.Config()
+			c.GC.KeepBackups = v
+			_ = a.srv.ReloadConfig(c)
+			a.setStatus(fmt.Sprintf("Auto GC keep backups: %d", c.GC.EffectiveKeepBackups()), false)
+			return nil
+		})
 	}
 	return nil
 }
@@ -942,6 +988,22 @@ func (a *App) settingsRows() []settingRow {
 	if cfg.WebChat.MaxToolOutputChars > 0 {
 		webchatMaxOutVal = fmt.Sprintf("%d chars", cfg.WebChat.MaxToolOutputChars)
 	}
+	autoGCVal := "off"
+	if cfg.GC.Enabled {
+		autoGCVal = fmt.Sprintf("ON (every %dh)", cfg.GC.EffectiveIntervalHours())
+	}
+	autoGCIntervalVal := fmt.Sprintf("%dh (default)", cfg.GC.EffectiveIntervalHours())
+	if cfg.GC.IntervalHours > 0 {
+		autoGCIntervalVal = fmt.Sprintf("%dh", cfg.GC.IntervalHours)
+	}
+	autoGCOrphanVal := fmt.Sprintf("%dh (default)", cfg.GC.EffectiveOrphanAgeHours())
+	if cfg.GC.OrphanAgeHours > 0 {
+		autoGCOrphanVal = fmt.Sprintf("%dh", cfg.GC.OrphanAgeHours)
+	}
+	autoGCBackupsVal := fmt.Sprintf("%d (default)", cfg.GC.EffectiveKeepBackups())
+	if cfg.GC.KeepBackups > 0 {
+		autoGCBackupsVal = strconv.Itoa(cfg.GC.KeepBackups)
+	}
 
 	rows := []settingRow{
 		{"Port", strconv.Itoa(cfg.Server.Port), 0},
@@ -981,6 +1043,10 @@ func (a *App) settingsRows() []settingRow {
 		{"Cascade Exhausted Quota", cascadeQuotaVal, 33},
 		{"WebChat System Prompt", webchatPromptVal, 34},
 		{"WebChat Max Tool Output", webchatMaxOutVal, 35},
+		{"Auto GC", autoGCVal, 37},
+		{"Auto GC Interval", autoGCIntervalVal, 38},
+		{"Auto GC Orphan Age", autoGCOrphanVal, 39},
+		{"Auto GC Keep Backups", autoGCBackupsVal, 40},
 	}
 	return rows
 }
