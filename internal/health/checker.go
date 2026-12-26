@@ -194,7 +194,7 @@ func (c *Checker) CheckOne(ctx context.Context, acct config.AccountConfig) Resul
 		// The probe never runs the start command: that would keep every such
 		// server running.
 		res.Status = StatusStopped
-		if c.logs != nil {
+		if c.logs != nil && prev.Status != res.Status {
 			c.logs.Add(logbuf.Entry{
 				Level:      logbuf.LevelInfo,
 				Kind:       "health",
@@ -224,7 +224,7 @@ func (c *Checker) CheckOne(ctx context.Context, acct config.AccountConfig) Resul
 	} else {
 		res.Status = StatusHealthy
 		res.ConsecutiveFails = 0
-		if c.logs != nil {
+		if c.logs != nil && prev.Status != res.Status {
 			c.logs.Add(logbuf.Entry{
 				Level:      logbuf.LevelInfo,
 				Kind:       "health",

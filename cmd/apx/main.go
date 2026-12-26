@@ -517,6 +517,7 @@ func cmdACPBridge() error {
 	defer logs.Close()
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	defer srv.ACP().Close()
 	defer srv.StopStartCommands()
 
@@ -536,6 +537,7 @@ func cmdMCP() error {
 	defer logs.Close()
 
 	srv := gateway.New(dataDir, cfg, sec, reg, logs)
+	defer func() { _ = srv.Usage().Close() }()
 	defer srv.ACP().Close()
 	defer srv.StopStartCommands()
 

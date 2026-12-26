@@ -319,7 +319,14 @@ func (t *Tracker) Record(rec Record) {
 	defer t.mu.Unlock()
 	if t.file != nil {
 		if raw, err := json.Marshal(rec); err == nil {
-			if _, err := t.file.Write(append(raw, '\n')); err == nil {
+			line := append(raw, '\n')
+			if n, err := t.file.Write(line); err == nil {
+				if info, serr := t.file.Stat(); serr == nil && info.Size() == t.offset+int64(n) {
+					t.offset += int64(n)
+					t.addRecordLocked(rec)
+					t.trimLocked()
+					return
+				}
 				t.syncLocked()
 				return
 			}
