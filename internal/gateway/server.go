@@ -1869,7 +1869,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	message := map[string]any{"role": "assistant", "content": resp.Content}
 	if len(resp.ToolCalls) > 0 {
 		message["tool_calls"] = openAIToolCallsOut(resp.ToolCalls, privSess)
-		if resp.Content == "" {
+		if strings.TrimSpace(resp.Content) == "" {
 			message["content"] = nil
 		}
 	}
@@ -2008,6 +2008,9 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 	var created int64
 	var finishedSent bool
 	var toolCalls *toolStream
+	var pendingLeadingWS strings.Builder
+	sawText := false
+	sawToolCalls := false
 
 	sendHeaders := func(attempt streamAttempt, toolsIgnored bool, sessionID string) {
 		if headersSent {
@@ -2047,9 +2050,35 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 				created = time.Now().Unix()
 				finishedSent = false
 				toolCalls = &toolStream{priv: privSess}
+				pendingLeadingWS.Reset()
+				sawText = false
+				sawToolCalls = false
 			}
 		},
 		OnChunk: func(attempt streamAttempt, ch backend.StreamChunk) error {
+			if len(ch.ToolCalls) > 0 {
+				sawToolCalls = true
+			}
+			// Some models (DeepSeek V4.1 Flash) send a whitespace-only content
+			// delta on every tool round. Hold leading whitespace until we know
+			// whether this round has real text or is only tool calls, so tool
+			// rounds do not create an empty assistant message in ACP hosts.
+			if ch.Delta != "" && !sawText {
+				if strings.TrimSpace(ch.Delta) == "" {
+					pendingLeadingWS.WriteString(ch.Delta)
+					ch.Delta = ""
+				} else {
+					ch.Delta = pendingLeadingWS.String() + ch.Delta
+					pendingLeadingWS.Reset()
+					sawText = true
+				}
+			}
+			if ch.FinishReason != "" && pendingLeadingWS.Len() > 0 {
+				if !sawToolCalls {
+					ch.Delta = pendingLeadingWS.String() + ch.Delta
+				}
+				pendingLeadingWS.Reset()
+			}
 			if ch.Delta == "" && ch.Reasoning == "" && ch.FinishReason == "" && ch.Usage == nil && len(ch.ToolCalls) == 0 {
 				return nil
 			}
@@ -2096,6 +2125,19 @@ func (s *Server) executeOpenAIStream(w http.ResponseWriter, r *http.Request, pri
 
 	if err == nil {
 		sendHeaders(res.attempt, res.attempt.Account.Kind == config.KindACP && req.HasTools, "")
+		if pendingLeadingWS.Len() > 0 && !sawToolCalls {
+			writeSSE(w, map[string]any{
+				"id":      compID,
+				"object":  "chat.completion.chunk",
+				"created": created,
+				"model":   res.model,
+				"choices": []map[string]any{
+					{"index": 0, "delta": map[string]any{"content": pendingLeadingWS.String()}, "finish_reason": nil},
+				},
+			})
+			pendingLeadingWS.Reset()
+			flusher.Flush()
+		}
 		if !finishedSent {
 			writeSSE(w, map[string]any{
 				"id":      compID,

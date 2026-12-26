@@ -428,3 +428,127 @@ func TestExecuteStreamOpenAIAndAnthropicSSEViaFakeBackend(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIStreamDropsWhitespaceOnlyContentOnToolRounds(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		chunks    []backend.StreamChunk
+		wantText  string
+		wantCalls bool
+	}{
+		{
+			name: "tool round with leading whitespace",
+			chunks: []backend.StreamChunk{
+				{Delta: "\n\n"},
+				{ToolCalls: []backend.ToolCallDelta{{Index: 0, ID: "c1", Name: "bash", Arguments: "{"}}},
+				{ToolCalls: []backend.ToolCallDelta{{Index: 0, Arguments: "\"cmd\":\"ls\"}"}}},
+				{FinishReason: "tool_calls"},
+			},
+			wantText:  "",
+			wantCalls: true,
+		},
+		{
+			name: "tool round with whitespace split across chunks",
+			chunks: []backend.StreamChunk{
+				{Delta: "\n"},
+				{Delta: "\n"},
+				{ToolCalls: []backend.ToolCallDelta{{Index: 0, ID: "c1", Name: "bash", Arguments: "{}"}}},
+				{FinishReason: "tool_calls"},
+			},
+			wantText:  "",
+			wantCalls: true,
+		},
+		{
+			name: "real text after whitespace keeps both",
+			chunks: []backend.StreamChunk{
+				{Delta: "\n\n"},
+				{Delta: "hello"},
+				{FinishReason: "stop"},
+			},
+			wantText: "\n\nhello",
+		},
+		{
+			name: "whitespace-only plain response is preserved",
+			chunks: []backend.StreamChunk{
+				{Delta: "\n\n"},
+				{FinishReason: "stop"},
+			},
+			wantText: "\n\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Accounts = []config.AccountConfig{
+				{ID: "api-a", Name: "a", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true, MaxConcurrency: 4, Models: []string{"m"}},
+			}
+			fb := &fakeBackend{
+				onStream: func(_ context.Context, _ config.AccountConfig, _ backend.ChatRequest, cb backend.StreamCallback) error {
+					for _, ch := range tc.chunks {
+						if err := cb(ch); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
+			}
+			srv := newFakeGatewayServer(t, cfg, fb)
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			body, _ := json.Marshal(map[string]any{
+				"model": "deepseek/m", "stream": true, "max_tokens": 32,
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+				"tools":    []map[string]any{{"type": "function", "function": map[string]any{"name": "bash", "parameters": map[string]any{"type": "object"}}}},
+			})
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/chat/completions", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+cfg.Server.LocalKey)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("POST /v1/chat/completions: %v", err)
+			}
+			defer resp.Body.Close()
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(resp.Body)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", resp.StatusCode, buf.String())
+			}
+
+			var gotText strings.Builder
+			gotCalls := false
+			for _, line := range strings.Split(buf.String(), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+				if data == "[DONE]" {
+					continue
+				}
+				var ev struct {
+					Choices []struct {
+						Delta struct {
+							Content   string          `json:"content"`
+							ToolCalls json.RawMessage `json:"tool_calls"`
+						} `json:"delta"`
+					} `json:"choices"`
+				}
+				if err := json.Unmarshal([]byte(data), &ev); err != nil {
+					t.Fatalf("invalid SSE chunk %q: %v", data, err)
+				}
+				if len(ev.Choices) == 0 {
+					continue
+				}
+				gotText.WriteString(ev.Choices[0].Delta.Content)
+				if len(ev.Choices[0].Delta.ToolCalls) > 0 && string(ev.Choices[0].Delta.ToolCalls) != "null" {
+					gotCalls = true
+				}
+			}
+			if gotText.String() != tc.wantText {
+				t.Fatalf("content = %q, want %q", gotText.String(), tc.wantText)
+			}
+			if gotCalls != tc.wantCalls {
+				t.Fatalf("got tool_calls = %v, want %v", gotCalls, tc.wantCalls)
+			}
+		})
+	}
+}
