@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -93,14 +94,16 @@ func (f *Filter) Enabled() bool {
 
 // Session holds reversible placeholder mappings for one request/response exchange.
 type Session struct {
-	mu            sync.Mutex
-	filter        *Filter
-	valToPH       map[string]string
-	phToVal       map[string]string
-	counts        map[string]int
-	items         []RedactionItem
-	replacer      *strings.Replacer
-	replacerDirty bool
+	mu                sync.Mutex
+	filter            *Filter
+	valToPH           map[string]string
+	phToVal           map[string]string
+	counts            map[string]int
+	items             []RedactionItem
+	replacer          *strings.Replacer
+	replacerDirty     bool
+	jsonReplacer      *strings.Replacer
+	jsonReplacerDirty bool
 }
 
 func (f *Filter) NewSession() *Session {
@@ -135,6 +138,7 @@ func (s *Session) placeholderFor(category, tag, raw string) string {
 	s.valToPH[raw] = ph
 	s.phToVal[ph] = raw
 	s.replacerDirty = true
+	s.jsonReplacerDirty = true
 	s.items = append(s.items, RedactionItem{
 		Category:      category,
 		Placeholder:   ph,
@@ -248,6 +252,9 @@ func (s *Session) RedactRawOpenAIBody(raw []byte) []byte {
 	}
 	if input, ok := payload["input"]; ok {
 		payload["input"] = s.redactJSONValue(input)
+	}
+	if instr, ok := payload["instructions"]; ok {
+		payload["instructions"] = s.redactJSONValue(instr)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -372,20 +379,42 @@ func (s *Session) NewJSONRestorer() *StreamRestorer {
 }
 
 // RestoreJSON restores placeholders found inside JSON strings, escaping the
-// original values so the JSON stays valid.
+// original values so the JSON stays valid. HTML characters (<, >, &) are not
+// escaped.
 func (s *Session) RestoreJSON(text string) string {
-	if s == nil || !strings.Contains(text, placeholderPrefix) {
+	if s == nil || text == "" || !strings.Contains(text, placeholderPrefix) {
 		return text
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for ph, orig := range s.phToVal {
-		quoted, err := json.Marshal(orig)
-		if err == nil {
-			text = strings.ReplaceAll(text, ph, string(quoted[1:len(quoted)-1]))
-		}
+	if len(s.phToVal) == 0 {
+		s.mu.Unlock()
+		return text
 	}
-	return text
+	if s.jsonReplacer == nil || s.jsonReplacerDirty {
+		pairs := make([]string, 0, len(s.phToVal)*2)
+		for ph, orig := range s.phToVal {
+			if escaped, err := marshalJSONStringContents(orig); err == nil {
+				pairs = append(pairs, ph, escaped)
+			}
+		}
+		s.jsonReplacer = strings.NewReplacer(pairs...)
+		s.jsonReplacerDirty = false
+	}
+	rep := s.jsonReplacer
+	s.mu.Unlock()
+	return rep.Replace(text)
+}
+
+func marshalJSONStringContents(s string) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return "", err
+	}
+	// Encode wraps the string in quotes and appends a trailing newline.
+	raw := buf.String()
+	return raw[1 : len(raw)-2], nil
 }
 
 // Push feeds one streamed delta and returns the safe restored prefix ready to emit.

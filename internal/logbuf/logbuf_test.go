@@ -119,3 +119,46 @@ func TestRingBufferPreservesChronologicalOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterSecretDeduplicates(t *testing.T) {
+	b := New(10, "", nil)
+	for range 10 {
+		b.RegisterSecret("super-secret-value")
+	}
+	b.RegisterSecret("another-secret-value")
+	b.RegisterSecret("super-secret-value")
+
+	b.mu.RLock()
+	got := len(b.extraSecrets)
+	b.mu.RUnlock()
+	if got != 2 {
+		t.Fatalf("extraSecrets len = %d, want 2", got)
+	}
+}
+
+func TestAddFetchesSecretSourceOnce(t *testing.T) {
+	calls := 0
+	b := New(10, "", func() []string {
+		calls++
+		return []string{"my-secret-token"}
+	})
+	b.Add(Entry{
+		Kind:    "test",
+		Message: "msg my-secret-token",
+		Error:   "err my-secret-token",
+		Path:    "/v1/my-secret-token",
+	})
+	if calls != 1 {
+		t.Fatalf("secretSource calls = %d, want 1", calls)
+	}
+	entries := b.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("entries len = %d, want 1", len(entries))
+	}
+	e := entries[0]
+	if strings.Contains(e.Message, "my-secret-token") ||
+		strings.Contains(e.Error, "my-secret-token") ||
+		strings.Contains(e.Path, "my-secret-token") {
+		t.Fatalf("secret leaked in entry: %+v", e)
+	}
+}

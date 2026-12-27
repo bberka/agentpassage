@@ -133,6 +133,15 @@ func (a *App) startGlobalUpdate() tea.Cmd {
 	return waitUpdateEventCmd(ch)
 }
 
+func sendUpdateEvent(ctx context.Context, ch chan<- updateEventMsg, ev updateEventMsg) bool {
+	select {
+	case ch <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func runGlobalUpdateQueue(ctx context.Context, dataDir string, rows []updateRow, queue []int, ch chan<- updateEventMsg) {
 	defer close(ch)
 	succeeded := 0
@@ -143,14 +152,16 @@ func runGlobalUpdateQueue(ctx context.Context, dataDir string, rows []updateRow,
 			break
 		}
 		row := rows[idx]
-		ch <- updateEventMsg{
+		if !sendUpdateEvent(ctx, ch, updateEventMsg{
 			rowIdx: idx,
 			status: updateRowRunning,
 			line:   fmt.Sprintf("→ [%d/%d] Updating %s (%s)...", step+1, len(queue), row.name, row.method),
+		}) {
+			return
 		}
 
 		emit := func(line string) {
-			ch <- updateEventMsg{rowIdx: idx, line: "  " + line}
+			sendUpdateEvent(ctx, ch, updateEventMsg{rowIdx: idx, line: "  " + line})
 		}
 
 		var err error
@@ -162,11 +173,13 @@ func runGlobalUpdateQueue(ctx context.Context, dataDir string, rows []updateRow,
 
 		if err != nil {
 			failed++
-			ch <- updateEventMsg{
+			if !sendUpdateEvent(ctx, ch, updateEventMsg{
 				rowIdx: idx,
 				status: updateRowFailed,
 				detail: err.Error(),
 				line:   fmt.Sprintf("✗ %s failed: %v", row.name, err),
+			}) {
+				return
 			}
 			continue
 		}
@@ -194,14 +207,16 @@ func runGlobalUpdateQueue(ctx context.Context, dataDir string, rows []updateRow,
 				}
 			}
 		}
-		ch <- ev
+		if !sendUpdateEvent(ctx, ch, ev) {
+			return
+		}
 	}
 
-	ch <- updateEventMsg{
+	sendUpdateEvent(ctx, ch, updateEventMsg{
 		done:      true,
 		succeeded: succeeded,
 		failed:    failed,
-	}
+	})
 }
 
 func runTUISelfUpdate(ctx context.Context, emit func(string)) error {

@@ -353,6 +353,9 @@ func (a *App) Close() {
 	if a.installer != nil && a.installer.cancel != nil {
 		a.installer.cancel()
 	}
+	if a.updater != nil && a.updater.cancel != nil {
+		a.updater.cancel()
+	}
 	a.srv.Logs().Unsubscribe(a.logSubID)
 	a.srv.ACP().SetPermissionHandler(nil)
 }

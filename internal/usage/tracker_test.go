@@ -258,3 +258,65 @@ func TestAccountSwitchCacheDropMetrics(t *testing.T) {
 		t.Errorf("Recent[0] = %+v, want AccountSwitched=true PrevAccount=agy/a", sum.Recent)
 	}
 }
+
+func TestSummaryRecentNewestFirstAndCappedAt50(t *testing.T) {
+	tr := New("")
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 75 {
+		tr.Record(Record{
+			Time:         base.Add(time.Duration(i) * time.Minute),
+			Account:      "openai/a",
+			Backend:      "openai",
+			Model:        "gpt-4o",
+			Status:       200,
+			PromptTokens: i + 1,
+			TotalTokens:  i + 1,
+		})
+	}
+	sum := tr.SummaryPeriodAt(base.Add(2*time.Hour), "all")
+	if len(sum.Recent) != 50 {
+		t.Fatalf("Recent len = %d, want 50", len(sum.Recent))
+	}
+	if sum.Recent[0].PromptTokens != 75 || sum.Recent[49].PromptTokens != 26 {
+		t.Fatalf("Recent order mismatch: first=%d last=%d, want 75..26", sum.Recent[0].PromptTokens, sum.Recent[49].PromptTokens)
+	}
+}
+
+func TestPruneSpendMapsDropsOldEntries(t *testing.T) {
+	tr := New("")
+	day1 := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	day60 := day1.AddDate(0, 0, 60)
+	month15 := day1.AddDate(0, 15, 0)
+
+	rec := func(ts time.Time) Record {
+		return Record{
+			Time:             ts,
+			APIKeyID:         "k1",
+			Model:            "gpt-4o",
+			PromptTokens:     1000,
+			CompletionTokens: 1000,
+			TotalTokens:      2000,
+			Status:           200,
+		}
+	}
+
+	tr.Record(rec(day1))
+	tr.Record(rec(day60))
+	if _, ok := tr.keyDay[spendBucket("k1", day1.Format("2006-01-02"))]; ok {
+		t.Fatalf("expected day1 entry to be pruned after day60")
+	}
+	if _, ok := tr.keyMonth[spendBucket("k1", day1.Format("2006-01"))]; !ok {
+		t.Fatalf("expected day1 month entry to remain after only 60 days")
+	}
+
+	tr.Record(rec(month15))
+	if _, ok := tr.keyMonth[spendBucket("k1", day1.Format("2006-01"))]; ok {
+		t.Fatalf("expected day1 month entry to be pruned after 15 months")
+	}
+	if _, ok := tr.keyDay[spendBucket("k1", month15.Format("2006-01-02"))]; !ok {
+		t.Fatalf("expected latest day entry to remain")
+	}
+	if _, ok := tr.keyMonth[spendBucket("k1", month15.Format("2006-01"))]; !ok {
+		t.Fatalf("expected latest month entry to remain")
+	}
+}
