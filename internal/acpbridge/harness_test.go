@@ -320,9 +320,13 @@ func TestAPIKeyHarnessEndToEndLoopback(t *testing.T) {
 		t.Fatalf("reply = %q, want %q", reply, want)
 	}
 
-	// Verify synced opencode.json contains only the api_key model (no ACP recursion).
-	syncedPath := filepath.Join(dir, "profiles", "opencode", "default", ".config", "opencode", "opencode.json")
-	raw, readErr := os.ReadFile(syncedPath)
+	// Verify synced opencode.json lives in an isolated per-Server dir and contains only the api_key model (no ACP recursion).
+	instancesDir := filepath.Join(dir, "profiles", "opencode", "default", "instances")
+	matches, globErr := filepath.Glob(filepath.Join(instancesDir, "run-*", ".config", "opencode", "opencode.json"))
+	if globErr != nil || len(matches) != 1 {
+		t.Fatalf("expected 1 isolated opencode.json under %s, got %v (err=%v)", instancesDir, matches, globErr)
+	}
+	raw, readErr := os.ReadFile(matches[0])
 	if readErr != nil {
 		t.Fatalf("read synced opencode.json: %v", readErr)
 	}
@@ -331,6 +335,10 @@ func TestAPIKeyHarnessEndToEndLoopback(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "deepseek/deepseek-chat") {
 		t.Fatalf("expected deepseek/deepseek-chat in synced opencode.json, got: %s", string(raw))
+	}
+	sharedPath := filepath.Join(dir, "profiles", "opencode", "default", ".config", "opencode", "opencode.json")
+	if _, err := os.Stat(sharedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected shared %s not to be written, stat err=%v", sharedPath, err)
 	}
 
 	_ = inW.Close()
@@ -430,12 +438,201 @@ func TestAPIKeyManagedHarnessValidProfileName(t *testing.T) {
 	if model != "apx/deepseek/deepseek-chat" {
 		t.Fatalf("harness model = %q, want apx/deepseek/deepseek-chat", model)
 	}
-	modelsPath := filepath.Join(dir, "profiles", "pi", managedHarnessName, "models.json")
+	piDir := acct.CustomEnv["PI_CODING_AGENT_DIR"]
+	if piDir == "" {
+		t.Fatalf("expected PI_CODING_AGENT_DIR to be set for isolated managed pi harness")
+	}
+	modelsPath := filepath.Join(piDir, "models.json")
 	raw, err := os.ReadFile(modelsPath)
 	if err != nil {
 		t.Fatalf("read synced managed pi models.json: %v", err)
 	}
 	if !strings.Contains(string(raw), "deepseek/deepseek-chat") {
 		t.Fatalf("expected deepseek/deepseek-chat in %s, got: %s", modelsPath, raw)
+	}
+}
+
+func TestAPIKeyManagedHarnessIsolatesConcurrentServers(t *testing.T) {
+	dir := t.TempDir()
+	binDir := t.TempDir()
+	binName := "pi-acp"
+	if runtime.GOOS == "windows" {
+		binName = "pi-acp.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	newTestGW := func() *gateway.Server {
+		cfg := config.Default()
+		cfg.ACP.APIKeyHarness = config.APIKeyHarnessPi
+		cfg.ACP.APIKeyHarnessMode = config.APIKeyHarnessModeManaged
+		cfg.Accounts = []config.AccountConfig{
+			{
+				ID:      "ds",
+				Name:    "main",
+				Kind:    config.KindAPIKey,
+				Backend: "deepseek",
+				Enabled: true,
+				Models:  []string{"deepseek-chat"},
+			},
+		}
+		cfg.Normalize()
+		reg, _ := descriptors.LoadRegistry(dir)
+		sec := secrets.NewFileOnly(dir)
+		gw := gateway.New(dir, cfg, sec, reg, nil)
+		t.Cleanup(func() {
+			_ = gw.Usage().Close()
+			gw.ACP().Close()
+		})
+		return gw
+	}
+
+	readBaseURL := func(modelsPath string) string {
+		t.Helper()
+		raw, err := os.ReadFile(modelsPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", modelsPath, err)
+		}
+		var doc struct {
+			Providers map[string]struct {
+				BaseURL string `json:"baseUrl"`
+			} `json:"providers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", modelsPath, err)
+		}
+		return doc.Providers["apx"].BaseURL
+	}
+
+	srv1 := New(newTestGW())
+	srv2 := New(newTestGW())
+	t.Cleanup(srv1.closeLoopback)
+	t.Cleanup(srv2.closeLoopback)
+
+	acct1, _, ok1 := srv1.resolveAPIKeyHarness("deepseek/deepseek-chat", "")
+	acct2, _, ok2 := srv2.resolveAPIKeyHarness("deepseek/deepseek-chat", "")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both managed pi harnesses to resolve (ok1=%v, ok2=%v)", ok1, ok2)
+	}
+
+	dir1 := acct1.CustomEnv["PI_CODING_AGENT_DIR"]
+	dir2 := acct2.CustomEnv["PI_CODING_AGENT_DIR"]
+	if dir1 == "" || dir2 == "" {
+		t.Fatalf("expected PI_CODING_AGENT_DIR on both accounts (dir1=%q, dir2=%q)", dir1, dir2)
+	}
+	if dir1 == dir2 {
+		t.Fatalf("expected distinct PI_CODING_AGENT_DIR per server, both got %q", dir1)
+	}
+
+	url1 := readBaseURL(filepath.Join(dir1, "models.json"))
+	url2 := readBaseURL(filepath.Join(dir2, "models.json"))
+	if url1 == "" || url2 == "" {
+		t.Fatalf("expected non-empty baseUrls (url1=%q, url2=%q)", url1, url2)
+	}
+	if url1 == url2 {
+		t.Fatalf("expected distinct loopback baseUrls per server, both got %q", url1)
+	}
+
+	sharedPath := filepath.Join(dir, "profiles", "pi", managedHarnessName, "models.json")
+	if _, err := os.Stat(sharedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected shared %s not to be written, stat err=%v", sharedPath, err)
+	}
+
+	// Closing server 1 cleans up only its own instance dir and does not break server 2.
+	srv1.closeLoopback()
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatalf("expected closed server dir %s to be removed, stat err=%v", dir1, err)
+	}
+	if got := readBaseURL(filepath.Join(dir2, "models.json")); got != url2 {
+		t.Fatalf("server 2 baseUrl changed after server 1 closed: got %q, want %q", got, url2)
+	}
+}
+
+func TestAPIKeyExistingHarnessIsolatesConcurrentServers(t *testing.T) {
+	dir := t.TempDir()
+
+	newTestGW := func() *gateway.Server {
+		cfg := config.Default()
+		cfg.ACP.APIKeyHarnessAccount = "opencode-default"
+		cfg.Accounts = []config.AccountConfig{
+			{
+				ID:      "ds",
+				Name:    "main",
+				Kind:    config.KindAPIKey,
+				Backend: "deepseek",
+				Enabled: true,
+				Models:  []string{"deepseek-chat"},
+			},
+			{
+				ID:             "opencode-default",
+				Name:           "default",
+				Kind:           config.KindACP,
+				Backend:        "opencode",
+				Enabled:        true,
+				CustomCommand:  []string{os.Args[0]},
+				CustomEnv:      map[string]string{"APX_TEST_FAKE_HARNESS": "1"},
+				MaxConcurrency: 2,
+			},
+		}
+		cfg.Normalize()
+		reg, _ := descriptors.LoadRegistry(dir)
+		sec := secrets.NewFileOnly(dir)
+		gw := gateway.New(dir, cfg, sec, reg, nil)
+		t.Cleanup(func() {
+			_ = gw.Usage().Close()
+			gw.ACP().Close()
+		})
+		return gw
+	}
+
+	readBaseURL := func(xdg string) string {
+		t.Helper()
+		p := filepath.Join(xdg, "opencode", "opencode.json")
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		var doc struct {
+			Provider map[string]struct {
+				Options struct {
+					BaseURL string `json:"baseURL"`
+				} `json:"options"`
+			} `json:"provider"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", p, err)
+		}
+		return doc.Provider["apx"].Options.BaseURL
+	}
+
+	srv1 := New(newTestGW())
+	srv2 := New(newTestGW())
+	t.Cleanup(srv1.closeLoopback)
+	t.Cleanup(srv2.closeLoopback)
+
+	acct1, _, ok1 := srv1.resolveAPIKeyHarness("deepseek/deepseek-chat", "")
+	acct2, _, ok2 := srv2.resolveAPIKeyHarness("deepseek/deepseek-chat", "")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both existing opencode harnesses to resolve (ok1=%v, ok2=%v)", ok1, ok2)
+	}
+
+	xdg1 := acct1.CustomEnv["XDG_CONFIG_HOME"]
+	xdg2 := acct2.CustomEnv["XDG_CONFIG_HOME"]
+	if xdg1 == "" || xdg2 == "" {
+		t.Fatalf("expected XDG_CONFIG_HOME on both accounts (xdg1=%q, xdg2=%q)", xdg1, xdg2)
+	}
+	if xdg1 == xdg2 {
+		t.Fatalf("expected distinct XDG_CONFIG_HOME per server, both got %q", xdg1)
+	}
+	url1 := readBaseURL(xdg1)
+	url2 := readBaseURL(xdg2)
+	if url1 == "" || url2 == "" || url1 == url2 {
+		t.Fatalf("expected distinct non-empty loopback baseURLs, got url1=%q url2=%q", url1, url2)
+	}
+	sharedPath := filepath.Join(dir, "profiles", "opencode", "default", ".config", "opencode", "opencode.json")
+	if _, err := os.Stat(sharedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected shared %s not to be written, stat err=%v", sharedPath, err)
 	}
 }

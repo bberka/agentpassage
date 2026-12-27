@@ -116,6 +116,7 @@ type Server struct {
 	loopbackMu  sync.Mutex
 	loopbackSrv *http.Server
 	loopbackURL string
+	harnessDirs map[string]string // profileDir -> per-Server isolated config dir
 }
 
 func New(gw *gateway.Server) *Server {

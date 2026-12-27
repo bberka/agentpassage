@@ -3,6 +3,7 @@ package acpbridge
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 )
 
 const managedHarnessName = "apx-harness"
+const harnessInstancesDir = "instances"
 
 // ensureLoopback starts an ephemeral 127.0.0.1:0 HTTP listener serving the
 // gateway's own /v1 handler so managed ACP harnesses can call back into apx
@@ -44,12 +46,106 @@ func (s *Server) closeLoopback() {
 	srv := s.loopbackSrv
 	s.loopbackSrv = nil
 	s.loopbackURL = ""
+	dirs := s.harnessDirs
+	s.harnessDirs = nil
 	s.loopbackMu.Unlock()
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}
+	for _, dir := range dirs {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// ensureHarnessInstanceDir returns a per-Server isolated config directory
+// under profileDir/instances so concurrent `apx acp` processes never overwrite
+// each other's loopback baseUrl in the shared models.json / opencode.json.
+func (s *Server) ensureHarnessInstanceDir(harness, profileDir string) (string, error) {
+	s.loopbackMu.Lock()
+	defer s.loopbackMu.Unlock()
+	if dir, ok := s.harnessDirs[profileDir]; ok {
+		if _, err := os.Stat(dir); err == nil {
+			return dir, nil
+		}
+	}
+	root := filepath.Join(profileDir, harnessInstancesDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", fmt.Errorf("create harness instances dir: %w", err)
+	}
+	instanceDir, err := os.MkdirTemp(root, "run-*")
+	if err != nil {
+		return "", fmt.Errorf("create harness instance dir: %w", err)
+	}
+	if harness == config.APIKeyHarnessPi {
+		linkPiProfileEntries(profileDir, instanceDir)
+	}
+	if s.harnessDirs == nil {
+		s.harnessDirs = make(map[string]string)
+	}
+	s.harnessDirs[profileDir] = instanceDir
+	return instanceDir, nil
+}
+
+// linkPiProfileEntries links non-config entries (sessions, auth.json,
+// settings.json, etc.) from the shared Pi profile into an isolated instance
+// dir so only models.json is scoped per process.
+func linkPiProfileEntries(profileDir, instanceDir string) {
+	entries, err := os.ReadDir(profileDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == harnessInstancesDir || name == "models.json" || strings.HasPrefix(name, "models.json.bak") {
+			continue
+		}
+		target := filepath.Join(profileDir, name)
+		link := filepath.Join(instanceDir, name)
+		if _, err := os.Lstat(link); err == nil {
+			continue
+		}
+		if err := os.Symlink(target, link); err != nil && !entry.IsDir() {
+			if data, rerr := os.ReadFile(target); rerr == nil {
+				_ = os.WriteFile(link, data, 0o600)
+			}
+		}
+	}
+}
+
+// syncIsolatedHarness writes the `apx` provider entry into a per-Server
+// config directory and returns a shallow copy of acct configured to read from it.
+func (s *Server) syncIsolatedHarness(cfg *config.Config, acct config.AccountConfig, profileDir, baseURL string) (config.AccountConfig, error) {
+	instanceDir, err := s.ensureHarnessInstanceDir(acct.Backend, profileDir)
+	if err != nil {
+		return config.AccountConfig{}, err
+	}
+	cfgPath := connect.HarnessManagedConfigPath(acct.Backend, instanceDir)
+	if _, err := connect.SyncHarnessConfig(connect.HarnessSyncOptions{
+		Harness:    acct.Backend,
+		ConfigPath: cfgPath,
+		BaseURL:    baseURL + "/v1",
+		APIKey:     cfg.Server.LocalKey,
+		Config:     cfg,
+		Models:     s.gw.Router().ListChatModels(false),
+		Apply:      true,
+	}); err != nil {
+		return config.AccountConfig{}, err
+	}
+	env := maps.Clone(acct.CustomEnv)
+	if env == nil {
+		env = make(map[string]string)
+	}
+	switch acct.Backend {
+	case config.APIKeyHarnessPi:
+		env["PI_CODING_AGENT_DIR"] = instanceDir
+	case config.APIKeyHarnessOpenCode:
+		// Keep XDG_DATA_HOME pointing at the shared profile dir so sessions persist.
+		env["XDG_CONFIG_HOME"] = filepath.Join(instanceDir, ".config")
+	}
+	acct.CustomEnv = env
+	return acct, nil
 }
 
 // resolveAPIKeyHarness resolves whether an api_key-only model should run inside
@@ -153,19 +249,6 @@ func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, ha
 		s.warnHarness("could not prepare managed %q profile: %v", harness, err)
 		return config.AccountConfig{}, "", false
 	}
-	cfgPath := connect.HarnessManagedConfigPath(harness, profileDir)
-	if _, err := connect.SyncHarnessConfig(connect.HarnessSyncOptions{
-		Harness:    harness,
-		ConfigPath: cfgPath,
-		BaseURL:    baseURL + "/v1",
-		APIKey:     cfg.Server.LocalKey,
-		Config:     cfg,
-		Models:     s.gw.Router().ListChatModels(false),
-		Apply:      true,
-	}); err != nil {
-		s.warnHarness("could not sync managed %q config: %v", harness, err)
-		return config.AccountConfig{}, "", false
-	}
 	permMode := s.apiKeyPermMode(reqModel, hostPermMode)
 	acct := config.AccountConfig{
 		ID:                     managedHarnessName + "-" + harness,
@@ -176,6 +259,11 @@ func (s *Server) prepareManagedHarness(cfg *config.Config, harness, reqModel, ha
 		PermissionMode:         permMode,
 		PermissionModeExplicit: hostPermMode != "" || permMode != config.PermAsk,
 		MaxConcurrency:         8,
+	}
+	acct, err = s.syncIsolatedHarness(cfg, acct, profileDir, baseURL)
+	if err != nil {
+		s.warnHarness("could not sync managed %q config: %v", harness, err)
+		return config.AccountConfig{}, "", false
 	}
 	return acct, harnessModel, true
 }
@@ -242,21 +330,25 @@ func (s *Server) prepareExistingHarness(cfg *config.Config, existing config.Acco
 		return config.AccountConfig{}, "", false
 	}
 	// If the existing account is an isolated apx profile for pi or opencode,
-	// sync its `apx` provider entry to our loopback gateway so it can serve API-key models.
+	// sync its `apx` provider entry to our loopback gateway in a per-Server
+	// config directory so concurrent `apx acp` processes don't overwrite each other.
 	if !existing.UseHostProfile && (existing.Backend == config.APIKeyHarnessPi || existing.Backend == config.APIKeyHarnessOpenCode) {
-		if baseURL, err := s.ensureLoopback(); err == nil {
-			if profileDir, err := config.EnsureProfileDir(s.gw.DataDir(), existing.Backend, existing.Name); err == nil {
-				_, _ = connect.SyncHarnessConfig(connect.HarnessSyncOptions{
-					Harness:    existing.Backend,
-					ConfigPath: connect.HarnessManagedConfigPath(existing.Backend, profileDir),
-					BaseURL:    baseURL + "/v1",
-					APIKey:     cfg.Server.LocalKey,
-					Config:     cfg,
-					Models:     s.gw.Router().ListChatModels(false),
-					Apply:      true,
-				})
-			}
+		baseURL, err := s.ensureLoopback()
+		if err != nil {
+			s.warnHarness("could not start loopback server for harness account %q (%s): %v", existing.ID, existing.Backend, err)
+			return config.AccountConfig{}, "", false
 		}
+		profileDir, err := config.EnsureProfileDir(s.gw.DataDir(), existing.Backend, existing.Name)
+		if err != nil {
+			s.warnHarness("could not prepare harness account %q (%s) profile: %v", existing.ID, existing.Backend, err)
+			return config.AccountConfig{}, "", false
+		}
+		acct, err := s.syncIsolatedHarness(cfg, existing, profileDir, baseURL)
+		if err != nil {
+			s.warnHarness("could not sync harness account %q (%s) config: %v", existing.ID, existing.Backend, err)
+			return config.AccountConfig{}, "", false
+		}
+		return acct, harnessModel, true
 	}
 	return existing, harnessModel, true
 }
