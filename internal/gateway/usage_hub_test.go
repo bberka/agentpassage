@@ -120,3 +120,56 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 		t.Errorf("/admin/usage JSON missing avg_tok_per_sec: 100")
 	}
 }
+
+func TestUsageHubUXControlsAndResilience(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	hub := httptest.NewRecorder()
+	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if hub.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", hub.Code)
+	}
+	html := hub.Body.String()
+
+	for _, want := range []string{
+		// Visual hierarchy, cache-hit bar, share bars
+		`class="kpi-primary"`,
+		`id="kCacheBar"`,
+		`shareCell`,
+		`class="share-bg"`,
+		// Search, filters, empty-state reset, sortable tables
+		`id="breakdownSearch"`,
+		`id="acctStateFilter"`,
+		`id="breakdownReset"`,
+		`id="recentSearch"`,
+		`id="recentFilter"`,
+		`id="recentReset"`,
+		`emptyFilterRow`,
+		`initSortableHeaders`,
+		`aria-sort`,
+		// Switch breakdown and metric hints
+		`id="switchSummary"`,
+		`renderSwitchSummary`,
+		`filterDropsBtn`,
+		`COL_HINTS`,
+		`Metric guide (Hit, Tok/s, Est. cost, Switches)`,
+		// Responsive sticky table and accessibility
+		`position: sticky;`,
+		`:focus-visible`,
+		// Live refresh resilience
+		`id="refreshBtn"`,
+		`id="toggleAuto"`,
+		`aria-busy`,
+		`bannerRetryBtn`,
+		`Showing last known data.`,
+		`updateConnectionStatus`,
+		// Reset shown as time left
+		`resets in `,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing %q", want)
+		}
+	}
+}
