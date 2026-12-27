@@ -226,6 +226,27 @@ func (s *Store) lockSecretsFile() (func(), error) {
 }
 
 func (s *Store) recoverFile(origErr error) (map[string]string, bool) {
+	unlock, err := s.lockSecretsFile()
+	if err != nil {
+		return nil, false
+	}
+	defer unlock()
+
+	// Re-check file state after acquiring the lock so we don't overwrite a
+	// file that another process just wrote or restored.
+	if data, err := os.ReadFile(s.filePath); err == nil {
+		if m, parseErr := parseSecretsBytes(data); parseErr == nil {
+			return m, true
+		} else {
+			origErr = parseErr
+		}
+	} else {
+		origErr = err
+	}
+	return s.recoverFileLocked(origErr)
+}
+
+func (s *Store) recoverFileLocked(origErr error) (map[string]string, bool) {
 	for _, bak := range secretsBackupPaths(s.filePath, maxSecretsBackups) {
 		data, err := os.ReadFile(bak)
 		if err != nil {
@@ -269,7 +290,7 @@ func (s *Store) updateFileLocked(accountID, secret string) error {
 	data, err := os.ReadFile(s.filePath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		if recovered, ok := s.recoverFile(err); ok {
+		if recovered, ok := s.recoverFileLocked(err); ok {
 			m = recovered
 		}
 	case err != nil:
@@ -277,7 +298,7 @@ func (s *Store) updateFileLocked(accountID, secret string) error {
 	default:
 		parsed, parseErr := parseSecretsBytes(data)
 		if parseErr != nil {
-			if recovered, ok := s.recoverFile(parseErr); ok {
+			if recovered, ok := s.recoverFileLocked(parseErr); ok {
 				m = recovered
 			} else {
 				return fmt.Errorf("read %s: %w", s.filePath, parseErr)

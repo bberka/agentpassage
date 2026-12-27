@@ -132,19 +132,24 @@ func (n *Notifier) sendWebhook(url string, ev Event) {
 	}
 }
 
+func desktopNotificationArgs(goos, title, body string) []string {
+	switch goos {
+	case "linux":
+		return []string{"notify-send", "--app-name=apx", title, body}
+	case "darwin":
+		script := "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run"
+		return []string{"osascript", "-e", script, body, title}
+	default:
+		return nil
+	}
+}
+
 func sendDesktopNotification(title, body string) error {
 	if title == "" {
 		title = "apx"
 	}
-	var args []string
-	switch runtime.GOOS {
-	case "linux":
-		args = []string{"notify-send", "--app-name=apx", title, body}
-	case "darwin":
-		esc := func(s string) string { return strings.ReplaceAll(s, `"`, `\"`) }
-		script := `display notification "` + esc(body) + `" with title "` + esc(title) + `"`
-		args = []string{"osascript", "-e", script}
-	default:
+	args := desktopNotificationArgs(runtime.GOOS, title, body)
+	if len(args) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

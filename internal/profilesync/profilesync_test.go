@@ -1,6 +1,7 @@
 package profilesync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,6 +277,37 @@ func TestProtectedFilesRefused(t *testing.T) {
 		err := syncFileLink(Options{Home: dir}, res, "test", filepath.Join(dir, name), target)
 		if err == nil {
 			t.Fatalf("expected error refusing to modify protected file %s", name)
+		}
+	}
+}
+
+func TestSyncFileLinkRestoresOnSymlinkFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "AGENTS.md")
+	link := filepath.Join(dir, "CLAUDE.md")
+	writeFile(t, target, "shared content")
+	writeFile(t, link, "shared content")
+
+	orig := createFileSymlink
+	createFileSymlink = func(oldname, newname string) error {
+		return errors.New("privilege not held")
+	}
+	t.Cleanup(func() { createFileSymlink = orig })
+
+	res := &Result{}
+	err := syncFileLink(Options{Home: dir}, res, "test", link, target)
+	if err == nil {
+		t.Fatal("expected symlink failure error")
+	}
+	assertFileContent(t, link, "shared content")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".swap-") {
+			t.Fatalf("leftover temp backup %s found", e.Name())
 		}
 	}
 }

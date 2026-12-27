@@ -1,12 +1,15 @@
 package secrets
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bberka/agentpassage/internal/filelock"
 	"github.com/bberka/agentpassage/internal/logbuf"
 	"github.com/zalando/go-keyring"
 )
@@ -82,5 +85,47 @@ func TestKeychainSecretsStayOutOfTheFile(t *testing.T) {
 	data, _ = os.ReadFile(path)
 	if strings.Contains(string(data), "keychain-") || !strings.Contains(string(data), "file-only-value") {
 		t.Fatalf("file holds the wrong secrets: %s", data)
+	}
+}
+
+func TestRecoverFileRechecksAfterAcquiringLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secrets.json")
+	bakPath := path + ".bak"
+	if err := os.WriteFile(bakPath, []byte(`{"acct":"old-backup"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := filelock.Acquire(path+".lock", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := &Store{filePath: path, cache: make(map[string]string)}
+	done := make(chan struct{})
+	var got map[string]string
+	var ok bool
+	go func() {
+		got, ok = st.recoverFile(errors.New("initial missing"))
+		close(done)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(`{"acct":"fresh-value"}`), 0o600); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recoverFile timed out waiting for lock")
+	}
+	if !ok {
+		t.Fatal("expected recoverFile to succeed")
+	}
+	if got["acct"] != "fresh-value" {
+		t.Fatalf("recoverFile overwrote fresh file with backup: got %q, want %q", got["acct"], "fresh-value")
 	}
 }

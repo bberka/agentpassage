@@ -317,6 +317,7 @@ func Uninstall() error {
 
 	case "windows":
 		_ = procutil.HideWindow(exec.Command("schtasks", "/End", "/TN", winTaskName)).Run()
+		stopWindowsGateway()
 		_ = procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winRestartTaskName)).Run()
 		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winTaskName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("schtasks delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
@@ -626,6 +627,15 @@ func RenderWindowsTaskXML(bin string, autoStart bool) string {
 // only conhost.exe, so the gateway would otherwise keep the port. It matches on
 // this binary's path and the serve command, so agents the host app started
 // with the same binary are left alone.
+func windowsGatewayStopScript(bin string) string {
+	// selfupdate may rename a running exe to apx.exe.old, apx.exe.old.<pid>,
+	// or apx.old.exe, so match all of those in the same folder.
+	base := strings.ReplaceAll(strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin)), "'", "''")
+	dir := strings.ReplaceAll(filepath.Dir(bin), "'", "''")
+	return fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { ($_.Name -like '%s*.exe' -or $_.Name -like '%s*.exe.old' -or $_.Name -like '%s*.exe.old.*') -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+		base, base, base, dir)
+}
+
 func stopWindowsGateway() {
 	if runtime.GOOS != "windows" {
 		return
@@ -634,11 +644,7 @@ func stopWindowsGateway() {
 	if err != nil {
 		return
 	}
-	// A deploy renames the running exe to apx.old.exe, so match any apx*.exe in
-	// the same folder rather than the exact installed name.
-	base := strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin))
-	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -like '%s*.exe' -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
-		strings.ReplaceAll(base, "'", "''"), strings.ReplaceAll(filepath.Dir(bin), "'", "''"))
+	ps := windowsGatewayStopScript(bin)
 	_ = procutil.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)).Run()
 }
 

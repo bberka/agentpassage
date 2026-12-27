@@ -153,3 +153,17 @@ func TestReadTailLinesMultiChunk(t *testing.T) {
 		t.Fatalf("unexpected tail lines: %q", lines)
 	}
 }
+
+func TestWindowsGatewayStopScriptMatchesOldBinaries(t *testing.T) {
+	ps := windowsGatewayStopScript(`C:\Users\o'brien\bin\apx.exe`)
+	for _, want := range []string{
+		`$_.Name -like 'apx*.exe'`,
+		`$_.Name -like 'apx*.exe.old'`,
+		`$_.Name -like 'apx*.exe.old.*'`,
+		`C:\Users\o''brien\bin`,
+	} {
+		if !strings.Contains(ps, want) {
+			t.Fatalf("PowerShell stop script missing %q:\n%s", want, ps)
+		}
+	}
+}

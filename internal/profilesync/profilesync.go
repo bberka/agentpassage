@@ -235,6 +235,30 @@ func syncProfileInto(opts Options, backend, profileDir, scope string, res *Resul
 	return nil
 }
 
+var createFileSymlink = os.Symlink
+
+func replaceWithSymlink(linkPath, targetPath string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(linkPath), filepath.Base(linkPath)+".swap-*")
+	if err != nil {
+		return fmt.Errorf("create temp backup for %s: %w", linkPath, err)
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(tmpPath)
+
+	if err := os.Rename(linkPath, tmpPath); err != nil {
+		return fmt.Errorf("move %s aside: %w", linkPath, err)
+	}
+	if err := createFileSymlink(targetPath, linkPath); err != nil {
+		if rerr := os.Rename(tmpPath, linkPath); rerr != nil {
+			return fmt.Errorf("symlink %s -> %s: %w (and restore failed: %v)", linkPath, targetPath, err, rerr)
+		}
+		return fmt.Errorf("symlink %s -> %s: %w", linkPath, targetPath, err)
+	}
+	_ = os.Remove(tmpPath)
+	return nil
+}
+
 func syncFileLink(opts Options, res *Result, scope, linkPath, targetPath string) error {
 	if isProtectedPath(linkPath) {
 		return fmt.Errorf("refusing to modify protected file %s", linkPath)
@@ -278,11 +302,8 @@ func syncFileLink(opts Options, res *Result, scope, linkPath, targetPath string)
 				})
 				return nil
 			}
-			if err := os.Remove(linkPath); err != nil {
-				return fmt.Errorf("remove old symlink %s: %w", linkPath, err)
-			}
-			if err := os.Symlink(targetPath, linkPath); err != nil {
-				return fmt.Errorf("symlink %s -> %s: %w", linkPath, targetPath, err)
+			if err := replaceWithSymlink(linkPath, targetPath); err != nil {
+				return err
 			}
 			res.add(Action{Scope: scope, Path: linkPath, Target: targetPath, Status: StatusLinked, Detail: "updated symlink"})
 			return nil
@@ -311,7 +332,7 @@ func syncFileLink(opts Options, res *Result, scope, linkPath, targetPath string)
 			if err := os.Rename(linkPath, backupPath); err != nil {
 				return fmt.Errorf("backup %s to %s: %w", linkPath, backupPath, err)
 			}
-			if err := os.Symlink(targetPath, linkPath); err != nil {
+			if err := createFileSymlink(targetPath, linkPath); err != nil {
 				// Restore original file on symlink failure.
 				_ = os.Rename(backupPath, linkPath)
 				return fmt.Errorf("symlink %s -> %s: %w", linkPath, targetPath, err)
@@ -327,11 +348,8 @@ func syncFileLink(opts Options, res *Result, scope, linkPath, targetPath string)
 			return nil
 		}
 
-		if err := os.Remove(linkPath); err != nil {
-			return fmt.Errorf("remove duplicate file %s: %w", linkPath, err)
-		}
-		if err := os.Symlink(targetPath, linkPath); err != nil {
-			return fmt.Errorf("symlink %s -> %s: %w", linkPath, targetPath, err)
+		if err := replaceWithSymlink(linkPath, targetPath); err != nil {
+			return err
 		}
 		res.add(Action{Scope: scope, Path: linkPath, Target: targetPath, Status: StatusLinked})
 		return nil

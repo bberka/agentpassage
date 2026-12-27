@@ -13,12 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/filelock"
 )
 
-const (
-	lockFileName = "gc.lock"
-	lockStaleAge = 30 * time.Minute
-)
+const lockFileName = "gc.lock"
 
 // Candidate is a single file matched for removal or compression.
 type Candidate struct {
@@ -72,7 +71,7 @@ type Options struct {
 // orphanAgeHours). It fails closed on unreadable sessions and returns
 // (Report{}, false) if another process holds gc.lock.
 func RunSafeLocked(dataDir string, orphanAgeHours, keepBackups int, now time.Time) (Report, bool) {
-	release, ok := tryAcquireLock(dataDir, now)
+	release, ok := tryAcquireLock(dataDir)
 	if !ok {
 		return Report{}, false
 	}
@@ -93,31 +92,18 @@ func RunSafeLocked(dataDir string, orphanAgeHours, keepBackups int, now time.Tim
 	return rep, true
 }
 
-func tryAcquireLock(dataDir string, now time.Time) (func(), bool) {
+func tryAcquireLock(dataDir string) (func(), bool) {
 	if dataDir == "" {
 		return func() {}, true
 	}
-	lockPath := filepath.Join(dataDir, lockFileName)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, false
 	}
-	tryCreate := func() (func(), bool) {
-		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, false
-		}
-		_, _ = fmt.Fprintf(lf, "%d %s\n", os.Getpid(), now.UTC().Format(time.RFC3339))
-		_ = lf.Close()
-		return func() { _ = os.Remove(lockPath) }, true
+	release, err := filelock.Acquire(filepath.Join(dataDir, lockFileName), 0)
+	if err != nil {
+		return nil, false
 	}
-	if rel, ok := tryCreate(); ok {
-		return rel, true
-	}
-	if info, err := os.Stat(lockPath); err == nil && now.Sub(info.ModTime()) > lockStaleAge {
-		_ = os.Remove(lockPath)
-		return tryCreate()
-	}
-	return nil, false
+	return release, true
 }
 
 // Run inspects dataDir and optionally deletes/compresses matched files.
@@ -335,16 +321,20 @@ func compressSessionFile(jsonPath string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	tmpName := tmp.Name()
 	_, err = tmp.Write(gz.Bytes())
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		_ = os.Chtimes(tmp.Name(), info.ModTime(), info.ModTime())
-		err = os.Rename(tmp.Name(), gzPath)
+		_ = os.Chtimes(tmpName, info.ModTime(), info.ModTime())
+		err = os.Rename(tmpName, gzPath)
 	}
 	if err != nil {
-		_ = os.Remove(tmp.Name())
+		_ = os.Remove(tmpName)
 		return 0, err
 	}
 	if err := os.Remove(jsonPath); err != nil {
