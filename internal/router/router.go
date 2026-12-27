@@ -531,6 +531,9 @@ func (r *Router) resolveForProjectLocked(requested, project string) (*Plan, erro
 	var matched []*config.AccountConfig
 	for i := range r.cfg.Accounts {
 		a := &r.cfg.Accounts[i]
+		if !a.Enabled {
+			continue
+		}
 		if a.ExposeMode == config.ExposePrefix {
 			continue
 		}

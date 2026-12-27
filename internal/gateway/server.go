@@ -1306,10 +1306,11 @@ func (s *Server) persistAccountMetadata(accountID string, models []string, label
 		return
 	}
 
-	nextAccounts := append([]config.AccountConfig(nil), s.cfg.Accounts...)
-	nextAccounts[idx] = acct
-	s.cfg.Accounts = nextAccounts
-	cfg := s.cfg
+	// Clone before mutating so readers holding the previous *config.Config
+	// pointer without s.mu do not race with this update.
+	cfg := config.Clone(s.cfg)
+	cfg.Accounts[idx] = acct
+	s.cfg = cfg
 	// Copy while the lock is held. Health checks for two accounts run at once,
 	// and each one saves; reading s.cfg again after this lock would race.
 	snap := config.Clone(cfg)

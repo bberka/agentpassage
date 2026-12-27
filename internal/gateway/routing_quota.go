@@ -75,7 +75,8 @@ func (s *Server) daemonQuota(ctx context.Context) (quota.Report, bool) {
 	return rep, true
 }
 
-// routingQuotaReport is the daemon's report when one was fetched, else local data.
+// routingQuotaReport is the daemon's report when one was fetched, else the
+// local provider/header cache without recomputing full usage summaries.
 func (s *Server) routingQuotaReport() quota.Report {
 	s.mu.RLock()
 	shared := s.remoteQuota
@@ -83,5 +84,5 @@ func (s *Server) routingQuotaReport() quota.Report {
 	if shared != nil {
 		return *shared
 	}
-	return s.quota.Report()
+	return s.quota.CachedReport()
 }

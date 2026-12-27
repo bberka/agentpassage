@@ -163,10 +163,14 @@ type modelActivity struct {
 
 // Tracker keeps the counts in limits.json, so a restart doesn't reset them.
 type Tracker struct {
-	mu       sync.Mutex
-	path     string
-	now      func() time.Time
-	activity map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
+	mu          sync.Mutex
+	path        string
+	now         func() time.Time
+	activity    map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
+	cached      map[string]*entry
+	cachedMod   time.Time
+	cachedSize  int64
+	cachedValid bool
 }
 
 func New(dataDir string) *Tracker {
@@ -264,11 +268,40 @@ func (t *Tracker) activeForLimitLocked(acct *config.AccountConfig, e *entry, che
 	return active, latestAct, inFlight
 }
 
+func cloneEntries(src map[string]*entry) map[string]*entry {
+	dst := make(map[string]*entry, len(src))
+	for k, e := range src {
+		if e != nil {
+			cp := *e
+			dst[k] = &cp
+		}
+	}
+	return dst
+}
+
 func (t *Tracker) load() (map[string]*entry, error) {
+	info, err := os.Stat(t.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.cached = map[string]*entry{}
+		t.cachedMod = time.Time{}
+		t.cachedSize = 0
+		t.cachedValid = true
+		return map[string]*entry{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.path, err)
+	}
+	if t.cachedValid && info.ModTime().Equal(t.cachedMod) && info.Size() == t.cachedSize {
+		return cloneEntries(t.cached), nil
+	}
 	entries := map[string]*entry{}
 	data, err := os.ReadFile(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return entries, nil
+		t.cached = map[string]*entry{}
+		t.cachedMod = time.Time{}
+		t.cachedSize = 0
+		t.cachedValid = true
+		return map[string]*entry{}, nil
 	}
 	if err == nil {
 		err = json.Unmarshal(data, &entries)
@@ -276,6 +309,10 @@ func (t *Tracker) load() (map[string]*entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", t.path, err)
 	}
+	t.cached = cloneEntries(entries)
+	t.cachedMod = info.ModTime()
+	t.cachedSize = info.Size()
+	t.cachedValid = true
 	return entries, nil
 }
 
@@ -296,7 +333,18 @@ func (t *Tracker) save(entries map[string]*entry) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), t.path)
+	if err := os.Rename(tmp.Name(), t.path); err != nil {
+		return err
+	}
+	if info, statErr := os.Stat(t.path); statErr == nil {
+		t.cached = cloneEntries(entries)
+		t.cachedMod = info.ModTime()
+		t.cachedSize = info.Size()
+		t.cachedValid = true
+	} else {
+		t.cachedValid = false
+	}
+	return nil
 }
 
 func midnight(t time.Time) time.Time {

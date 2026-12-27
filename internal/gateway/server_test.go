@@ -246,6 +246,7 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddAPIKey failed: %v", err)
 	}
+	srv.ApplyLoadedConfig(cfg)
 
 	// Client key works on /v1/models
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/models", nil)
