@@ -1,7 +1,6 @@
 package secrets
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -106,7 +105,7 @@ func TestRecoverFileRechecksAfterAcquiringLock(t *testing.T) {
 	var got map[string]string
 	var ok bool
 	go func() {
-		got, ok = st.recoverFile(errors.New("initial missing"))
+		got, ok = st.recoverFile()
 		close(done)
 	}()
 

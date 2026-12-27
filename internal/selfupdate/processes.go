@@ -201,12 +201,24 @@ type winProcessEntry struct {
 }
 
 func windowsOldProcessesScript(targetPath string) string {
-	dir := strings.ReplaceAll(filepath.Dir(targetPath), "'", "''")
-	base := strings.ReplaceAll(strings.TrimSuffix(filepath.Base(targetPath), filepath.Ext(targetPath)), "'", "''")
+	dir, file := splitWindowsPath(targetPath)
+	ext := ""
+	if dot := strings.LastIndexByte(file, '.'); dot >= 0 {
+		ext = file[dot:]
+	}
+	base := strings.ReplaceAll(strings.TrimSuffix(file, ext), "'", "''")
+	dir = strings.ReplaceAll(dir, "'", "''")
 	return fmt.Sprintf(
 		`$items = @(Get-CimInstance Win32_Process | Where-Object { ($_.Name -like '%s*.exe' -or $_.Name -like '%s*.exe.old' -or $_.Name -like '%s*.exe.old.*') -and $_.ExecutablePath -and ((Split-Path $_.ExecutablePath) -ieq '%s') } | ForEach-Object { [PSCustomObject]@{ ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath; CommandLine = $_.CommandLine; CreationDate = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' } } }); if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items -Compress }`,
 		base, base, base, dir,
 	)
+}
+
+func splitWindowsPath(p string) (dir, base string) {
+	if i := strings.LastIndexAny(p, `\/`); i >= 0 {
+		return p[:i], p[i+1:]
+	}
+	return ".", p
 }
 
 func findOldProcessesWindows(targetPath string, replacedAt time.Time, selfPID int) ([]ProcessInfo, error) {

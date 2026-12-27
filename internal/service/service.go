@@ -630,8 +630,17 @@ func RenderWindowsTaskXML(bin string, autoStart bool) string {
 func windowsGatewayStopScript(bin string) string {
 	// selfupdate may rename a running exe to apx.exe.old, apx.exe.old.<pid>,
 	// or apx.old.exe, so match all of those in the same folder.
-	base := strings.ReplaceAll(strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin)), "'", "''")
-	dir := strings.ReplaceAll(filepath.Dir(bin), "'", "''")
+	dir, file := bin, bin
+	if i := strings.LastIndexAny(bin, `\/`); i >= 0 {
+		dir, file = bin[:i], bin[i+1:]
+	} else {
+		dir = "."
+	}
+	if dot := strings.LastIndexByte(file, '.'); dot >= 0 {
+		file = file[:dot]
+	}
+	base := strings.ReplaceAll(file, "'", "''")
+	dir = strings.ReplaceAll(dir, "'", "''")
 	return fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { ($_.Name -like '%s*.exe' -or $_.Name -like '%s*.exe.old' -or $_.Name -like '%s*.exe.old.*') -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
 		base, base, base, dir)
 }
