@@ -234,7 +234,17 @@ func TestResumeIsDroppedAfterAnotherAccountOrFailure(t *testing.T) {
 	expect("cli-a", "one", false)
 	expect("cli-a", "two", true)
 	expect("cli-b", "three", false)
-	expect("cli-a", "four", false)
+	// Switching back resumes cli-a's session and sends only the missed turns.
+	got, err := send("cli-a", "four")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "resumed=sid-1;") || strings.Contains(got, "earlier") || strings.Contains(got, "three") && strings.Contains(got, "[User]\ntwo") || !strings.Contains(got, "[User]\nthree") || !strings.Contains(got, "[User]\nfour") {
+		t.Fatalf("switch-back delta = %q, want only missed turns three and four", got)
+	}
+	if strings.Contains(got, "[User]\none") || strings.Contains(got, "[User]\ntwo") {
+		t.Fatalf("switch-back delta replayed old turns: %q", got)
+	}
 	expect("cli-a", "five", true)
 	if _, err := send("cli-a", "FAIL"); err == nil {
 		t.Fatal("expected failure")

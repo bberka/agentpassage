@@ -629,18 +629,20 @@ func TestSessionReplaysHistoryAfterAnotherAccountAnswers(t *testing.T) {
 	expect(a, "one", "sess-1")
 	expect(a, "two", "sess-1")
 	expect(b, "three", "sess-1", "one", "two")
-	expect(a, "four", "sess-2", "one", "three")
-	expect(a, "five", "sess-2")
+	// Switching back to A replays only the turns A missed into its live session.
+	expect(a, "four", "sess-1", "three", "four")
+	expect(a, "five", "sess-1")
 
 	// A turn another account failed does not take the conversation from A.
 	if _, err := send(b, "conv-switch", "NEED_QUOTA"); err == nil {
 		t.Fatal("expected quota error")
 	}
-	expect(a, "six", "sess-2")
+	expect(a, "six", "sess-1")
 
-	// A turn answered by a different backend type also invalidates A's session.
+	// A turn answered by a different backend type leaves A's cursor behind, so
+	// the missed turn is sent as a delta into A's existing session.
 	backend.RecordAnswer("conv-switch", "some-http-account")
-	expect(a, "seven", "sess-3", "six")
+	expect(a, "seven", "sess-1")
 
 	// A failed turn drops the session, even without an account switch.
 	failed := errors.New("client gone")
@@ -649,11 +651,73 @@ func TestSessionReplaysHistoryAfterAnotherAccountAnswers(t *testing.T) {
 	if !errors.Is(err, failed) {
 		t.Fatalf("want callback error, got %v", err)
 	}
-	expect(a, "eight", "sess-4", "seven")
+	expect(a, "eight", "sess-2", "seven")
 
 	// Another conversation reusing the key starts a session of its own.
 	history = []backend.Message{{Role: "user", Content: "unrelated"}, {Role: "assistant", Content: "ok"}}
-	expect(a, "nine", "sess-5", "unrelated")
+	expect(a, "nine", "sess-3", "unrelated")
+}
+
+func TestSessionDeltaReplayMultiHopAndFallbacks(t *testing.T) {
+	dataDir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dataDir)
+	mgr := NewManager(dataDir, reg, nil, config.ToolActivityDrop)
+	defer mgr.Close()
+
+	account := func(name string) config.AccountConfig {
+		return config.AccountConfig{
+			ID: "delta-" + name, Name: name, Kind: config.KindACP, Backend: "agy", Enabled: true,
+			CustomCommand: []string{os.Args[0], "-test.run=TestHelperACPProcess"},
+			CustomEnv:     map[string]string{"APX_TEST_ACP_HELPER": "1", "APX_TEST_PROFILE": name},
+		}
+	}
+	a, b, c := account("a"), account("b"), account("c")
+	key := t.Name()
+
+	var history []backend.Message
+	send := func(acct config.AccountConfig, text string) string {
+		t.Helper()
+		history = append(history, backend.Message{Role: "user", Content: text})
+		resp, err := mgr.Complete(context.Background(), acct, backend.ChatRequest{Messages: append([]backend.Message(nil), history...), SessionKey: key})
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		history = append(history, backend.Message{Role: "assistant", Content: "ok"})
+		return resp.Content
+	}
+
+	send(a, "one")
+	send(a, "two")
+	send(b, "three")
+	send(c, "four")
+	got := send(a, "five")
+	if !strings.Contains(got, "|sess-1|") {
+		t.Fatalf("multi-hop switch-back did not resume A's session: %q", got)
+	}
+	for _, want := range []string{"[User]\nthree", "[User]\nfour", "[User]\nfive"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("multi-hop delta missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "[User]\none") || strings.Contains(got, "[User]\ntwo") {
+		t.Fatalf("multi-hop delta resent old turns: %q", got)
+	}
+
+	// An edited prefix forces a fresh session with full history replay.
+	send(b, "six")
+	history[0].Content = "one edited"
+	got = send(a, "seven")
+	if !strings.Contains(got, "|sess-2|") || !strings.Contains(got, "[User]\none edited") {
+		t.Fatalf("edited history did not fall back to a fresh session: %q", got)
+	}
+
+	// A delta larger than MaxReplayPromptBytes falls back to a fresh session.
+	send(b, "eight")
+	huge := strings.Repeat("x", backend.MaxReplayPromptBytes+1)
+	got = send(a, huge)
+	if strings.Contains(got, "|sess-2|") || !strings.Contains(got, huge) {
+		t.Fatalf("oversized delta did not fall back to a fresh session with full replay: %q", got)
+	}
 }
 
 func TestPartialReplyContinuesWithoutBreakingSessionReuse(t *testing.T) {

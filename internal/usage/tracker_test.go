@@ -201,6 +201,69 @@ func TestTokPerSecAggregation(t *testing.T) {
 	}
 }
 
+func TestSwitchedTurnTokenMetrics(t *testing.T) {
+	dir := t.TempDir()
+	trk := New(dir)
+	defer trk.Close()
+
+	now := time.Now()
+	// HTTP switch with zero cache reads: a classic cache drop.
+	trk.Record(Record{
+		Time: now.Add(-3 * time.Minute), Account: "opencode-go/b", Backend: "opencode-go", Model: "deepseek-chat",
+		Status: 200, PromptTokens: 9000, CompletionTokens: 100, CacheReadTokens: 0,
+		AccountSwitched: true, PrevAccount: "opencode-go/a",
+	})
+	// ACP/CLI switched turn whose later tool-loop calls still hit cache.
+	trk.Record(Record{
+		Time: now.Add(-2 * time.Minute), Account: "agy/b", Backend: "agy", Model: "gemini-4-neon",
+		Status: 200, PromptTokens: 30000, CompletionTokens: 400, CacheReadTokens: 29000,
+		AccountSwitched: true, PrevAccount: "agy/a",
+	})
+	// Unswitched request never counts toward switched token fields.
+	trk.Record(Record{
+		Time: now.Add(-1 * time.Minute), Account: "agy/b", Backend: "agy", Model: "gemini-4-neon",
+		Status: 200, PromptTokens: 10000, CompletionTokens: 100, CacheReadTokens: 9000,
+	})
+
+	reloaded := New(dir)
+	defer reloaded.Close()
+	sum := reloaded.SummaryAt(now)
+
+	if sum.AccountSwitches != 2 || sum.SwitchCacheDrops != 1 {
+		t.Fatalf("switches/drops = %d/%d, want 2/1", sum.AccountSwitches, sum.SwitchCacheDrops)
+	}
+	if sum.SwitchedPromptTokens != 39000 || sum.SwitchedCacheReadTokens != 29000 || sum.SwitchedUncachedTokens != 10000 {
+		t.Errorf("summary switched tokens = %d/%d/%d, want 39000/29000/10000", sum.SwitchedPromptTokens, sum.SwitchedCacheReadTokens, sum.SwitchedUncachedTokens)
+	}
+
+	check := func(name string, prompt, read, uncached int) {
+		t.Helper()
+		if prompt != 30000 || read != 29000 || uncached != 1000 {
+			t.Errorf("%s switched tokens = %d/%d/%d, want 30000/29000/1000", name, prompt, read, uncached)
+		}
+	}
+	var acctB *AccountUsage
+	for i := range sum.ByAccount {
+		if sum.ByAccount[i].Account == "agy/b" {
+			acctB = &sum.ByAccount[i]
+		}
+	}
+	if acctB == nil {
+		t.Fatal("ByAccount missing agy/b")
+	}
+	check("account agy/b", acctB.SwitchedPromptTokens, acctB.SwitchedCacheReadTokens, acctB.SwitchedUncachedTokens)
+	var model *ModelUsage
+	for i := range sum.ByModel {
+		if sum.ByModel[i].Model == "gemini-4-neon" {
+			model = &sum.ByModel[i]
+		}
+	}
+	if model == nil {
+		t.Fatal("ByModel missing gemini-4-neon")
+	}
+	check("model gemini-4-neon", model.SwitchedPromptTokens, model.SwitchedCacheReadTokens, model.SwitchedUncachedTokens)
+}
+
 func TestAccountSwitchCacheDropMetrics(t *testing.T) {
 	dir := t.TempDir()
 	trk := New(dir)

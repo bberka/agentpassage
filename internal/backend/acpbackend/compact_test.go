@@ -214,7 +214,7 @@ func TestTakeSessionKeepsSessionWithPendingIdleCompact(t *testing.T) {
 	w.sessions["stale"] = stale
 	w.sessions["pending"] = pending
 
-	w.takeSession(backend.ChatRequest{SessionKey: "other"}, "", false)
+	w.takeSession(backend.ChatRequest{SessionKey: "other"}, "", false, nil)
 
 	w.sessMu.Lock()
 	defer w.sessMu.Unlock()
