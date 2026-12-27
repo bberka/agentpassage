@@ -506,3 +506,90 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 		t.Fatalf("expected 1 read_file tool call, got %+v", gotCalls)
 	}
 }
+
+func TestStaleDisconnectDoesNotFailReplacementClientTurns(t *testing.T) {
+	mgr := NewManager(t.TempDir(), nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", mgr.ServeWS)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Connect first extension client.
+	ext1 := dialTestWS(t, srv.URL+"/ws")
+	defer ext1.conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for mgr.activeClient() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if mgr.activeClient() == nil {
+		t.Fatal("first client did not register")
+	}
+
+	// Register a pending turn owned by the replacement client before ext1's defer runs.
+	ts := &turnStream{ch: make(chan wireEnvelope, 4), doneCh: make(chan wireEnvelope, 1)}
+	mgr.turnsMu.Lock()
+	mgr.turns["turn-new"] = ts
+	mgr.turnsMu.Unlock()
+
+	// Connect second client; this closes ext1 and triggers ext1's ServeWS defer.
+	ext2 := dialTestWS(t, srv.URL+"/ws")
+	defer ext2.conn.Close()
+	c1 := mgr.activeClient()
+	deadline = time.Now().Add(2 * time.Second)
+	for mgr.activeClient() == c1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Give ext1's ServeWS defer time to finish.
+	time.Sleep(50 * time.Millisecond)
+	mgr.turnsMu.Lock()
+	_, stillPending := mgr.turns["turn-new"]
+	mgr.turnsMu.Unlock()
+	if !stillPending {
+		t.Fatal("stale client disconnect cleared replacement client's pending turn")
+	}
+	select {
+	case ev := <-ts.doneCh:
+		t.Fatalf("unexpected terminal event on replacement turn: %+v", ev)
+	default:
+	}
+}
+
+func TestTerminalEventDeliveredWhenDeltaBufferFull(t *testing.T) {
+	mgr := NewManager(t.TempDir(), nil)
+	ec := &extClient{}
+	ts := &turnStream{ch: make(chan wireEnvelope, 128), doneCh: make(chan wireEnvelope, 1)}
+	mgr.turnsMu.Lock()
+	mgr.turns["t-full"] = ts
+	mgr.turnsMu.Unlock()
+
+	for i := range 150 {
+		mgr.handleWireMessage(ec, wireEnvelope{Type: "stream_delta", TurnID: "t-full", Delta: fmt.Sprintf("d%d", i)})
+	}
+	mgr.handleWireMessage(ec, wireEnvelope{Type: "turn_done", TurnID: "t-full", Text: "final"})
+
+	select {
+	case ev := <-ts.doneCh:
+		if ev.Type != "turn_done" || ev.Text != "final" {
+			t.Fatalf("got terminal event %+v, want turn_done final", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("turn_done was dropped when delta buffer was full")
+	}
+
+	// Also verify turn_error via failAllPending.
+	ts2 := &turnStream{ch: make(chan wireEnvelope, 1), doneCh: make(chan wireEnvelope, 1)}
+	ts2.ch <- wireEnvelope{Type: "stream_delta", TurnID: "t-err", Delta: "fill"}
+	mgr.turnsMu.Lock()
+	mgr.turns["t-err"] = ts2
+	mgr.turnsMu.Unlock()
+	mgr.failAllPending("disconnected")
+	select {
+	case ev := <-ts2.doneCh:
+		if ev.Type != "turn_error" || ev.ErrorCode != "disconnected" {
+			t.Fatalf("got terminal event %+v, want turn_error disconnected", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("failAllPending dropped turn_error when delta buffer was full")
+	}
+}

@@ -635,7 +635,7 @@ func (c *Client) Stream(ctx context.Context, acct config.AccountConfig, apiKey s
 	var assistantText strings.Builder
 	var hasToolCalls bool
 	wrappedCB := cb
-	if req.SessionKey != "" {
+	if req.SessionKey != "" && c.idleCompactEnabled() {
 		wrappedCB = func(chunk backend.StreamChunk) error {
 			if chunk.Delta != "" {
 				assistantText.WriteString(chunk.Delta)
@@ -963,6 +963,10 @@ func (c *Client) streamAnthropic(ctx context.Context, acct config.AccountConfig,
 	inTool := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			eventName = ""
+			continue
+		}
 		if after, ok := strings.CutPrefix(line, "event:"); ok {
 			eventName = strings.TrimSpace(after)
 			continue

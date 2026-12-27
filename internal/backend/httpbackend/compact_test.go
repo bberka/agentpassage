@@ -208,3 +208,39 @@ func TestIdleCompactSummarizesPrefixAndReusesOnNextTurn(t *testing.T) {
 		t.Fatalf("turn 2 body did not reuse idle summary: len=%d", len(turn2Body))
 	}
 }
+
+func TestScheduleIdleCompactCancelsSupersededInFlight(t *testing.T) {
+	c := New()
+	defer c.Close()
+	c.SetAutoCompactIdle(time.Hour)
+	if !c.idleCompactEnabled() {
+		t.Fatal("expected idleCompactEnabled to be true")
+	}
+
+	var cancelled atomic.Bool
+	key := "sess-1|acct-1"
+	c.compact.mu.Lock()
+	c.compact.idle = map[string]*idleCompactEntry{
+		key: {
+			done:   make(chan struct{}),
+			cancel: func() { cancelled.Store(true) },
+		},
+	}
+	c.compact.mu.Unlock()
+
+	acct := config.AccountConfig{ID: "acct-1"}
+	big := strings.Repeat("x", 36000)
+	req := backend.ChatRequest{
+		SessionKey: "sess-1",
+		Messages:   []backend.Message{{Role: "user", Content: big}},
+	}
+	c.scheduleIdleCompact(acct, "", req, req, "reply", false)
+	if !cancelled.Load() {
+		t.Fatal("expected superseded in-flight idle compaction to be cancelled")
+	}
+
+	c.SetAutoCompactIdle(0)
+	if c.idleCompactEnabled() {
+		t.Fatal("expected idleCompactEnabled to be false when idle delay is 0")
+	}
+}

@@ -68,7 +68,15 @@ type wireEnvelope struct {
 }
 
 type turnStream struct {
-	ch chan wireEnvelope
+	ch     chan wireEnvelope
+	doneCh chan wireEnvelope
+}
+
+func (ts *turnStream) sendTerminal(ev wireEnvelope) {
+	select {
+	case ts.doneCh <- ev:
+	default:
+	}
 }
 
 type rpcWaiter struct {
@@ -211,11 +219,14 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 		close(stopPing)
 		_ = conn.Close()
 		m.mu.Lock()
-		if m.client == ec {
+		wasActive := m.client == ec
+		if wasActive {
 			m.client = nil
 		}
 		m.mu.Unlock()
-		m.failAllPending("browser extension disconnected")
+		if wasActive {
+			m.failAllPending("browser extension disconnected")
+		}
 		if m.logs != nil {
 			m.logs.Info("webchat", "browser extension disconnected")
 		}
@@ -272,7 +283,7 @@ func (m *Manager) handleWireMessage(ec *extClient, env wireEnvelope) {
 			}
 		}
 
-	case "stream_delta", "turn_done", "turn_error":
+	case "stream_delta":
 		m.turnsMu.Lock()
 		ts := m.turns[env.TurnID]
 		m.turnsMu.Unlock()
@@ -281,6 +292,14 @@ func (m *Manager) handleWireMessage(ec *extClient, env wireEnvelope) {
 			case ts.ch <- env:
 			default:
 			}
+		}
+
+	case "turn_done", "turn_error":
+		m.turnsMu.Lock()
+		ts := m.turns[env.TurnID]
+		m.turnsMu.Unlock()
+		if ts != nil {
+			ts.sendTerminal(env)
 		}
 
 	case "forget_thread":
@@ -307,10 +326,7 @@ func (m *Manager) failAllPending(reason string) {
 	m.turnsMu.Lock()
 	defer m.turnsMu.Unlock()
 	for id, ts := range m.turns {
-		select {
-		case ts.ch <- wireEnvelope{Type: "turn_error", TurnID: id, ErrorCode: "disconnected", Error: reason}:
-		default:
-		}
+		ts.sendTerminal(wireEnvelope{Type: "turn_error", TurnID: id, ErrorCode: "disconnected", Error: reason})
 		delete(m.turns, id)
 	}
 	for id, w := range m.rpcs {
@@ -707,7 +723,10 @@ func (m *Manager) runRawTurn(
 	reqEnv wireEnvelope,
 	onDelta func(string) error,
 ) (wireEnvelope, error) {
-	ts := &turnStream{ch: make(chan wireEnvelope, 128)}
+	ts := &turnStream{
+		ch:     make(chan wireEnvelope, 128),
+		doneCh: make(chan wireEnvelope, 1),
+	}
 	m.turnsMu.Lock()
 	m.turns[reqEnv.TurnID] = ts
 	m.turnsMu.Unlock()
@@ -742,6 +761,34 @@ func (m *Manager) runRawTurn(
 			})
 			_ = ec.conn.WriteText(cancelMsg)
 			return wireEnvelope{}, ctx.Err()
+
+		case ev := <-ts.doneCh:
+			for {
+				select {
+				case d := <-ts.ch:
+					if d.Type == "stream_delta" && d.Delta != "" {
+						accumulated.WriteString(d.Delta)
+						if onDelta != nil {
+							if err := onDelta(d.Delta); err != nil {
+								return wireEnvelope{}, err
+							}
+						}
+					}
+				default:
+					if ev.Type == "turn_done" {
+						if ev.Text != "" && accumulated.Len() == 0 && onDelta != nil {
+							if err := onDelta(ev.Text); err != nil {
+								return wireEnvelope{}, err
+							}
+						}
+						if ev.Text == "" {
+							ev.Text = accumulated.String()
+						}
+						return ev, nil
+					}
+					return wireEnvelope{}, classifyTurnError(ev.ErrorCode, ev.Error)
+				}
+			}
 
 		case ev := <-ts.ch:
 			switch ev.Type {

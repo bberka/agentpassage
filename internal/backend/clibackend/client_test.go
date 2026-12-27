@@ -47,6 +47,8 @@ func TestHelperCLIProcess(t *testing.T) {
 			fmt.Printf(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"tick"}}}` + "\n")
 			time.Sleep(10 * time.Millisecond)
 		}
+	case "toolong":
+		fmt.Println(strings.Repeat("a", 9*1024*1024))
 	}
 	os.Exit(0)
 }
@@ -240,4 +242,37 @@ func TestResumeIsDroppedAfterAnotherAccountOrFailure(t *testing.T) {
 		t.Fatal("expected failure")
 	}
 	expect("cli-a", "six", false)
+}
+
+func TestCappedBufferAndScannerErr(t *testing.T) {
+	b := &cappedBuffer{limit: 8}
+	n, err := b.Write([]byte("0123456789abcdef"))
+	if err != nil || n != 16 {
+		t.Fatalf("Write = %d, %v; want 16, nil", n, err)
+	}
+	if _, err := b.Write([]byte("more")); err != nil {
+		t.Fatalf("second Write error: %v", err)
+	}
+	got := b.String()
+	if !strings.HasPrefix(got, "01234567") || !strings.Contains(got, "stderr truncated") {
+		t.Fatalf("unexpected cappedBuffer output: %q", got)
+	}
+
+	dir := t.TempDir()
+	reg, _ := descriptors.LoadRegistry(dir)
+	mgr := NewManager(dir, reg, nil)
+	err = mgr.Stream(context.Background(), config.AccountConfig{
+		ID:             "cli-toolong",
+		Name:           "toolong",
+		Kind:           config.KindCLI,
+		Backend:        "claude",
+		UseHostProfile: true,
+		CustomCommand:  []string{os.Args[0], "-test.run=TestHelperCLIProcess", "--", "{prompt}"},
+		CustomEnv:      map[string]string{"APX_TEST_CLI_MODE": "toolong"},
+	}, backend.ChatRequest{
+		Messages: []backend.Message{{Role: "user", Content: "hi"}},
+	}, func(backend.StreamChunk) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("expected scanner token too long error, got %v", err)
+	}
 }
