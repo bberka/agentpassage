@@ -286,6 +286,7 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 
 	// Disabled key rejected with 401
 	cfg.FindAPIKey("laptop").Disabled = true
+	srv.ApplyLoadedConfig(cfg)
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+clientKey.Key)
 	res, err = http.DefaultClient.Do(req)
