@@ -822,6 +822,8 @@ if (qs.get('key')) {
 let apiKey = sessionStorage.getItem('apx_key') || '';
 let chartMode = '24h';
 let periodMode = 'all';
+let loadedPeriodMode = 'all';
+let usageFetchSeq = 0;
 let autoRefresh = true;
 let lastUsage = null;
 let lastState = null;
@@ -1014,9 +1016,11 @@ function setRefreshing(active) {
 async function fetchData({ replace = false } = {}) {
   if (!apiKey) { showAuth(); return; }
   if (pendingRefresh && !replace) return;
+  const requestSeq = ++usageFetchSeq;
   pendingRefresh?.abort();
   const request = new AbortController();
   pendingRefresh = request;
+  const stale = () => request.signal.aborted || requestSeq !== usageFetchSeq;
   const requestOptions = { headers: { 'Authorization': 'Bearer ' + apiKey }, signal: request.signal };
   const period = periodMode;
   $('unlockBtn').disabled = true;
@@ -1027,14 +1031,14 @@ async function fetchData({ replace = false } = {}) {
     if (!lastState) {
       // Verify the key with a single request first so a typo doesn't burn 4 rate-limit attempts at once.
       sRes = await fetch('/admin/state', requestOptions);
-      if (request.signal.aborted) return;
+      if (stale()) return;
       if (sRes.status === 401 || sRes.status === 403) {
         lockDashboard(sRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
         return;
       }
       if (sRes.status === 429) {
         const msg = await readErrorMessage(sRes, 'Too many failed API key attempts. Please wait and try again.');
-        if (!request.signal.aborted) showAuth(msg);
+        if (!stale()) showAuth(msg);
         return;
       }
       if (!sRes.ok) {
@@ -1048,14 +1052,14 @@ async function fetchData({ replace = false } = {}) {
       fetch('/admin/health', requestOptions),
       fetch('/admin/quota', requestOptions),
     ]);
-    if (request.signal.aborted) return;
+    if (stale()) return;
     if (uRes.status === 401 || stateRes.status === 401 || uRes.status === 403 || stateRes.status === 403) {
       lockDashboard(uRes.status === 403 || stateRes.status === 403 ? 'Admin or dashboard API key required.' : 'Invalid API key.');
       return;
     }
     if (uRes.status === 429 || stateRes.status === 429) {
       const msg = await readErrorMessage(uRes.status === 429 ? uRes : stateRes, 'Too many failed API key attempts. Please wait and try again.');
-      if (!request.signal.aborted) showFetchError(msg);
+      if (!stale()) showFetchError(msg);
       return;
     }
     if (!uRes.ok || !stateRes.ok) {
@@ -1065,7 +1069,8 @@ async function fetchData({ replace = false } = {}) {
     const [usage, state, health, quota] = await Promise.all([
       uRes.json(), stateRes.json(), hRes.ok ? hRes.json() : null, qRes.ok ? qRes.json() : null,
     ]);
-    if (request.signal.aborted) return;
+    if (stale()) return;
+    loadedPeriodMode = period;
     lastUsage = usage;
     lastState = state;
     lastHealth = health;
@@ -1076,7 +1081,7 @@ async function fetchData({ replace = false } = {}) {
     render();
     updateConnectionStatus();
   } catch (_) {
-    if (!request.signal.aborted) showFetchError('Could not reach daemon.');
+    if (!stale()) showFetchError('Could not reach daemon.');
   } finally {
     if (pendingRefresh === request) {
       pendingRefresh = null;
@@ -1388,7 +1393,7 @@ function render() {
   renderSwitchSummary(u);
 
   const periodLabels = { all: 'All time', '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days', '30d': 'Last 30 days' };
-  $('pageSub').textContent = (periodLabels[periodMode] || 'All time') + ' · Traffic, cache efficiency, account limits, and failover signals.';
+  $('pageSub').textContent = (periodLabels[loadedPeriodMode] || 'All time') + ' · Traffic, cache efficiency, account limits, and failover signals.';
 
   // KPIs
   $('kReq').textContent = fmtNum(u.total_requests);
