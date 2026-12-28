@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,5 +96,65 @@ func TestLoginCheckRechecksByItselfAndReportsRestoredLogins(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("restored hook was not called")
+	}
+}
+
+// A slow check from before a newer check or config reload must not overwrite
+// the newer result or fire a restoration callback for the stale state.
+func TestStaleLoginCheckResultIsDiscarded(t *testing.T) {
+	m := NewManager([]config.AccountConfig{
+		{ID: "agy-a", Name: "a", Backend: "agy", Kind: config.KindACP, Enabled: true, MaxConcurrency: 1},
+	})
+	var call atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	m.SetLoginCheck(func([]config.AccountConfig) map[string]string {
+		switch call.Add(1) {
+		case 1:
+			return map[string]string{}
+		case 2:
+			entered <- struct{}{}
+			<-release
+			return map[string]string{} // stale check says the login is fine
+		default:
+			return map[string]string{"agy-a": "new failure"}
+		}
+	})
+	restored := make(chan string, 1)
+	m.SetLoginRestoredHook(func(a config.AccountConfig) { restored <- a.ID })
+
+	slowDone := make(chan struct{})
+	go func() {
+		defer close(slowDone)
+		m.RefreshLogins()
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow login check did not start")
+	}
+
+	// A newer check runs and records a real failure while the slow one blocks.
+	m.RefreshLogins()
+	close(release)
+	select {
+	case <-slowDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow login check did not finish")
+	}
+
+	var got AccountSnapshot
+	for _, s := range m.Snapshots() {
+		if s.ID == "agy-a" {
+			got = s
+		}
+	}
+	if got.State != StateLoginNeeded || got.LastError != "new failure" {
+		t.Fatalf("state = %v / %q, want login needed with new failure", got.State, got.LastError)
+	}
+	select {
+	case id := <-restored:
+		t.Fatalf("stale check fired restored hook for %q", id)
+	default:
 	}
 }

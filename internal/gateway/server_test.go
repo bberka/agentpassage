@@ -246,6 +246,7 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddAPIKey failed: %v", err)
 	}
+	srv.ApplyLoadedConfig(cfg)
 
 	// Client key works on /v1/models
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/models", nil)
@@ -285,6 +286,7 @@ func TestGatewayOpenAIAndAnthropicEndpoints(t *testing.T) {
 
 	// Disabled key rejected with 401
 	cfg.FindAPIKey("laptop").Disabled = true
+	srv.ApplyLoadedConfig(cfg)
 	req, _ = http.NewRequest("GET", ts.URL+"/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+clientKey.Key)
 	res, err = http.DefaultClient.Do(req)

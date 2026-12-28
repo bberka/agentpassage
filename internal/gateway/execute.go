@@ -74,7 +74,8 @@ func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time)
 		used := make(map[string]float64, len(req.CandidateIDs))
 		var resets map[string]time.Time
 		var out map[string]time.Time
-		for _, aq := range s.routingQuotaReport().Accounts {
+		rep := s.routingQuotaReport()
+		for _, aq := range rep.Accounts {
 			if !candidate[aq.AccountID] {
 				continue
 			}
@@ -99,7 +100,7 @@ func (s *Server) enrichPoolSelectRequest(req *pool.SelectRequest, now time.Time)
 		req.QuotaResetsAt = resets
 		req.QuotaExhausted = out
 		if s.limits != nil {
-			req.LimitReached = s.limitBlocks(cfg, req.CandidateIDs, req.UpstreamModel, now)
+			req.LimitReached = s.limitBlocks(cfg, rep, req.CandidateIDs, req.UpstreamModel, now)
 		}
 	}
 

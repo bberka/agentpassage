@@ -96,11 +96,12 @@ type Manager struct {
 	now             func() time.Time
 	accounts        map[string]*config.AccountConfig
 	states          map[string]*runtimeState
-	stickyMap       map[string]string // sessionKey -> accountID
+	stickyMap       map[string]sessionPin // sessionKey -> accountID + timestamp
 	sessionPins     map[string]sessionPin
 	rrCursor        map[string]int // ruleKey -> round-robin index
 	onAutoDisable   func(accountID, reason string)
 	loginCheck      func([]config.AccountConfig) map[string]string
+	loginCheckGen   uint64
 	lastLoginCheck  time.Time
 	onLoginRestored func(acct config.AccountConfig)
 	selectEnricher  SelectEnricher
@@ -118,7 +119,7 @@ func NewManager(accounts []config.AccountConfig) *Manager {
 		now:         time.Now,
 		accounts:    make(map[string]*config.AccountConfig),
 		states:      make(map[string]*runtimeState),
-		stickyMap:   make(map[string]string),
+		stickyMap:   make(map[string]sessionPin),
 		sessionPins: make(map[string]sessionPin),
 		rrCursor:    make(map[string]int),
 		order:       make(map[string]int),
@@ -150,7 +151,6 @@ func (m *Manager) SetSelectEnricher(fn SelectEnricher) {
 // SyncAccounts updates account configs while preserving live health counters.
 func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	seen := make(map[string]bool, len(accounts))
 	for i := range accounts {
 		a := accounts[i]
@@ -189,7 +189,9 @@ func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 			delete(m.states, id)
 		}
 	}
-	m.applyLoginCheckLocked()
+	m.loginCheckGen++
+	m.mu.Unlock()
+	m.runLoginCheck(true)
 }
 
 func (m *Manager) pruneTimestampsLocked(st *runtimeState, now time.Time) (hourCount, dayCount int) {
@@ -329,6 +331,41 @@ func sessionPinKey(sessionKey, backendID string) string {
 	return sessionKey + "\x00" + backendID
 }
 
+// setBoundedPinLocked records key -> accountID with timestamp now. When
+// inserting a new key at capacity, it first prunes expired entries and then
+// evicts the oldest remaining entry if still at capacity.
+func setBoundedPinLocked(pins map[string]sessionPin, key, accountID string, now time.Time) {
+	if _, exists := pins[key]; !exists && len(pins) >= maxSessionPins {
+		for k, p := range pins {
+			if now.Sub(p.at) > sessionPinTTL {
+				delete(pins, k)
+			}
+		}
+		if len(pins) >= maxSessionPins {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, p := range pins {
+				if oldestKey == "" || p.at.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = p.at
+				}
+			}
+			if oldestKey != "" {
+				delete(pins, oldestKey)
+			}
+		}
+	}
+	pins[key] = sessionPin{accountID: accountID, at: now}
+}
+
+func getBoundedPinLocked(pins map[string]sessionPin, key string, now time.Time) (string, bool) {
+	p, ok := pins[key]
+	if !ok || now.Sub(p.at) > sessionPinTTL {
+		return "", false
+	}
+	return p.accountID, true
+}
+
 // PinSession records that sessionKey's conversation ran on accountID, so later
 // requests in it stay on that account. Empty session keys are ignored.
 func (m *Manager) PinSession(sessionKey, accountID string) {
@@ -341,15 +378,7 @@ func (m *Manager) PinSession(sessionKey, accountID string) {
 	if !ok {
 		return
 	}
-	now := m.now()
-	if len(m.sessionPins) >= maxSessionPins {
-		for k, p := range m.sessionPins {
-			if now.Sub(p.at) > sessionPinTTL {
-				delete(m.sessionPins, k)
-			}
-		}
-	}
-	m.sessionPins[sessionPinKey(sessionKey, a.Backend)] = sessionPin{accountID: accountID, at: now}
+	setBoundedPinLocked(m.sessionPins, sessionPinKey(sessionKey, a.Backend), accountID, m.now())
 }
 
 // pinnedLocked returns the candidate account sessionKey's conversation last
@@ -524,8 +553,8 @@ func (m *Manager) selectLocked(req SelectRequest, now time.Time, mutate bool, no
 
 	if out.chosen != nil {
 		// An existing conversation stays on its account to keep its context.
-		if mutate && strategy == config.StrategySticky && req.SessionKey != "" {
-			m.stickyMap[req.SessionKey] = out.chosen.ID
+		if mutate && req.SessionKey != "" && (strategy == config.StrategySticky || strategy == config.StrategyRoundRobin) {
+			setBoundedPinLocked(m.stickyMap, req.SessionKey, out.chosen.ID, now)
 		}
 		return out
 	}
@@ -779,7 +808,7 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 
 	case config.StrategyRoundRobin:
 		if req.SessionKey != "" {
-			if pinnedID, ok := m.stickyMap[req.SessionKey]; ok {
+			if pinnedID, ok := getBoundedPinLocked(m.stickyMap, req.SessionKey, now); ok {
 				for _, a := range eligible {
 					if a.ID == pinnedID {
 						chosen = a
@@ -794,10 +823,10 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 			chosen = eligible[idx]
 			if commit {
 				m.rrCursor[key] = idx + 1
-				if req.SessionKey != "" {
-					m.stickyMap[req.SessionKey] = chosen.ID
-				}
 			}
+		}
+		if commit && req.SessionKey != "" {
+			setBoundedPinLocked(m.stickyMap, req.SessionKey, chosen.ID, now)
 		}
 
 	case config.StrategyLeastBusy:
@@ -812,7 +841,7 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 
 	default: // StrategySticky (primary-first on new/fallback sessions, never LRU-alternating)
 		if req.SessionKey != "" {
-			if pinnedID, ok := m.stickyMap[req.SessionKey]; ok {
+			if pinnedID, ok := getBoundedPinLocked(m.stickyMap, req.SessionKey, now); ok {
 				for _, a := range eligible {
 					if a.ID == pinnedID {
 						chosen = a
@@ -828,7 +857,7 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 			}
 		}
 		if commit && req.SessionKey != "" {
-			m.stickyMap[req.SessionKey] = chosen.ID
+			setBoundedPinLocked(m.stickyMap, req.SessionKey, chosen.ID, now)
 		}
 	}
 	return chosen, chosenResetAt
@@ -1044,12 +1073,10 @@ func (m *Manager) ClearHealth(accountID string) {
 }
 
 func (m *Manager) Snapshots() []AccountSnapshot {
+	m.runLoginCheck(false)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	if m.loginCheck != nil && now.Sub(m.lastLoginCheck) >= loginRecheckEvery {
-		m.applyLoginCheckLocked()
-	}
 	out := make([]AccountSnapshot, 0, len(m.accounts))
 	for id, a := range m.accounts {
 		st := m.states[id]
@@ -1133,20 +1160,25 @@ func firstNonEmptyStr(vals ...string) string {
 // applies it now. Such accounts show as needing a login and are not routed to.
 func (m *Manager) SetLoginCheck(fn func([]config.AccountConfig) map[string]string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.loginCheck = fn
-	m.applyLoginCheckLocked()
+	m.loginCheckGen++
+	m.mu.Unlock()
+	m.runLoginCheck(true)
 }
 
 // RefreshLogins re-runs the login check, for example after a sign-in.
 func (m *Manager) RefreshLogins() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.applyLoginCheckLocked()
+	m.runLoginCheck(true)
 }
 
-func (m *Manager) applyLoginCheckLocked() {
-	if m.loginCheck == nil {
+// runLoginCheck executes m.loginCheck outside m.mu so profile/disk I/O never
+// blocks concurrent Acquire, RecordSuccess, or RecordError calls.
+func (m *Manager) runLoginCheck(force bool) {
+	m.mu.Lock()
+	fn := m.loginCheck
+	nowFn := m.now
+	if fn == nil || (!force && nowFn().Sub(m.lastLoginCheck) < loginRecheckEvery) {
+		m.mu.Unlock()
 		return
 	}
 	accts := make([]config.AccountConfig, 0, len(m.accounts))
@@ -1155,8 +1187,19 @@ func (m *Manager) applyLoginCheckLocked() {
 	}
 	// Config order is what decides which of two duplicates keeps the account.
 	sort.SliceStable(accts, func(i, j int) bool { return m.order[accts[i].ID] < m.order[accts[j].ID] })
-	issues := m.loginCheck(accts)
-	m.lastLoginCheck = m.now()
+	m.loginCheckGen++
+	gen := m.loginCheckGen
+	m.mu.Unlock()
+
+	issues := fn(accts)
+	checkedAt := nowFn()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loginCheck == nil || gen != m.loginCheckGen {
+		return
+	}
+	m.lastLoginCheck = checkedAt
 	for id, st := range m.states {
 		prev := st.loginIssue
 		st.loginIssue = issues[id]

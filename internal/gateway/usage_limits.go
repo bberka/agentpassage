@@ -47,8 +47,8 @@ func (s *Server) warnLimits(err error) {
 }
 
 // limitBlocks returns the candidate accounts that a usage limit keeps unused.
-func (s *Server) limitBlocks(cfg *config.Config, candidateIDs []string, upstreamModel string, now time.Time) map[string]pool.LimitBlock {
-	s.observeLimits(s.routingQuotaReport())
+func (s *Server) limitBlocks(cfg *config.Config, rep quota.Report, candidateIDs []string, upstreamModel string, now time.Time) map[string]pool.LimitBlock {
+	s.observeLimits(rep)
 	list, err := s.limits.Statuses(cfg, now)
 	if err != nil {
 		s.warnLimits(err)

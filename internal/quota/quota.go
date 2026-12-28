@@ -656,14 +656,24 @@ func keepStaleQuota(prev, cur AccountQuota, now time.Time) AccountQuota {
 
 // Report returns the merged subscription limits + local rolling usage for all enabled accounts.
 func (f *Fetcher) Report() Report {
+	return f.report(true)
+}
+
+// CachedReport returns the cached provider and HTTP header quota limits for all
+// enabled accounts without computing local rolling usage summaries.
+func (f *Fetcher) CachedReport() Report {
+	return f.report(false)
+}
+
+func (f *Fetcher) report(includeUsage bool) Report {
 	accts := f.getAccounts()
-	var sum usage.Summary
-	if f.getUsage != nil {
-		sum = f.getUsage()
-	}
-	usageByKey := make(map[string]usage.AccountUsage, len(sum.ByAccount))
-	for _, u := range sum.ByAccount {
-		usageByKey[u.Account] = u
+	var usageByKey map[string]usage.AccountUsage
+	if includeUsage && f.getUsage != nil {
+		sum := f.getUsage()
+		usageByKey = make(map[string]usage.AccountUsage, len(sum.ByAccount))
+		for _, u := range sum.ByAccount {
+			usageByKey[u.Account] = u
+		}
 	}
 
 	f.mu.RLock()

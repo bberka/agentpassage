@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -163,10 +164,13 @@ type modelActivity struct {
 
 // Tracker keeps the counts in limits.json, so a restart doesn't reset them.
 type Tracker struct {
-	mu       sync.Mutex
-	path     string
-	now      func() time.Time
-	activity map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
+	mu          sync.Mutex
+	path        string
+	now         func() time.Time
+	activity    map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
+	cached      map[string]*entry
+	cachedInfo  os.FileInfo
+	cachedValid bool
 }
 
 func New(dataDir string) *Tracker {
@@ -264,18 +268,50 @@ func (t *Tracker) activeForLimitLocked(acct *config.AccountConfig, e *entry, che
 	return active, latestAct, inFlight
 }
 
-func (t *Tracker) load() (map[string]*entry, error) {
-	entries := map[string]*entry{}
-	data, err := os.ReadFile(t.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return entries, nil
+func cloneEntries(src map[string]*entry) map[string]*entry {
+	dst := make(map[string]*entry, len(src))
+	for k, e := range src {
+		if e != nil {
+			cp := *e
+			dst[k] = &cp
+		}
 	}
+	return dst
+}
+
+func (t *Tracker) load() (map[string]*entry, error) {
+	f, err := os.Open(t.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.cached = map[string]*entry{}
+		t.cachedInfo = nil
+		t.cachedValid = true
+		return map[string]*entry{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.path, err)
+	}
+	if t.cachedValid && t.cachedInfo != nil &&
+		info.Size() == t.cachedInfo.Size() &&
+		info.ModTime().Equal(t.cachedInfo.ModTime()) &&
+		os.SameFile(t.cachedInfo, info) {
+		return cloneEntries(t.cached), nil
+	}
+	entries := map[string]*entry{}
+	data, err := io.ReadAll(f)
 	if err == nil {
 		err = json.Unmarshal(data, &entries)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", t.path, err)
 	}
+	t.cached = cloneEntries(entries)
+	t.cachedInfo = info
+	t.cachedValid = true
 	return entries, nil
 }
 
@@ -296,7 +332,13 @@ func (t *Tracker) save(entries map[string]*entry) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), t.path)
+	if err := os.Rename(tmp.Name(), t.path); err != nil {
+		return err
+	}
+	t.cached = nil
+	t.cachedInfo = nil
+	t.cachedValid = false
+	return nil
 }
 
 func midnight(t time.Time) time.Time {
