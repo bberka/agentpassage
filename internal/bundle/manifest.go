@@ -13,7 +13,7 @@ import (
 
 // ValidSections lists the logical top-level sections that may appear in a
 // bundle manifest.
-var ValidSections = []string{"data", "home", "profiles"}
+var ValidSections = []string{"docs", "skills", "mcp", "config", "secrets", "logins", "sessions", "usage"}
 
 // SourceInfo describes where a bundle was exported from without storing
 // machine-specific user or home directory details.
@@ -149,7 +149,7 @@ func (m *Manifest) Validate() error {
 		if seenLinks[s.Link] {
 			return fmt.Errorf("%w: duplicate symlink %q", ErrInvalidBundle, s.Link)
 		}
-		if seenFiles[s.Link] {
+		if seenFiles[s.Link] && !(s.DereferencedFrom == s.Link && s.Target == s.Link) {
 			return fmt.Errorf("%w: symlink %q collides with file path", ErrInvalidBundle, s.Link)
 		}
 		seenLinks[s.Link] = true

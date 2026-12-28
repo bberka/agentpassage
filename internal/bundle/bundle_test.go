@@ -40,13 +40,13 @@ func testBundle() *Bundle {
 			Arch:        "amd64",
 			DataDirKind: "xdg",
 		},
-		Sections: []string{"data", "home"},
+		Sections: []string{"config", "usage"},
 		Files: []FileEntry{
-			testFileEntry("data/config.toml", "data", 0o600, dataFile),
-			testFileEntry("home/settings.json", "home", 0o644, homeFile),
+			testFileEntry("config/config.toml", "config", 0o600, dataFile),
+			testFileEntry("usage/settings.json", "usage", 0o644, homeFile),
 		},
 		Symlinks: []SymlinkEntry{
-			{Link: "home/current", Target: "home/settings.json", DereferencedFrom: "home/link"},
+			{Link: "usage/current", Target: "usage/settings.json", DereferencedFrom: "usage/link"},
 		},
 		MachinePaths: []MachinePath{
 			{Field: "data_dir", Account: "default", Value: "/home/someone/.local/share/agentpassage", Note: "rewrite on import"},
@@ -59,8 +59,8 @@ func testBundle() *Bundle {
 	return &Bundle{
 		Manifest: m,
 		Files: map[string][]byte{
-			"data/config.toml":   dataFile,
-			"home/settings.json": homeFile,
+			"config/config.toml":  dataFile,
+			"usage/settings.json": homeFile,
 		},
 	}
 }
@@ -157,7 +157,7 @@ func TestRoundTripEncodeDecode(t *testing.T) {
 			t.Fatalf("file %q = %q, want %q", path, got, want)
 		}
 	}
-	if len(out.Manifest.Symlinks) != 1 || out.Manifest.Symlinks[0].Link != "home/current" {
+	if len(out.Manifest.Symlinks) != 1 || out.Manifest.Symlinks[0].Link != "usage/current" {
 		t.Fatalf("symlinks mismatch: %+v", out.Manifest.Symlinks)
 	}
 	if len(out.Manifest.AuthItems) != 2 || out.Manifest.AuthItems[0].Kind != "portable_api_key" {
@@ -440,7 +440,7 @@ func TestManifestValidation(t *testing.T) {
 		{
 			name: "nested traversal path",
 			mutate: func(m *Manifest) {
-				m.Files[0].Path = "data/../x"
+				m.Files[0].Path = "config/../x"
 			},
 			wantErr: ErrInvalidBundle,
 		},
@@ -475,14 +475,14 @@ func TestManifestValidation(t *testing.T) {
 		{
 			name: "nul byte path",
 			mutate: func(m *Manifest) {
-				m.Files[0].Path = "data/bad\x00name"
+				m.Files[0].Path = "config/bad\x00name"
 			},
 			wantErr: ErrInvalidBundle,
 		},
 		{
 			name: "path outside section",
 			mutate: func(m *Manifest) {
-				m.Files[0].Path = "home/config.toml"
+				m.Files[0].Path = "usage/config.toml"
 			},
 			wantErr: ErrInvalidBundle,
 		},
@@ -503,7 +503,7 @@ func TestManifestValidation(t *testing.T) {
 		{
 			name: "invalid section",
 			mutate: func(m *Manifest) {
-				m.Sections = append(m.Sections, "secrets")
+				m.Sections = append(m.Sections, "legacy")
 			},
 			wantErr: ErrInvalidBundle,
 		},
@@ -554,15 +554,15 @@ func TestManifestValidation(t *testing.T) {
 
 func TestDecodeRejectsMismatchedManifest(t *testing.T) {
 	base := testBundle()
-	data := base.Files["data/config.toml"]
+	data := base.Files["config/config.toml"]
 
 	t.Run("size mismatch", func(t *testing.T) {
 		m := base.Manifest
 		m.Files = append([]FileEntry(nil), base.Manifest.Files...)
 		m.Files[0].Size++
 		raw := rawTarWithManifest(t, m,
-			tarEntry{name: "data/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
-			tarEntry{name: "home/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["home/settings.json"]},
+			tarEntry{name: "config/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
+			tarEntry{name: "usage/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["usage/settings.json"]},
 		)
 		if _, err := Decode(raw, "correct horse battery staple"); err == nil {
 			t.Fatal("Decode accepted manifest size mismatch")
@@ -574,8 +574,8 @@ func TestDecodeRejectsMismatchedManifest(t *testing.T) {
 		m.Files = append([]FileEntry(nil), base.Manifest.Files...)
 		m.Files[0].SHA256 = strings.Repeat("0", 64)
 		raw := rawTarWithManifest(t, m,
-			tarEntry{name: "data/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
-			tarEntry{name: "home/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["home/settings.json"]},
+			tarEntry{name: "config/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
+			tarEntry{name: "usage/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["usage/settings.json"]},
 		)
 		if _, err := Decode(raw, "correct horse battery staple"); err == nil {
 			t.Fatal("Decode accepted manifest sha256 mismatch")
@@ -584,7 +584,7 @@ func TestDecodeRejectsMismatchedManifest(t *testing.T) {
 
 	t.Run("missing file", func(t *testing.T) {
 		raw := rawTarWithManifest(t, base.Manifest,
-			tarEntry{name: "data/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
+			tarEntry{name: "config/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
 		)
 		if _, err := Decode(raw, "correct horse battery staple"); err == nil {
 			t.Fatal("Decode accepted missing file")
@@ -593,9 +593,9 @@ func TestDecodeRejectsMismatchedManifest(t *testing.T) {
 
 	t.Run("extra file", func(t *testing.T) {
 		raw := rawTarWithManifest(t, base.Manifest,
-			tarEntry{name: "data/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
-			tarEntry{name: "home/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["home/settings.json"]},
-			tarEntry{name: "data/extra", typeflag: tar.TypeReg, mode: 0o600, data: []byte("extra")},
+			tarEntry{name: "config/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
+			tarEntry{name: "usage/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: base.Files["usage/settings.json"]},
+			tarEntry{name: "config/extra", typeflag: tar.TypeReg, mode: 0o600, data: []byte("extra")},
 		)
 		if _, err := Decode(raw, "correct horse battery staple"); err == nil {
 			t.Fatal("Decode accepted extra file")
@@ -605,12 +605,12 @@ func TestDecodeRejectsMismatchedManifest(t *testing.T) {
 
 func TestDecodeRejectsUnsafeTarEntries(t *testing.T) {
 	base := testBundle()
-	data := base.Files["data/config.toml"]
-	home := base.Files["home/settings.json"]
+	data := base.Files["config/config.toml"]
+	home := base.Files["usage/settings.json"]
 
 	validEntries := []tarEntry{
-		{name: "data/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
-		{name: "home/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: home},
+		{name: "config/config.toml", typeflag: tar.TypeReg, mode: 0o600, data: data},
+		{name: "usage/settings.json", typeflag: tar.TypeReg, mode: 0o644, data: home},
 	}
 
 	cases := []struct {
@@ -619,19 +619,19 @@ func TestDecodeRejectsUnsafeTarEntries(t *testing.T) {
 	}{
 		{
 			name:  "symlink entry",
-			extra: tarEntry{name: "data/link", typeflag: tar.TypeSymlink, mode: 0o777, linkname: "data/config.toml"},
+			extra: tarEntry{name: "config/link", typeflag: tar.TypeSymlink, mode: 0o777, linkname: "config/config.toml"},
 		},
 		{
 			name:  "hardlink entry",
-			extra: tarEntry{name: "data/hardlink", typeflag: tar.TypeLink, mode: 0o600, linkname: "data/config.toml"},
+			extra: tarEntry{name: "config/hardlink", typeflag: tar.TypeLink, mode: 0o600, linkname: "config/config.toml"},
 		},
 		{
 			name:  "char device entry",
-			extra: tarEntry{name: "data/devchar", typeflag: tar.TypeChar, mode: 0o600},
+			extra: tarEntry{name: "config/devchar", typeflag: tar.TypeChar, mode: 0o600},
 		},
 		{
 			name:  "block device entry",
-			extra: tarEntry{name: "data/devblock", typeflag: tar.TypeBlock, mode: 0o600},
+			extra: tarEntry{name: "config/devblock", typeflag: tar.TypeBlock, mode: 0o600},
 		},
 		{
 			name:  "unsafe traversal path",

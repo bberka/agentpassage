@@ -35,6 +35,31 @@ var leanSkipDirs = map[string]bool{
 	".cargo": true, "playwright": true, "ms-playwright": true,
 }
 
+// keepLeanProfilePath preserves the OpenCode auth file that lives under
+// .local/share/opencode while still skipping the rest of .local. It accepts
+// the file itself and the directories leading to it.
+func keepLeanProfilePath(parts []string, isDir bool) bool {
+	if len(parts) < 4 || len(parts) > 7 || !strings.EqualFold(parts[0], "profiles") {
+		return false
+	}
+	if len(parts) == 7 {
+		if isDir {
+			return false
+		}
+	} else if !isDir {
+		return false
+	}
+	if !strings.EqualFold(parts[3], ".local") {
+		return false
+	}
+	if len(parts) == 4 || strings.EqualFold(parts[4], "share") {
+		if len(parts) <= 5 || strings.EqualFold(parts[5], "opencode") {
+			return len(parts) <= 6 || strings.EqualFold(parts[6], "auth.json")
+		}
+	}
+	return false
+}
+
 // Skipped names what a backup leaves out: the installed binary, logs, and
 // files that are only locks, sockets, temporary or older backups. Inside
 // profiles/ a lean backup also leaves out caches and files over 2 MB, which
@@ -50,9 +75,11 @@ func Skipped(rel string, isDir bool, size int64, full bool) bool {
 		return true
 	}
 	if top == "profiles" && !full {
-		for _, p := range parts[1:] {
-			if leanSkipDirs[strings.ToLower(p)] {
-				return true
+		if !keepLeanProfilePath(parts, isDir) {
+			for _, p := range parts[1:] {
+				if leanSkipDirs[strings.ToLower(p)] {
+					return true
+				}
 			}
 		}
 		if !isDir && size > MaxProfileFile {
