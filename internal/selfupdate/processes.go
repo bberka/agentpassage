@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -200,14 +201,89 @@ type winProcessEntry struct {
 	CreationDate   string `json:"CreationDate"`
 }
 
-func findOldProcessesWindows(targetPath string, replacedAt time.Time, selfPID int) ([]ProcessInfo, error) {
-	dir := filepath.Dir(targetPath)
-	base := strings.TrimSuffix(filepath.Base(targetPath), filepath.Ext(targetPath))
-	ps := fmt.Sprintf(
-		`$items = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -like '%s*.exe' -and $_.ExecutablePath -and ((Split-Path $_.ExecutablePath) -ieq '%s') } | ForEach-Object { [PSCustomObject]@{ ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath; CommandLine = $_.CommandLine; CreationDate = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' } } }); if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items -Compress }`,
-		strings.ReplaceAll(base, "'", "''"),
-		strings.ReplaceAll(dir, "'", "''"),
+func windowsOldProcessesScript(targetPath string) string {
+	dir, file := splitWindowsPath(targetPath)
+	stem := windowsExecutableStem(file)
+	if dir == "" || stem == "" {
+		return `'[]'`
+	}
+	cond := windowsBinaryNameCondition(stem)
+	dir = strings.ReplaceAll(dir, "'", "''")
+	return fmt.Sprintf(
+		`$items = @(Get-CimInstance Win32_Process | Where-Object { %s -and $_.ExecutablePath -and ((Split-Path $_.ExecutablePath) -ieq '%s') } | ForEach-Object { [PSCustomObject]@{ ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath; CommandLine = $_.CommandLine; CreationDate = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' } } }); if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items -Compress }`,
+		cond, dir,
 	)
+}
+
+// splitWindowsPath splits a Windows executable path cross-platform, matching
+// PowerShell's Split-Path semantics: separators are normalized to backslashes
+// and drive roots keep their trailing backslash. Invalid paths, empty file
+// names, and drive-relative paths return empty strings.
+func splitWindowsPath(p string) (dir, base string) {
+	p = strings.ReplaceAll(p, "/", `\`)
+	if p == "" || strings.HasSuffix(p, `\`) {
+		return "", ""
+	}
+	if len(p) >= 2 && p[1] == ':' && (len(p) == 2 || p[2] != '\\') {
+		return "", ""
+	}
+	i := strings.LastIndexByte(p, '\\')
+	if i < 0 {
+		return ".", p
+	}
+	dir, base = p[:i], p[i+1:]
+	if base == "" {
+		return "", ""
+	}
+	if i == 0 {
+		dir = `\`
+	} else if len(dir) == 2 && dir[1] == ':' {
+		dir += "\\"
+	} else if len(dir) >= 2 && dir[1] == ':' && dir[2] != '\\' {
+		return "", ""
+	}
+	return dir, base
+}
+
+func windowsExecutableStem(file string) string {
+	if len(file) >= 4 && strings.EqualFold(file[len(file)-4:], ".exe") {
+		return file[:len(file)-4]
+	}
+	return file
+}
+
+func windowsBinaryNameCondition(stem string) string {
+	exe := stem + ".exe"
+	quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	return fmt.Sprintf(
+		`($_.Name -ieq '%s' -or $_.Name -ieq '%s' -or $_.Name -ieq '%s' -or $_.Name -imatch '^%s\.old\.[0-9]+$')`,
+		quote(exe), quote(exe+".old"), quote(stem+".old.exe"), quote(regexp.QuoteMeta(exe)),
+	)
+}
+
+func isWindowsBinaryName(name, stem string) bool {
+	if stem == "" {
+		return false
+	}
+	lower := strings.ToLower(name)
+	exe := strings.ToLower(stem + ".exe")
+	if lower == exe || lower == exe+".old" || lower == strings.ToLower(stem+".old.exe") {
+		return true
+	}
+	prefix := exe + ".old."
+	if !strings.HasPrefix(lower, prefix) || len(lower) == len(prefix) {
+		return false
+	}
+	for _, c := range lower[len(prefix):] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func findOldProcessesWindows(targetPath string, replacedAt time.Time, selfPID int) ([]ProcessInfo, error) {
+	ps := windowsOldProcessesScript(targetPath)
 	raw, err := procutil.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)).Output()
 	if err != nil {
 		return nil, err
@@ -233,12 +309,19 @@ func parseWindowsProcesses(raw []byte, targetPath string, replacedAt time.Time, 
 		}
 	}
 
+	_, targetFile := splitWindowsPath(targetPath)
+	targetStem := windowsExecutableStem(targetFile)
 	var out []ProcessInfo
 	for _, e := range entries {
 		if e.ProcessId <= 0 || e.ProcessId == selfPID {
 			continue
 		}
-		isOld := strings.Contains(strings.ToLower(filepath.Base(e.ExecutablePath)), ".old")
+		_, file := splitWindowsPath(e.ExecutablePath)
+		stem := targetStem
+		if !isWindowsBinaryName(file, stem) {
+			continue
+		}
+		isOld := !strings.EqualFold(file, stem+".exe")
 		if !isOld && !replacedAt.IsZero() && e.CreationDate != "" {
 			if created, err := time.Parse(time.RFC3339Nano, e.CreationDate); err == nil {
 				isOld = created.Before(replacedAt)

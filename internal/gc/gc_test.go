@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bberka/agentpassage/internal/filelock"
 )
 
 func writeTimedFile(t *testing.T, path string, size int, modTime time.Time) {
@@ -176,28 +178,31 @@ func TestRunSafeLockedRespectsLockAndFailsClosed(t *testing.T) {
 	orphDB := filepath.Join(dir, "profiles", "agy", "acct1", ".gemini", "antigravity-cli", "conversations", "orph.db")
 	writeTimedFile(t, orphDB, 200, old)
 
-	// Fresh lock skips the run.
+	// Active advisory lock skips the run.
 	lockPath := filepath.Join(dir, lockFileName)
-	writeTimedFile(t, lockPath, 5, now.Add(-time.Minute))
-	if _, ok := RunSafeLocked(dir, 24, 5, now); ok {
-		t.Fatal("expected RunSafeLocked to skip when lock is fresh")
+	release, err := filelock.Acquire(lockPath, 0)
+	if err != nil {
+		t.Fatalf("acquire test lock: %v", err)
 	}
+	if _, ok := RunSafeLocked(dir, 24, 5, now); ok {
+		release()
+		t.Fatal("expected RunSafeLocked to skip when lock is held")
+	}
+	release()
 
-	// Stale lock is reclaimed, stale bin is removed, orphaned DB is preserved (fail closed).
-	if err := os.Chtimes(lockPath, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+	// Once released (even with a fresh mtime on gc.lock, e.g. after a crash),
+	// RunSafeLocked proceeds immediately, removes staleBin, and keeps orphDB.
+	if err := os.Chtimes(lockPath, now, now); err != nil {
 		t.Fatal(err)
 	}
 	rep, ok := RunSafeLocked(dir, 24, 5, now)
 	if !ok {
-		t.Fatal("expected RunSafeLocked to reclaim stale lock")
+		t.Fatal("expected RunSafeLocked to acquire unlocked gc.lock")
 	}
 	if rep.Removed != 1 {
 		t.Fatalf("expected only staleBin removed, got %+v", rep)
 	}
 	if _, err := os.Stat(orphDB); err != nil {
 		t.Fatalf("expected orphaned DB preserved when sessions unreadable, err=%v", err)
-	}
-	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("expected lock released after RunSafeLocked, err=%v", err)
 	}
 }

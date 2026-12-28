@@ -153,3 +153,39 @@ func TestReadTailLinesMultiChunk(t *testing.T) {
 		t.Fatalf("unexpected tail lines: %q", lines)
 	}
 }
+
+func TestWindowsGatewayStopScriptMatchesOldBinaries(t *testing.T) {
+	ps := windowsGatewayStopScript(`C:\Users\o'brien\bin\apx.exe`)
+	for _, want := range []string{
+		`$_.Name -ieq 'apx.exe'`,
+		`$_.Name -ieq 'apx.exe.old'`,
+		`$_.Name -ieq 'apx.old.exe'`,
+		`$_.Name -imatch '^apx\.exe\.old\.[0-9]+$'`,
+		`C:\Users\o''brien\bin`,
+	} {
+		if !strings.Contains(ps, want) {
+			t.Fatalf("PowerShell stop script missing %q:\n%s", want, ps)
+		}
+	}
+	for _, unwanted := range []string{"-like", "apx*.exe"} {
+		if strings.Contains(ps, unwanted) {
+			t.Fatalf("PowerShell stop script should not contain %q:\n%s", unwanted, ps)
+		}
+	}
+}
+
+func TestWindowsGatewayStopScriptHandlesRootPath(t *testing.T) {
+	ps := windowsGatewayStopScript(`C:\apx.exe`)
+	if want := `(Split-Path $_.ExecutablePath) -ieq 'C:\'`; !strings.Contains(ps, want) {
+		t.Fatalf("PowerShell stop script missing %q:\n%s", want, ps)
+	}
+}
+
+func TestWindowsGatewayStopScriptRejectsInvalidPaths(t *testing.T) {
+	for _, path := range []string{"", `C:\`, `C:\bin\`, `C:apx.exe`, `C:bin\apx.exe`} {
+		ps := windowsGatewayStopScript(path)
+		if ps != "# invalid executable path" {
+			t.Fatalf("windowsGatewayStopScript(%q) = %q, want no-op script", path, ps)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -317,6 +318,7 @@ func Uninstall() error {
 
 	case "windows":
 		_ = procutil.HideWindow(exec.Command("schtasks", "/End", "/TN", winTaskName)).Run()
+		stopWindowsGateway()
 		_ = procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winRestartTaskName)).Run()
 		if out, err := procutil.HideWindow(exec.Command("schtasks", "/Delete", "/F", "/TN", winTaskName)).CombinedOutput(); err != nil {
 			return fmt.Errorf("schtasks delete failed: %s (%w)", strings.TrimSpace(string(out)), err)
@@ -626,6 +628,66 @@ func RenderWindowsTaskXML(bin string, autoStart bool) string {
 // only conhost.exe, so the gateway would otherwise keep the port. It matches on
 // this binary's path and the serve command, so agents the host app started
 // with the same binary are left alone.
+func windowsGatewayStopScript(bin string) string {
+	// selfupdate may rename a running exe to apx.exe.old, apx.exe.old.<pid>,
+	// or apx.old.exe, so match all of those in the same folder.
+	dir, file := splitWindowsPath(bin)
+	stem := windowsExecutableStem(file)
+	if dir == "" || stem == "" {
+		return "# invalid executable path"
+	}
+	cond := windowsBinaryNameCondition(stem)
+	dir = strings.ReplaceAll(dir, "'", "''")
+	return fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { %s -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -ieq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+		cond, dir)
+}
+
+// splitWindowsPath splits a Windows executable path cross-platform, matching
+// PowerShell's Split-Path semantics: separators are normalized to backslashes
+// and drive roots keep their trailing backslash. Invalid paths, empty file
+// names, and drive-relative paths return empty strings.
+func splitWindowsPath(p string) (dir, base string) {
+	p = strings.ReplaceAll(p, "/", `\`)
+	if p == "" || strings.HasSuffix(p, `\`) {
+		return "", ""
+	}
+	if len(p) >= 2 && p[1] == ':' && (len(p) == 2 || p[2] != '\\') {
+		return "", ""
+	}
+	i := strings.LastIndexByte(p, '\\')
+	if i < 0 {
+		return ".", p
+	}
+	dir, base = p[:i], p[i+1:]
+	if base == "" {
+		return "", ""
+	}
+	if i == 0 {
+		dir = `\`
+	} else if len(dir) == 2 && dir[1] == ':' {
+		dir += "\\"
+	} else if len(dir) >= 2 && dir[1] == ':' && dir[2] != '\\' {
+		return "", ""
+	}
+	return dir, base
+}
+
+func windowsExecutableStem(file string) string {
+	if len(file) >= 4 && strings.EqualFold(file[len(file)-4:], ".exe") {
+		return file[:len(file)-4]
+	}
+	return file
+}
+
+func windowsBinaryNameCondition(stem string) string {
+	exe := stem + ".exe"
+	quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+	return fmt.Sprintf(
+		`($_.Name -ieq '%s' -or $_.Name -ieq '%s' -or $_.Name -ieq '%s' -or $_.Name -imatch '^%s\.old\.[0-9]+$')`,
+		quote(exe), quote(exe+".old"), quote(stem+".old.exe"), quote(regexp.QuoteMeta(exe)),
+	)
+}
+
 func stopWindowsGateway() {
 	if runtime.GOOS != "windows" {
 		return
@@ -634,11 +696,7 @@ func stopWindowsGateway() {
 	if err != nil {
 		return
 	}
-	// A deploy renames the running exe to apx.old.exe, so match any apx*.exe in
-	// the same folder rather than the exact installed name.
-	base := strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin))
-	ps := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.Name -like '%s*.exe' -and $_.ExecutablePath -and (Split-Path $_.ExecutablePath) -eq '%s' -and $_.CommandLine -match '\sserve(\s|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
-		strings.ReplaceAll(base, "'", "''"), strings.ReplaceAll(filepath.Dir(bin), "'", "''"))
+	ps := windowsGatewayStopScript(bin)
 	_ = procutil.HideWindow(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)).Run()
 }
 
