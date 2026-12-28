@@ -26,6 +26,10 @@ func TestEstimateCostUSD(t *testing.T) {
 		{"agy/gemini-4-carbon", million, noon.AddDate(0, 0, 5), 2.4},
 		{"deepseek/deepseek-flash", million, noon, 0.075},
 		{"deepseek/deepseek-flash", million, time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC), 0.15},
+		{"opencode-go/deepseek-v4.1-flash", million, noon, 0.075},
+		{"vercel-token-pass/deepseek/deepseek-v4.1-flash-1017", million, noon, 0.075},
+		{"vercel-token-pass/deepseek/deepseek-v4.1-flash-1214", million, noon, 0.075},
+		{"vercel-token-pass/deepseek/deepseek-v4.1-flash-1214", million, time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC), 0.15},
 		{"grok/grok-4.7", Tokens{Prompt: 200_001}, noon, 0.800004},
 	} {
 		got, ok := EstimateCostUSD(c.model, c.tok, c.at)
