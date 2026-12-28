@@ -120,3 +120,119 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 		t.Errorf("/admin/usage JSON missing avg_tok_per_sec: 100")
 	}
 }
+
+func TestUsageHubUXControlsAndResilience(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	hub := httptest.NewRecorder()
+	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if hub.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", hub.Code)
+	}
+	html := hub.Body.String()
+
+	for _, want := range []string{
+		// Visual hierarchy, cache-hit bar, share bars
+		`class="kpi-primary"`,
+		`id="kCacheBar"`,
+		`shareCell`,
+		`class="share-bg"`,
+		// Search, filters, empty-state reset, sortable tables
+		`id="breakdownSearch"`,
+		`id="acctStateFilter"`,
+		`id="breakdownReset"`,
+		`id="recentSearch"`,
+		`id="recentFilter"`,
+		`id="recentReset"`,
+		`emptyFilterRow`,
+		`initSortableHeaders`,
+		`aria-sort`,
+		// Switch breakdown and metric hints
+		`id="switchSummary"`,
+		`renderSwitchSummary`,
+		`filterDropsBtn`,
+		`COL_HINTS`,
+		`Metric guide (Hit, Tok/s, Est. cost, Switches)`,
+		// Responsive sticky table and accessibility
+		`position: sticky;`,
+		`:focus-visible`,
+		// Live refresh resilience
+		`id="refreshBtn"`,
+		`id="toggleAuto"`,
+		`aria-busy`,
+		`bannerRetryBtn`,
+		`Showing last known data.`,
+		`updateConnectionStatus`,
+		// Reset shown as time left
+		`resets in `,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing %q", want)
+		}
+	}
+}
+
+// TestUsageHubSeparatesLoadedPeriodAndGuardsStaleFetches ensures the dashboard
+// labels data with the period that actually loaded and ignores responses from
+// superseded fetch requests.
+func TestUsageHubSeparatesLoadedPeriodAndGuardsStaleFetches(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+
+	for _, want := range []string{
+		"let periodMode = 'all';",
+		"let loadedPeriodMode = 'all';",
+		"let usageFetchSeq = 0;",
+		"$('periodSel').onchange = e => { periodMode = e.target.value; fetchData({ replace: true }); };",
+		"const requestSeq = ++usageFetchSeq;",
+		"const stale = () => request.signal.aborted || requestSeq !== usageFetchSeq;",
+		"loadedPeriodMode = period;",
+		"periodLabels[loadedPeriodMode]",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing %q", want)
+		}
+	}
+	if strings.Contains(html, "periodLabels[periodMode]") {
+		t.Error("dashboard subtitle uses the pending period instead of the loaded period")
+	}
+
+	fetchAt := strings.Index(html, "async function fetchData")
+	if fetchAt < 0 {
+		t.Fatal("GET /usage missing fetchData")
+	}
+	fetchBlock := html[fetchAt:]
+	if endAt := strings.Index(fetchBlock, "\n}\n"); endAt >= 0 {
+		fetchBlock = fetchBlock[:endAt]
+	}
+	if strings.Contains(fetchBlock, "if (request.signal.aborted)") || strings.Contains(fetchBlock, "if (!request.signal.aborted)") {
+		t.Error("fetchData still handles an abort without checking the request sequence")
+	}
+	jsonAt := strings.Index(fetchBlock, "const [usage, state, health, quota]")
+	loadAt := strings.Index(fetchBlock, "loadedPeriodMode = period;")
+	if loadAt < 0 {
+		t.Fatal("fetchData does not update loadedPeriodMode after a successful load")
+	}
+	if n := strings.Count(fetchBlock, "loadedPeriodMode = "); n != 1 {
+		t.Errorf("fetchData updates loadedPeriodMode %d times, want once after the load succeeds", n)
+	}
+	if jsonAt < 0 || loadAt < jsonAt {
+		t.Error("fetchData updates loadedPeriodMode before the usage payload loads")
+	}
+	if jsonAt >= 0 && !strings.Contains(fetchBlock[jsonAt:loadAt], "if (stale()) return;") {
+		t.Error("fetchData does not guard stale responses before updating loadedPeriodMode")
+	}
+	if !strings.Contains(fetchBlock[loadAt:], "render();") {
+		t.Error("fetchData does not render after updating loadedPeriodMode")
+	}
+}
