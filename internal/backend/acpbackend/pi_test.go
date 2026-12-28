@@ -70,3 +70,50 @@ func TestPiMCPIsSharedWithHostSessionsOnly(t *testing.T) {
 		t.Fatalf("launcher = %q, %v", script, err)
 	}
 }
+
+func TestWritePiMCPPreservesDestOnInvalidSource(t *testing.T) {
+	home, profile := t.TempDir(), t.TempDir()
+	source := filepath.Join(home, ".pi", "agent", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	allow := func(name, _ string) bool { return name == "ok" }
+
+	if err := os.WriteFile(source, []byte(`{"mcpServers":{"ok":{"command":"ok-mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePiMCP(home, profile, allow); err != nil {
+		t.Fatalf("initial writePiMCP failed: %v", err)
+	}
+	dest := filepath.Join(profile, "mcp.json")
+	before, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("read initial dest: %v", err)
+	}
+
+	// Corrupt source JSON: existing dest must remain intact.
+	if err := os.WriteFile(source, []byte(`{invalid json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePiMCP(home, profile, allow); err == nil {
+		t.Fatal("expected error for invalid source mcp.json")
+	}
+	after, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("dest disappeared after invalid source: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("dest changed on invalid source: got %q, want %q", after, before)
+	}
+
+	// Ensure no leftover temp files remain.
+	entries, err := os.ReadDir(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "mcp.json" && e.Name() != "mcp.json.apx" {
+			t.Fatalf("unexpected leftover file in profile dir: %s", e.Name())
+		}
+	}
+}

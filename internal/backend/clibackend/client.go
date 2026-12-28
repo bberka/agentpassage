@@ -536,12 +536,23 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 	}
 
+	scanErr := scanner.Err()
+	if scanErr != nil {
+		// Unblock a child still writing to a full stdout pipe before Wait.
+		_ = stdout.Close()
+	}
 	waitErr := cmd.Wait()
 	if streamErr != nil {
 		return streamErr
 	}
 	if cause := context.Cause(ctx); errors.Is(cause, backend.ErrSilent) {
 		return backend.ClassifyAgentError(cause)
+	}
+	if scanErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		return backend.ClassifyAgentError(fmt.Errorf("%s output error: %w", argv[0], scanErr))
 	}
 	if waitErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -647,7 +658,7 @@ func (m *Manager) compactSessionWithReason(ctx context.Context, desc descriptors
 	if err == nil {
 		var cmd *exec.Cmd
 		var stdout io.ReadCloser
-		var stderr *bytes.Buffer
+		var stderr *cappedBuffer
 		cmd, stdout, stderr, _, err = m.startProcess(ctx, acct, profileDir, cwd, append([]string(nil), extraEnv...), argv)
 		if err == nil {
 			sc := bufio.NewScanner(stdout)
@@ -697,9 +708,46 @@ func (m *Manager) runIdleCompact(sessMapKey string, s *cliSession, desc descript
 	m.mu.Unlock()
 }
 
+const maxStderrBytes = 64 * 1024
+
+// cappedBuffer caps captured stderr so a runaway child process cannot exhaust
+// memory. Writes beyond limit are discarded while reporting len(p).
+type cappedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+			b.truncated = true
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	} else {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.truncated {
+		return b.buf.String() + "\n... (stderr truncated)"
+	}
+	return b.buf.String()
+}
+
 // startProcess starts one agent run inside the account's sandbox rules and
 // returns it with its output pipe, its stderr buffer and the argv it ran.
-func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, profileDir, cwd string, extraEnv, argv []string) (*exec.Cmd, io.ReadCloser, *bytes.Buffer, []string, error) {
+func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, profileDir, cwd string, extraEnv, argv []string) (*exec.Cmd, io.ReadCloser, *cappedBuffer, []string, error) {
 	// Each run is its own process, so its rules follow the folder it works in
 	// and what is shared right now.
 	shared, left := backend.SandboxShared(acct, m.dataDir, cwd)
@@ -720,8 +768,8 @@ func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, p
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &cappedBuffer{limit: maxStderrBytes}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return nil, nil, nil, nil, &backend.BackendError{
@@ -730,7 +778,7 @@ func (m *Manager) startProcess(ctx context.Context, acct config.AccountConfig, p
 			Cause:   err,
 		}
 	}
-	return cmd, stdout, &stderrBuf, argv, nil
+	return cmd, stdout, stderrBuf, argv, nil
 }
 
 // parseCLIOutputLine extracts streaming text delta and session/conversation ID from CLI NDJSON or text output.

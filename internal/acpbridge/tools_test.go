@@ -2,6 +2,7 @@ package acpbridge
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
@@ -747,5 +749,74 @@ func TestLimitedBufferAndReadFileSlice(t *testing.T) {
 	}
 	if slice != "l2\nl3" {
 		t.Fatalf("readFileSlice(2, 2) = %q, want %q", slice, "l2\nl3")
+	}
+}
+
+func TestRunHostTerminalUsesBoundedTimeoutForCleanup(t *testing.T) {
+	var releaseHasDeadline, outputHasDeadline bool
+	rt := &toolRuntime{
+		sessionID: "sess-1",
+		callHost: func(ctx context.Context, method string, params any) (json.RawMessage, error) {
+			switch method {
+			case "terminal/create":
+				return json.RawMessage(`{"terminalId":"term-1"}`), nil
+			case "terminal/wait_for_exit":
+				return json.RawMessage(`{"exitCode":0}`), nil
+			case "terminal/output":
+				d, ok := ctx.Deadline()
+				outputHasDeadline = ok && time.Until(d) <= 6*time.Second && time.Until(d) > 0
+				return json.RawMessage(`{"output":"ok"}`), nil
+			case "terminal/release":
+				d, ok := ctx.Deadline()
+				releaseHasDeadline = ok && time.Until(d) <= 6*time.Second && time.Until(d) > 0
+				return json.RawMessage(`{}`), nil
+			default:
+				return json.RawMessage(`{}`), nil
+			}
+		},
+	}
+	out, err := rt.runHostTerminal(context.Background(), "echo ok", t.TempDir())
+	if err != nil || out != "ok" {
+		t.Fatalf("runHostTerminal = %q, %v; want ok, nil", out, err)
+	}
+	if !outputHasDeadline {
+		t.Fatal("terminal/output context missing 5s timeout")
+	}
+	if !releaseHasDeadline {
+		t.Fatal("terminal/release context missing 5s timeout")
+	}
+}
+
+func TestConcurrentMCPCacheMissClosesDuplicateClient(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs := &bridgeSession{}
+	cwd := t.TempDir()
+	servers := []any{map[string]any{
+		"name":    "demo",
+		"command": exe,
+		"args":    []any{"-test.run=^$"},
+		"env":     []any{map[string]any{"name": "APX_TEST_FAKE_MCP", "value": "1"}},
+	}}
+
+	var wg sync.WaitGroup
+	rts := make([]*toolRuntime, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rts[idx] = newToolRuntimeForSession(context.Background(), bs, "s", cwd, t.TempDir(), clientCaps{}, nil, nil, "", "", nil, nil, servers)
+		}(i)
+	}
+	wg.Wait()
+	defer bs.closeMCPCache()
+
+	if len(rts[0].mcpClients) != 1 || len(rts[1].mcpClients) != 1 {
+		t.Fatalf("expected 1 MCP client per runtime, got %d and %d", len(rts[0].mcpClients), len(rts[1].mcpClients))
+	}
+	if rts[0].mcpClients[0] != rts[1].mcpClients[0] {
+		t.Fatal("expected both runtimes to share the single cached MCP client")
 	}
 }

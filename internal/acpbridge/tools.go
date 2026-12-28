@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 	"github.com/bberka/agentpassage/internal/config"
@@ -151,10 +152,24 @@ func newToolRuntimeForSession(
 	}
 	if bs != nil && len(rt.mcpClients) > 0 {
 		bs.mcpCacheMu.Lock()
+		if bs.mcpCacheKey == key && len(bs.mcpClients) > 0 && mcpClientsAlive(bs.mcpClients) {
+			dups := rt.mcpClients
+			rt.mcpClients = bs.mcpClients
+			rt.mcpTools = bs.mcpTools
+			bs.mcpCacheMu.Unlock()
+			for _, c := range dups {
+				c.close()
+			}
+			return rt
+		}
+		oldClients := bs.mcpClients
 		bs.mcpCacheKey = key
 		bs.mcpClients = rt.mcpClients
 		bs.mcpTools = rt.mcpTools
 		bs.mcpCacheMu.Unlock()
+		for _, c := range oldClients {
+			c.close()
+		}
 	}
 	return rt
 }
@@ -780,7 +795,8 @@ func (rt *toolRuntime) runHostTerminal(ctx context.Context, command, workDir str
 		return "", errors.New("host terminal/create returned no terminalId")
 	}
 	defer func() {
-		relCtx := context.WithoutCancel(ctx)
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		_, _ = rt.callHost(relCtx, "terminal/release", map[string]any{
 			"sessionId":  rt.sessionID,
 			"terminalId": created.TerminalID,
@@ -797,10 +813,12 @@ func (rt *toolRuntime) runHostTerminal(ctx context.Context, command, workDir str
 			"terminalId": created.TerminalID,
 		})
 	}
-	outRes, _ := rt.callHost(context.WithoutCancel(ctx), "terminal/output", map[string]any{
+	outCtx, outCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	outRes, _ := rt.callHost(outCtx, "terminal/output", map[string]any{
 		"sessionId":  rt.sessionID,
 		"terminalId": created.TerminalID,
 	})
+	outCancel()
 	var output struct {
 		Output string `json:"output"`
 	}

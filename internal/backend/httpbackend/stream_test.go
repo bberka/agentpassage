@@ -69,3 +69,32 @@ func TestStreamEndings(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamAnthropicResetsEventNameOnBlankLine(t *testing.T) {
+	// After the blank line ending content_block_delta, a data-only line must
+	// not inherit eventName="content_block_delta" and emit duplicate text.
+	const body = "event: content_block_delta\n" +
+		"data: {\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n" +
+		"\n" +
+		"data: {\"delta\":{\"type\":\"text_delta\",\"text\":\"stale\"}}\n" +
+		"\n" +
+		"event: message_stop\n" +
+		"data: {}\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	var got string
+	err := New().Stream(context.Background(), config.AccountConfig{BaseURL: srv.URL, AuthStyle: config.AuthAnthropic}, "", backend.ChatRequest{},
+		func(ch backend.StreamChunk) error {
+			got += ch.Delta
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("Stream failed: %v", err)
+	}
+	if got != "first" {
+		t.Fatalf("got %q, want %q (blank line did not reset SSE event name)", got, "first")
+	}
+}

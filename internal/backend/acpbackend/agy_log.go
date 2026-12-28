@@ -205,9 +205,13 @@ func (w *worker) hasTurn() bool {
 	return len(w.turns) > 0
 }
 
-func (w *worker) beginTurn(sessionID string, cancel context.CancelCauseFunc) {
+func (w *worker) beginTurn(sessionID string, ctx context.Context, cancel context.CancelCauseFunc) {
 	w.turnMu.Lock()
 	w.turns[sessionID] = cancel
+	if w.turnCtxs == nil {
+		w.turnCtxs = make(map[string]context.Context)
+	}
+	w.turnCtxs[sessionID] = ctx
 	delete(w.quotaDone, sessionID)
 	w.turnMu.Unlock()
 }
@@ -215,8 +219,37 @@ func (w *worker) beginTurn(sessionID string, cancel context.CancelCauseFunc) {
 func (w *worker) endTurn(sessionID string) {
 	w.turnMu.Lock()
 	delete(w.turns, sessionID)
+	delete(w.turnCtxs, sessionID)
 	delete(w.quotaDone, sessionID)
 	w.turnMu.Unlock()
+}
+
+// permissionContext returns a timeout context derived from the session's active
+// turn (or worker shutdown) so a cancelled turn or closed worker unblocks a
+// waiting permission handler promptly.
+func (w *worker) permissionContext(sessionID string) (context.Context, context.CancelFunc) {
+	w.turnMu.Lock()
+	parent := w.turnCtxs[sessionID]
+	w.turnMu.Unlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	if w.doneCh == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-w.doneCh:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
 }
 
 // cancelQuotaTurns cancels each running turn once. It reports whether it

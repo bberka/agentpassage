@@ -1,7 +1,9 @@
 package acpbackend
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
 )
@@ -37,5 +39,37 @@ func TestPermissionOption(t *testing.T) {
 		if got := permissionOption(tc.opts, false); got != tc.deny {
 			t.Errorf("%s: deny picked %q, want %q", name, got, tc.deny)
 		}
+	}
+}
+
+func TestPermissionContextCancelsOnTurnAndWorkerClose(t *testing.T) {
+	w := &worker{
+		turns:     make(map[string]context.CancelCauseFunc),
+		turnCtxs:  make(map[string]context.Context),
+		quotaDone: make(map[string]bool),
+		doneCh:    make(chan struct{}),
+	}
+
+	// Cancelling the turn context cancels the permission context.
+	turnCtx, turnCancel := context.WithCancelCause(context.Background())
+	w.beginTurn("s1", turnCtx, turnCancel)
+	pctx, pcancel := w.permissionContext("s1")
+	defer pcancel()
+	turnCancel(context.Canceled)
+	select {
+	case <-pctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("permission context did not cancel when turn context was cancelled")
+	}
+	w.endTurn("s1")
+
+	// Closing the worker doneCh cancels the permission context even without a turn.
+	pctx2, pcancel2 := w.permissionContext("s2")
+	defer pcancel2()
+	close(w.doneCh)
+	select {
+	case <-pctx2.Done():
+	case <-time.After(time.Second):
+		t.Fatal("permission context did not cancel when worker closed")
 	}
 }

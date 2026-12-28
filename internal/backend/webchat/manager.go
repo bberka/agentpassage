@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bberka/agentpassage/internal/backend"
@@ -67,12 +68,25 @@ type wireEnvelope struct {
 	Error     string `json:"error,omitempty"`
 }
 
+var errStreamDeltaOverflow = errors.New("webchat stream delta buffer overflowed")
+
 type turnStream struct {
-	ch chan wireEnvelope
+	ch         chan wireEnvelope
+	doneCh     chan wireEnvelope
+	owner      *extClient
+	overflowed atomic.Bool
+}
+
+func (ts *turnStream) sendTerminal(ev wireEnvelope) {
+	select {
+	case ts.doneCh <- ev:
+	default:
+	}
 }
 
 type rpcWaiter struct {
-	ch chan wireEnvelope
+	ch    chan wireEnvelope
+	owner *extClient
 }
 
 type extClient struct {
@@ -184,6 +198,7 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	if prev != nil {
 		_ = prev.conn.Close()
+		m.failPendingForClient(prev, "browser extension replaced")
 	}
 
 	if m.logs != nil {
@@ -215,7 +230,7 @@ func (m *Manager) ServeWS(w http.ResponseWriter, r *http.Request) {
 			m.client = nil
 		}
 		m.mu.Unlock()
-		m.failAllPending("browser extension disconnected")
+		m.failPendingForClient(ec, "browser extension disconnected")
 		if m.logs != nil {
 			m.logs.Info("webchat", "browser extension disconnected")
 		}
@@ -272,7 +287,7 @@ func (m *Manager) handleWireMessage(ec *extClient, env wireEnvelope) {
 			}
 		}
 
-	case "stream_delta", "turn_done", "turn_error":
+	case "stream_delta":
 		m.turnsMu.Lock()
 		ts := m.turns[env.TurnID]
 		m.turnsMu.Unlock()
@@ -280,7 +295,16 @@ func (m *Manager) handleWireMessage(ec *extClient, env wireEnvelope) {
 			select {
 			case ts.ch <- env:
 			default:
+				ts.overflowed.Store(true)
 			}
+		}
+
+	case "turn_done", "turn_error":
+		m.turnsMu.Lock()
+		ts := m.turns[env.TurnID]
+		m.turnsMu.Unlock()
+		if ts != nil {
+			ts.sendTerminal(env)
 		}
 
 	case "forget_thread":
@@ -303,17 +327,20 @@ func (m *Manager) handleWireMessage(ec *extClient, env wireEnvelope) {
 	}
 }
 
-func (m *Manager) failAllPending(reason string) {
+func (m *Manager) failPendingForClient(ec *extClient, reason string) {
 	m.turnsMu.Lock()
 	defer m.turnsMu.Unlock()
 	for id, ts := range m.turns {
-		select {
-		case ts.ch <- wireEnvelope{Type: "turn_error", TurnID: id, ErrorCode: "disconnected", Error: reason}:
-		default:
+		if ts.owner != ec {
+			continue
 		}
+		ts.sendTerminal(wireEnvelope{Type: "turn_error", TurnID: id, ErrorCode: "disconnected", Error: reason})
 		delete(m.turns, id)
 	}
 	for id, w := range m.rpcs {
+		if w.owner != ec {
+			continue
+		}
 		select {
 		case w.ch <- wireEnvelope{Type: "list_models_result", RequestID: id, Error: reason}:
 		default:
@@ -422,7 +449,7 @@ func (m *Manager) Test(ctx context.Context, acct config.AccountConfig) ([]string
 
 func (m *Manager) requestModels(ctx context.Context, ec *extClient, site string) ([]ModelInfo, error) {
 	reqID := newRandomID("mdl_")
-	waiter := &rpcWaiter{ch: make(chan wireEnvelope, 1)}
+	waiter := &rpcWaiter{ch: make(chan wireEnvelope, 1), owner: ec}
 	m.turnsMu.Lock()
 	m.rpcs[reqID] = waiter
 	m.turnsMu.Unlock()
@@ -707,7 +734,11 @@ func (m *Manager) runRawTurn(
 	reqEnv wireEnvelope,
 	onDelta func(string) error,
 ) (wireEnvelope, error) {
-	ts := &turnStream{ch: make(chan wireEnvelope, 128)}
+	ts := &turnStream{
+		ch:     make(chan wireEnvelope, 128),
+		doneCh: make(chan wireEnvelope, 1),
+		owner:  ec,
+	}
 	m.turnsMu.Lock()
 	m.turns[reqEnv.TurnID] = ts
 	m.turnsMu.Unlock()
@@ -743,6 +774,40 @@ func (m *Manager) runRawTurn(
 			_ = ec.conn.WriteText(cancelMsg)
 			return wireEnvelope{}, ctx.Err()
 
+		case ev := <-ts.doneCh:
+			if ev.Type == "turn_done" && ts.overflowed.Load() {
+				return wireEnvelope{}, streamOverflowError()
+			}
+			for {
+				select {
+				case d := <-ts.ch:
+					if d.Type == "stream_delta" && d.Delta != "" {
+						accumulated.WriteString(d.Delta)
+						if onDelta != nil {
+							if err := onDelta(d.Delta); err != nil {
+								return wireEnvelope{}, err
+							}
+						}
+					}
+				default:
+					if ev.Type == "turn_done" {
+						if ts.overflowed.Load() {
+							return wireEnvelope{}, streamOverflowError()
+						}
+						if ev.Text != "" && accumulated.Len() == 0 && onDelta != nil {
+							if err := onDelta(ev.Text); err != nil {
+								return wireEnvelope{}, err
+							}
+						}
+						if ev.Text == "" {
+							ev.Text = accumulated.String()
+						}
+						return ev, nil
+					}
+					return wireEnvelope{}, classifyTurnError(ev.ErrorCode, ev.Error)
+				}
+			}
+
 		case ev := <-ts.ch:
 			switch ev.Type {
 			case "stream_delta":
@@ -755,6 +820,9 @@ func (m *Manager) runRawTurn(
 					}
 				}
 			case "turn_done":
+				if ts.overflowed.Load() {
+					return wireEnvelope{}, streamOverflowError()
+				}
 				// If the extension didn't stream deltas and sent everything in turn_done.Text,
 				// emit the missing suffix.
 				if ev.Text != "" && accumulated.Len() == 0 && onDelta != nil {
@@ -770,6 +838,16 @@ func (m *Manager) runRawTurn(
 				return wireEnvelope{}, classifyTurnError(ev.ErrorCode, ev.Error)
 			}
 		}
+	}
+}
+
+func streamOverflowError() error {
+	return &backend.BackendError{
+		Kind:       backend.ErrKindTransient,
+		StatusCode: http.StatusBadGateway,
+		Message:    "browser extension sent more stream deltas than apx could consume; response would be truncated",
+		Cause:      errStreamDeltaOverflow,
+		Plain:      true,
 	}
 }
 

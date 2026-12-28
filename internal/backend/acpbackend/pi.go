@@ -93,18 +93,24 @@ func writePiMCP(home, profileDir string, allow func(name, fingerprint string) bo
 	source := filepath.Join(home, ".pi", "agent", "mcp.json")
 	dest := filepath.Join(profileDir, "mcp.json")
 	marker := dest + ".apx"
+	destExists := false
+	isSymlink := false
 	if info, err := os.Lstat(dest); err == nil {
+		destExists = true
 		target, _ := os.Readlink(dest)
 		_, marked := os.Stat(marker)
-		if !(info.Mode()&os.ModeSymlink != 0 && target == source) && marked != nil {
+		isSymlink = info.Mode()&os.ModeSymlink != 0 && target == source
+		if !isSymlink && marked != nil {
 			return nil
-		}
-		if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("share MCP servers with pi: %w", err)
 		}
 	}
 	data, err := os.ReadFile(source)
 	if os.IsNotExist(err) {
+		if destExists {
+			if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("share MCP servers with pi: %w", err)
+			}
+		}
 		return nil
 	}
 	servers, loadErr := hostmcp.Load(home, "pi", "")
@@ -130,5 +136,29 @@ func writePiMCP(home, profileDir string, allow func(name, fingerprint string) bo
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		return fmt.Errorf("share MCP servers with pi: %w", err)
 	}
-	return os.WriteFile(dest, data, 0o600)
+	tmp, err := os.CreateTemp(profileDir, "mcp.json.*")
+	if err != nil {
+		return fmt.Errorf("share MCP servers with pi: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("share MCP servers with pi: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("share MCP servers with pi: %w", err)
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return fmt.Errorf("share MCP servers with pi: %w", err)
+	}
+	if isSymlink {
+		if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("share MCP servers with pi: %w", err)
+		}
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		return fmt.Errorf("share MCP servers with pi: %w", err)
+	}
+	return nil
 }

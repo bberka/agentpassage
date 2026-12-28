@@ -103,6 +103,13 @@ func (c *Client) stopIdleCompacts() {
 	}
 }
 
+func (c *Client) idleCompactEnabled() bool {
+	c.compact.mu.Lock()
+	enabled := c.compact.idleDelay > 0
+	c.compact.mu.Unlock()
+	return enabled
+}
+
 func idleCompactFloor(window, percent, tokens int) int {
 	floor := minIdleCompactTokens
 	if tokens > 0 && tokens < floor {
@@ -185,13 +192,17 @@ func (c *Client) scheduleIdleCompact(acct config.AccountConfig, apiKey string, o
 	}
 	key := origReq.SessionKey + "|" + acct.ID
 
+	var prevCancel context.CancelFunc
 	c.compact.mu.Lock()
 	if c.compact.idleDelay <= 0 {
 		c.compact.mu.Unlock()
 		return
 	}
-	if prev := c.compact.idle[key]; prev != nil && prev.timer != nil {
-		prev.timer.Stop()
+	if prev := c.compact.idle[key]; prev != nil {
+		if prev.timer != nil {
+			prev.timer.Stop()
+		}
+		prevCancel = prev.cancel
 	}
 	if c.compact.idle == nil {
 		c.compact.idle = make(map[string]*idleCompactEntry)
@@ -202,6 +213,9 @@ func (c *Client) scheduleIdleCompact(acct config.AccountConfig, apiKey string, o
 		c.runIdleCompact(key, entry, snap)
 	})
 	c.compact.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 }
 
 func (c *Client) runIdleCompact(key string, entry *idleCompactEntry, snap idleCompactSnapshot) {

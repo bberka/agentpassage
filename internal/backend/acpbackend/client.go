@@ -800,6 +800,7 @@ type worker struct {
 
 	turnMu    sync.Mutex
 	turns     map[string]context.CancelCauseFunc // upstream sessionId -> running turn
+	turnCtxs  map[string]context.Context         // upstream sessionId -> running turn context
 	quotaDone map[string]bool                    // upstream sessionId -> quota retry already cancelled it
 
 	sessMu          sync.Mutex
@@ -866,6 +867,7 @@ func startWorker(ctx context.Context, acct config.AccountConfig, argv []string, 
 		replaying:       make(map[string]bool),
 		silence:         make(map[string]*backend.SilenceWatch),
 		turns:           make(map[string]context.CancelCauseFunc),
+		turnCtxs:        make(map[string]context.Context),
 		quotaDone:       make(map[string]bool),
 		sessions:        make(map[string]*acpSession),
 		permByID:        make(map[string]string),
@@ -1087,7 +1089,7 @@ var cancelWait = 5 * time.Second
 func (w *worker) prompt(ctx context.Context, params sessionPromptParams) (res json.RawMessage, cancelled bool, err error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	w.beginTurn(params.SessionID, cancel)
+	w.beginTurn(params.SessionID, ctx, cancel)
 	defer w.endTurn(params.SessionID)
 	if limit := w.mgr.silenceTimeout(); limit > 0 {
 		watch := backend.NewSilenceWatch(limit, func() {
@@ -1454,7 +1456,7 @@ func (w *worker) handlePermission(msg rpcMessage) {
 				RawToolCall: append(json.RawMessage(nil), p.ToolCall...),
 				Options:     opts,
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := w.permissionContext(p.SessionID)
 			dec := handler(ctx, req)
 			cancel()
 			if dec.OptionID != "" {
@@ -2160,6 +2162,8 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	w.acpModeByID[sess.id] = acpMode
 	if req.PermissionHandler != nil {
 		w.permHandlerByID[sess.id] = req.PermissionHandler
+	} else {
+		delete(w.permHandlerByID, sess.id)
 	}
 	w.sessMu.Unlock()
 
