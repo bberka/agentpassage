@@ -58,34 +58,16 @@ type Bucket struct {
 }
 
 type AccountUsage struct {
-	Account          string    `json:"account"`
-	Backend          string    `json:"backend"`
-	Requests         int       `json:"requests"`
-	Errors           int       `json:"errors"`
-	Reqs1h           int       `json:"reqs_1h"`
-	Reqs5h           int       `json:"reqs_5h"`
-	Reqs24h          int       `json:"reqs_24h"`
-	Reqs7d           int       `json:"reqs_7d"`
-	Tokens5h         int       `json:"tokens_5h"`
-	Tokens7d         int       `json:"tokens_7d"`
-	PromptTokens     int       `json:"prompt_tokens"`
-	CompletionTokens int       `json:"completion_tokens"`
-	CacheReadTokens  int       `json:"cache_read_tokens"`
-	CacheWriteTokens int       `json:"cache_write_tokens"`
-	CacheHitRate     float64   `json:"cache_hit_rate"`
-	AccountSwitches  int       `json:"account_switches,omitempty"`
-	SwitchCacheDrops int       `json:"switch_cache_drops,omitempty"`
-	TotalTokens      int       `json:"total_tokens"`
-	EstimatedCostUSD float64   `json:"estimated_cost_usd,omitempty"`
-	AvgLatencyMs     int64     `json:"avg_latency_ms"`
-	AvgTokPerSec     float64   `json:"avg_tok_per_sec"`
-	LastUsed         time.Time `json:"last_used"`
-}
-
-type ModelUsage struct {
-	Model            string  `json:"model"`
+	Account          string  `json:"account"`
+	Backend          string  `json:"backend"`
 	Requests         int     `json:"requests"`
 	Errors           int     `json:"errors"`
+	Reqs1h           int     `json:"reqs_1h"`
+	Reqs5h           int     `json:"reqs_5h"`
+	Reqs24h          int     `json:"reqs_24h"`
+	Reqs7d           int     `json:"reqs_7d"`
+	Tokens5h         int     `json:"tokens_5h"`
+	Tokens7d         int     `json:"tokens_7d"`
 	PromptTokens     int     `json:"prompt_tokens"`
 	CompletionTokens int     `json:"completion_tokens"`
 	CacheReadTokens  int     `json:"cache_read_tokens"`
@@ -93,10 +75,37 @@ type ModelUsage struct {
 	CacheHitRate     float64 `json:"cache_hit_rate"`
 	AccountSwitches  int     `json:"account_switches,omitempty"`
 	SwitchCacheDrops int     `json:"switch_cache_drops,omitempty"`
-	TotalTokens      int     `json:"total_tokens"`
-	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
-	AvgLatencyMs     int64   `json:"avg_latency_ms"`
-	AvgTokPerSec     float64 `json:"avg_tok_per_sec"`
+	// Switched* count prompt tokens on switched turns, including turns whose
+	// later tool-loop calls still hit cache (ACP/CLI), which IsSwitchCacheDrop
+	// cannot see.
+	SwitchedPromptTokens    int       `json:"switched_prompt_tokens,omitempty"`
+	SwitchedCacheReadTokens int       `json:"switched_cache_read_tokens,omitempty"`
+	SwitchedUncachedTokens  int       `json:"switched_uncached_tokens,omitempty"`
+	TotalTokens             int       `json:"total_tokens"`
+	EstimatedCostUSD        float64   `json:"estimated_cost_usd,omitempty"`
+	AvgLatencyMs            int64     `json:"avg_latency_ms"`
+	AvgTokPerSec            float64   `json:"avg_tok_per_sec"`
+	LastUsed                time.Time `json:"last_used"`
+}
+
+type ModelUsage struct {
+	Model                   string  `json:"model"`
+	Requests                int     `json:"requests"`
+	Errors                  int     `json:"errors"`
+	PromptTokens            int     `json:"prompt_tokens"`
+	CompletionTokens        int     `json:"completion_tokens"`
+	CacheReadTokens         int     `json:"cache_read_tokens"`
+	CacheWriteTokens        int     `json:"cache_write_tokens"`
+	CacheHitRate            float64 `json:"cache_hit_rate"`
+	AccountSwitches         int     `json:"account_switches,omitempty"`
+	SwitchCacheDrops        int     `json:"switch_cache_drops,omitempty"`
+	SwitchedPromptTokens    int     `json:"switched_prompt_tokens,omitempty"`
+	SwitchedCacheReadTokens int     `json:"switched_cache_read_tokens,omitempty"`
+	SwitchedUncachedTokens  int     `json:"switched_uncached_tokens,omitempty"`
+	TotalTokens             int     `json:"total_tokens"`
+	EstimatedCostUSD        float64 `json:"estimated_cost_usd,omitempty"`
+	AvgLatencyMs            int64   `json:"avg_latency_ms"`
+	AvgTokPerSec            float64 `json:"avg_tok_per_sec"`
 }
 
 type KeyUsage struct {
@@ -130,25 +139,28 @@ type ProjectUsage struct {
 }
 
 type Summary struct {
-	GeneratedAt      time.Time `json:"generated_at"`
-	Period           string    `json:"period"`
-	TotalRequests    int       `json:"total_requests"`
-	SuccessRequests  int       `json:"success_requests"`
-	ErrorRequests    int       `json:"error_requests"`
-	SuccessRate      float64   `json:"success_rate"`
-	Requests24h      int       `json:"requests_24h"`
-	Requests7d       int       `json:"requests_7d"`
-	PromptTokens     int       `json:"prompt_tokens"`
-	CompletionTokens int       `json:"completion_tokens"`
-	CacheReadTokens  int       `json:"cache_read_tokens"`
-	CacheWriteTokens int       `json:"cache_write_tokens"`
-	CacheHitRate     float64   `json:"cache_hit_rate"`
-	AccountSwitches  int       `json:"account_switches,omitempty"`
-	SwitchCacheDrops int       `json:"switch_cache_drops,omitempty"`
-	TotalTokens      int       `json:"total_tokens"`
-	Tokens24h        int       `json:"tokens_24h"`
-	EstimatedCostUSD float64   `json:"estimated_cost_usd"`
-	CostEstimated    bool      `json:"cost_estimated"`
+	GeneratedAt             time.Time `json:"generated_at"`
+	Period                  string    `json:"period"`
+	TotalRequests           int       `json:"total_requests"`
+	SuccessRequests         int       `json:"success_requests"`
+	ErrorRequests           int       `json:"error_requests"`
+	SuccessRate             float64   `json:"success_rate"`
+	Requests24h             int       `json:"requests_24h"`
+	Requests7d              int       `json:"requests_7d"`
+	PromptTokens            int       `json:"prompt_tokens"`
+	CompletionTokens        int       `json:"completion_tokens"`
+	CacheReadTokens         int       `json:"cache_read_tokens"`
+	CacheWriteTokens        int       `json:"cache_write_tokens"`
+	CacheHitRate            float64   `json:"cache_hit_rate"`
+	AccountSwitches         int       `json:"account_switches,omitempty"`
+	SwitchCacheDrops        int       `json:"switch_cache_drops,omitempty"`
+	SwitchedPromptTokens    int       `json:"switched_prompt_tokens,omitempty"`
+	SwitchedCacheReadTokens int       `json:"switched_cache_read_tokens,omitempty"`
+	SwitchedUncachedTokens  int       `json:"switched_uncached_tokens,omitempty"`
+	TotalTokens             int       `json:"total_tokens"`
+	Tokens24h               int       `json:"tokens_24h"`
+	EstimatedCostUSD        float64   `json:"estimated_cost_usd"`
+	CostEstimated           bool      `json:"cost_estimated"`
 	// UnpricedRequests used tokens on a model with no listed price, so
 	// EstimatedCostUSD leaves them out.
 	UnpricedRequests int            `json:"unpriced_requests,omitempty"`
@@ -474,6 +486,14 @@ func CacheHitRate(promptTokens, cacheReadTokens int) float64 {
 	return min(rate, 100)
 }
 
+// uncachedPromptTokens is the prompt input not served from cache.
+func uncachedPromptTokens(r Record) int {
+	if r.CacheReadTokens >= r.PromptTokens {
+		return 0
+	}
+	return r.PromptTokens - r.CacheReadTokens
+}
+
 // TokPerSec returns effective output throughput (completion tokens per second)
 // over total request duration. Returns 0 when either input is non-positive.
 func TokPerSec(completionTokens int, durationMs int64) float64 {
@@ -667,6 +687,9 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 			if switchCacheDrop {
 				s.SwitchCacheDrops++
 			}
+			s.SwitchedPromptTokens += r.PromptTokens
+			s.SwitchedCacheReadTokens += r.CacheReadTokens
+			s.SwitchedUncachedTokens += uncachedPromptTokens(r)
 		}
 		s.TotalTokens += r.TotalTokens
 		s.EstimatedCostUSD += cost
@@ -706,6 +729,9 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 			if switchCacheDrop {
 				aa.u.SwitchCacheDrops++
 			}
+			aa.u.SwitchedPromptTokens += r.PromptTokens
+			aa.u.SwitchedCacheReadTokens += r.CacheReadTokens
+			aa.u.SwitchedUncachedTokens += uncachedPromptTokens(r)
 		}
 		aa.u.TotalTokens += r.TotalTokens
 		aa.u.EstimatedCostUSD += cost
@@ -740,6 +766,9 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 			if switchCacheDrop {
 				ma.u.SwitchCacheDrops++
 			}
+			ma.u.SwitchedPromptTokens += r.PromptTokens
+			ma.u.SwitchedCacheReadTokens += r.CacheReadTokens
+			ma.u.SwitchedUncachedTokens += uncachedPromptTokens(r)
 		}
 		ma.u.TotalTokens += r.TotalTokens
 		ma.u.EstimatedCostUSD += cost

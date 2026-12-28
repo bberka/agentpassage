@@ -313,7 +313,7 @@ func (m *Manager) Complete(ctx context.Context, acct config.AccountConfig, req b
 }
 
 func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, cb backend.StreamCallback) (err error) {
-	w, sess, reused, err := m.openSession(ctx, acct, req, false)
+	w, sess, reused, delta, err := m.openSession(ctx, acct, req, false)
 	if err != nil {
 		return err
 	}
@@ -327,14 +327,19 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		// as cancelled is in the session, so it stays.
 		ref, kept := w.releaseSession(req, sess, err == nil || (cancelled && w.alive()))
 		if kept {
-			backend.RecordAnswer(req.SessionKey, acct.ID)
+			backend.RecordAnswerFor(req.SessionKey, acct.ID, req)
 			if req.OnSession != nil {
 				req.OnSession(ref)
 			}
 		}
 	}()
 
-	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, reused), req.PartialReply)
+	var promptText string
+	if delta != nil {
+		promptText = backend.AppendContinuation(delta.Prompt, req.PartialReply)
+	} else {
+		promptText = backend.AppendContinuation(backend.FormatPrompt(req.Messages, reused), req.PartialReply)
+	}
 
 	m.mu.Lock()
 	toolMode := m.toolActivity
@@ -357,7 +362,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 			sess = nil
 			freshReq := req
 			freshReq.ResumeSession = nil
-			newW, newSess, _, rotErr := m.openSession(ctx, acct, freshReq, false)
+			newW, newSess, _, _, rotErr := m.openSession(ctx, acct, freshReq, false)
 			if rotErr != nil {
 				return rotErr
 			}
@@ -408,7 +413,12 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 	})
 	defer unregister()
 
-	atts := backend.PromptAttachments(req.Messages, reused)
+	var atts []backend.Attachment
+	if delta != nil {
+		atts = backend.PromptAttachments(delta.Messages, false)
+	} else {
+		atts = backend.PromptAttachments(req.Messages, reused)
+	}
 	blocks := make([]promptBlock, 0, 1+len(atts))
 	if promptText != "" || len(atts) == 0 {
 		blocks = append(blocks, promptBlock{Type: "text", Text: promptText})
@@ -480,7 +490,7 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 // openSession returns the account's agent process and the session req runs in.
 // reused says the session already holds the earlier turns. prepare says no
 // prompt follows, so req.Messages is the whole conversation so far.
-func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, prepare bool) (*worker, *acpSession, bool, error) {
+func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, req backend.ChatRequest, prepare bool) (*worker, *acpSession, bool, *backend.SwitchDelta, error) {
 	if acct.Backend == "pi" && !acct.UseHostProfile {
 		m.dropWorkerUnless(acct.ID, req.HostTools)
 	}
@@ -492,15 +502,19 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 		cwd, _ = os.Getwd()
 	}
 	if err := backend.SandboxFolder(acct, cwd); err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 
 	w, err := m.getOrStartWorker(ctx, acct, req.HostTools)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 
-	if backend.AnsweredElsewhere(req.SessionKey, acct.ID) {
+	var delta *backend.SwitchDelta
+	if d, ok := backend.DeltaReplay(req.SessionKey, acct.ID, req); ok {
+		delta = &d
+	}
+	if backend.AnsweredElsewhere(req.SessionKey, acct.ID) && delta == nil {
 		w.forgetSession(req.SessionKey)
 	}
 	mcpServers := req.MCPServers
@@ -518,12 +532,21 @@ func (m *Manager) openSession(ctx context.Context, acct config.AccountConfig, re
 			mcpServers = m.withHostMCP(mcpServers, acct, cwd, w.mcpCaps)
 		}
 	}
-	sess, reused, err := w.acquireSession(ctx, req, cwd, mcpServers, prepare)
+	sess, reused, err := w.acquireSession(ctx, req, cwd, mcpServers, prepare, delta)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
+	}
+	var usedDelta *backend.SwitchDelta
+	if delta != nil && reused {
+		w.sessMu.Lock()
+		matched := sess.history == delta.Seen
+		w.sessMu.Unlock()
+		if matched {
+			usedDelta = delta
+		}
 	}
 	w.listenCommands(sess.id, req.OnCommands)
-	return w, sess, reused, nil
+	return w, sess, reused, usedDelta, nil
 }
 
 // withHostMCP adds the MCP servers configured in the user's own copy of the
@@ -2017,7 +2040,7 @@ func (w *worker) closeSession(sess *acpSession) {
 // new one. keep says whether that new one may be stored for the conversation.
 // If background idle compaction holds the session, waitDone is non-nil so the
 // caller can wait for it and retry.
-func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) (sess *acpSession, keep bool, waitDone <-chan struct{}) {
+func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool, delta *backend.SwitchDelta) (sess *acpSession, keep bool, waitDone <-chan struct{}) {
 	var closing []*acpSession
 	w.sessMu.Lock()
 	for key, s := range w.sessions {
@@ -2034,7 +2057,7 @@ func (w *worker) takeSession(req backend.ChatRequest, cwd string, prepare bool) 
 		case s.busy:
 			// Another turn holds it; two prompts can't share a session.
 			keep = false
-		case s.cwd == cwd && (prepare || continues(s.history, req, false)):
+		case s.cwd == cwd && (prepare || continues(s.history, req, false) || (delta != nil && s.history == delta.Seen)):
 			// A prepare sends nothing, so it takes the session as it is; the
 			// prompt that follows checks the history.
 			if s.idleTimer != nil {
@@ -2071,15 +2094,18 @@ func continues(history string, req backend.ChatRequest, prepare bool) bool {
 // resumable reports whether the stored session may be reopened for req in this
 // process: same account started the same way, same folder, and a history that
 // req continues.
-func (w *worker) resumable(ref *backend.AgentSession, req backend.ChatRequest, cwd string, prepare bool) bool {
+func (w *worker) resumable(ref *backend.AgentSession, req backend.ChatRequest, cwd string, prepare bool, delta *backend.SwitchDelta) bool {
 	if ref == nil || ref.SessionID == "" || ref.History == "" || !(w.canResume || w.canLoad) {
 		return false
 	}
 	acctID := w.account().ID
-	return ref.AccountID == acctID && ref.Launch == w.launch && ref.Cwd == cwd &&
-		!ref.Expired(time.Now()) &&
-		!backend.AnsweredElsewhere(req.SessionKey, acctID) &&
-		continues(ref.History, req, prepare)
+	if ref.AccountID != acctID || ref.Launch != w.launch || ref.Cwd != cwd || ref.Expired(time.Now()) {
+		return false
+	}
+	if delta != nil && ref.History == delta.Seen {
+		return true
+	}
+	return !backend.AnsweredElsewhere(req.SessionKey, acctID) && continues(ref.History, req, prepare)
 }
 
 // steerable reports whether a resumed session can be given req's model and
@@ -2091,13 +2117,13 @@ func steerable(sess *acpSession, ref *backend.AgentSession, req backend.ChatRequ
 	return modelOK && effortOK
 }
 
-func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cwd string, mcpServers []any, prepare bool) (*acpSession, bool, error) {
+func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cwd string, mcpServers []any, prepare bool, delta *backend.SwitchDelta) (*acpSession, bool, error) {
 	upstreamModel, reasoningEffort, acpMode := req.UpstreamModel, req.ReasoningEffort, req.ACPMode
 	var sess *acpSession
 	var keep bool
 	for {
 		var waitDone <-chan struct{}
-		sess, keep, waitDone = w.takeSession(req, cwd, prepare)
+		sess, keep, waitDone = w.takeSession(req, cwd, prepare, delta)
 		if waitDone == nil {
 			break
 		}
@@ -2109,7 +2135,7 @@ func (w *worker) acquireSession(ctx context.Context, req backend.ChatRequest, cw
 	}
 	reused := sess != nil && !sess.fresh
 
-	if ref := req.ResumeSession; sess == nil && keep && w.resumable(ref, req, cwd, prepare) {
+	if ref := req.ResumeSession; sess == nil && keep && w.resumable(ref, req, cwd, prepare, delta) {
 		resumed, err := w.resumeSession(ctx, ref.SessionID, cwd, mcpServers)
 		switch {
 		case err == nil && steerable(resumed, ref, req):

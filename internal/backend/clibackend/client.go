@@ -370,12 +370,15 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 
 	var existingSID, history string
 	var lastCtx cliContext
+	useDelta := false
+	var delta backend.SwitchDelta
 	sessMapKey := ""
 	if req.SessionKey != "" {
 		sessMapKey = acct.ID + ":" + req.SessionKey
+		delta, useDelta = backend.DeltaReplay(req.SessionKey, acct.ID, req)
 		for {
 			m.mu.Lock()
-			if backend.AnsweredElsewhere(req.SessionKey, acct.ID) {
+			if backend.AnsweredElsewhere(req.SessionKey, acct.ID) && !useDelta {
 				if prev := m.sessions[sessMapKey]; prev != nil && prev.idleTimer != nil {
 					prev.idleTimer.Stop()
 					prev.idleTimer = nil
@@ -399,12 +402,20 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 					kept.idleTimer = nil
 				}
 				if kept.id != "" {
-					if _, ok := backend.ContinueSession(kept.history, req); ok {
+					if useDelta && kept.history == delta.Seen {
 						existingSID, history, lastCtx = kept.id, kept.history, kept.ctx
+					} else if _, ok := backend.ContinueSession(kept.history, req); ok {
+						existingSID, history, lastCtx = kept.id, kept.history, kept.ctx
+						useDelta = false
 					} else {
 						delete(m.sessions, sessMapKey)
+						useDelta = false
 					}
+				} else {
+					useDelta = false
 				}
+			} else {
+				useDelta = false
 			}
 			m.mu.Unlock()
 			break
@@ -448,12 +459,20 @@ func (m *Manager) Stream(ctx context.Context, acct config.AccountConfig, req bac
 		}
 		m.mu.Unlock()
 		if err == nil {
-			backend.RecordAnswer(req.SessionKey, acct.ID)
+			backend.RecordAnswerFor(req.SessionKey, acct.ID, req)
 		}
 	}()
 
-	promptText := backend.AppendContinuation(backend.FormatPrompt(req.Messages, existingSID != ""), req.PartialReply)
-	promptText += attachmentNotes(ctx, backend.PromptAttachments(req.Messages, existingSID != ""))
+	var promptText string
+	var promptAtts []backend.Attachment
+	if useDelta && existingSID != "" {
+		promptText = backend.AppendContinuation(delta.Prompt, req.PartialReply)
+		promptAtts = backend.PromptAttachments(delta.Messages, false)
+	} else {
+		promptText = backend.AppendContinuation(backend.FormatPrompt(req.Messages, existingSID != ""), req.PartialReply)
+		promptAtts = backend.PromptAttachments(req.Messages, existingSID != "")
+	}
+	promptText += attachmentNotes(ctx, promptAtts)
 	m.mu.Lock()
 	pct, tokens := m.compactPct, m.compactTokens
 	m.mu.Unlock()
