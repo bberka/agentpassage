@@ -261,6 +261,9 @@ func TestUsageHubCustomDropdowns(t *testing.T) {
 		`closeOpenDropdown`,
 		`placeDropdownMenu`,
 		`focusSelect('periodSel')`,
+		`scrollbar-width: thin;`,
+		`scrollbar-color: var(--line-strong) transparent;`,
+		`::-webkit-scrollbar-thumb`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("GET /usage missing custom dropdown piece %q", want)

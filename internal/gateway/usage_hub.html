@@ -32,6 +32,23 @@
   }
 
   * { box-sizing: border-box; }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--line-strong) transparent;
+    }
+  }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--line-strong);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover { background-color: var(--subtle); }
+  *::-webkit-scrollbar-thumb:active { background-color: var(--muted); }
+  *::-webkit-scrollbar-corner { background: transparent; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
