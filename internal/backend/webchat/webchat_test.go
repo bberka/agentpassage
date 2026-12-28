@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -507,12 +509,19 @@ func TestDaemonProxyDiscoverTestAndStream(t *testing.T) {
 	}
 }
 
-func TestStaleDisconnectDoesNotFailReplacementClientTurns(t *testing.T) {
+func TestReconnectFailsOldTurnAndSucceedsOnReplacement(t *testing.T) {
 	mgr := NewManager(t.TempDir(), nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws", mgr.ServeWS)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+
+	acct := config.AccountConfig{
+		ID:      "chatgpt-web-default",
+		Name:    "default",
+		Kind:    config.KindWebChat,
+		Backend: "chatgpt-web",
+	}
 
 	// Connect first extension client.
 	ext1 := dialTestWS(t, srv.URL+"/ws")
@@ -521,44 +530,81 @@ func TestStaleDisconnectDoesNotFailReplacementClientTurns(t *testing.T) {
 	for mgr.activeClient() == nil && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if mgr.activeClient() == nil {
+	c1 := mgr.activeClient()
+	if c1 == nil {
 		t.Fatal("first client did not register")
 	}
 
-	// Register a pending turn owned by the replacement client before ext1's defer runs.
-	ts := &turnStream{ch: make(chan wireEnvelope, 4), doneCh: make(chan wireEnvelope, 1)}
-	mgr.turnsMu.Lock()
-	mgr.turns["turn-new"] = ts
-	mgr.turnsMu.Unlock()
+	oldDone := make(chan error, 1)
+	go func() {
+		oldDone <- mgr.Stream(context.Background(), acct, backend.ChatRequest{
+			Model:         "chatgpt-web/gpt-5",
+			UpstreamModel: "gpt-5",
+			Conversation:  "thread-old",
+			Messages:      []backend.Message{{Role: "user", Content: "Hi"}},
+		}, func(backend.StreamChunk) error { return nil })
+	}()
+	oldReq := ext1.readJSON(t)
+	if oldReq.Type != "run_turn" {
+		t.Fatalf("expected run_turn on first client, got %+v", oldReq)
+	}
 
-	// Connect second client; this closes ext1 and triggers ext1's ServeWS defer.
+	// Connect second client; this closes ext1 and must fail ext1's pending turn.
 	ext2 := dialTestWS(t, srv.URL+"/ws")
 	defer ext2.conn.Close()
-	c1 := mgr.activeClient()
 	deadline = time.Now().Add(2 * time.Second)
-	for mgr.activeClient() == c1 && time.Now().Before(deadline) {
+	for {
+		c := mgr.activeClient()
+		if c != nil && c != c1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replacement client did not register")
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Give ext1's ServeWS defer time to finish.
-	time.Sleep(50 * time.Millisecond)
-	mgr.turnsMu.Lock()
-	_, stillPending := mgr.turns["turn-new"]
-	mgr.turnsMu.Unlock()
-	if !stillPending {
-		t.Fatal("stale client disconnect cleared replacement client's pending turn")
-	}
 	select {
-	case ev := <-ts.doneCh:
-		t.Fatalf("unexpected terminal event on replacement turn: %+v", ev)
-	default:
+	case err := <-oldDone:
+		if err == nil {
+			t.Fatal("old turn succeeded after replacement client connected")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("old turn did not fail promptly on replacement")
+	}
+
+	// A new turn on the replacement connection must still succeed.
+	newDone := make(chan error, 1)
+	var got strings.Builder
+	go func() {
+		newDone <- mgr.Stream(context.Background(), acct, backend.ChatRequest{
+			Model:         "chatgpt-web/gpt-5",
+			UpstreamModel: "gpt-5",
+			Conversation:  "thread-new",
+			Messages:      []backend.Message{{Role: "user", Content: "Hi again"}},
+		}, func(ch backend.StreamChunk) error {
+			got.WriteString(ch.Delta)
+			return nil
+		})
+	}()
+	newReq := ext2.readJSON(t)
+	if newReq.Type != "run_turn" {
+		t.Fatalf("expected run_turn on replacement client, got %+v", newReq)
+	}
+	ext2.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: newReq.TurnID, Delta: "replacement ok"})
+	ext2.sendJSON(t, wireEnvelope{Type: "turn_done", TurnID: newReq.TurnID})
+	if err := <-newDone; err != nil {
+		t.Fatalf("replacement turn failed: %v", err)
+	}
+	if got.String() != "replacement ok" {
+		t.Fatalf("replacement turn text = %q, want %q", got.String(), "replacement ok")
 	}
 }
 
 func TestTerminalEventDeliveredWhenDeltaBufferFull(t *testing.T) {
 	mgr := NewManager(t.TempDir(), nil)
 	ec := &extClient{}
-	ts := &turnStream{ch: make(chan wireEnvelope, 128), doneCh: make(chan wireEnvelope, 1)}
+	ts := &turnStream{ch: make(chan wireEnvelope, 128), doneCh: make(chan wireEnvelope, 1), owner: ec}
 	mgr.turnsMu.Lock()
 	mgr.turns["t-full"] = ts
 	mgr.turnsMu.Unlock()
@@ -568,6 +614,9 @@ func TestTerminalEventDeliveredWhenDeltaBufferFull(t *testing.T) {
 	}
 	mgr.handleWireMessage(ec, wireEnvelope{Type: "turn_done", TurnID: "t-full", Text: "final"})
 
+	if !ts.overflowed.Load() {
+		t.Fatal("expected overflow flag to be set when delta buffer filled")
+	}
 	select {
 	case ev := <-ts.doneCh:
 		if ev.Type != "turn_done" || ev.Text != "final" {
@@ -577,19 +626,112 @@ func TestTerminalEventDeliveredWhenDeltaBufferFull(t *testing.T) {
 		t.Fatal("turn_done was dropped when delta buffer was full")
 	}
 
-	// Also verify turn_error via failAllPending.
-	ts2 := &turnStream{ch: make(chan wireEnvelope, 1), doneCh: make(chan wireEnvelope, 1)}
+	// Also verify turn_error via failPendingForClient.
+	ts2 := &turnStream{ch: make(chan wireEnvelope, 1), doneCh: make(chan wireEnvelope, 1), owner: ec}
 	ts2.ch <- wireEnvelope{Type: "stream_delta", TurnID: "t-err", Delta: "fill"}
 	mgr.turnsMu.Lock()
 	mgr.turns["t-err"] = ts2
 	mgr.turnsMu.Unlock()
-	mgr.failAllPending("disconnected")
+	mgr.failPendingForClient(ec, "disconnected")
 	select {
 	case ev := <-ts2.doneCh:
 		if ev.Type != "turn_error" || ev.ErrorCode != "disconnected" {
 			t.Fatalf("got terminal event %+v, want turn_error disconnected", ev)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("failAllPending dropped turn_error when delta buffer was full")
+		t.Fatal("failPendingForClient dropped turn_error when delta buffer was full")
+	}
+}
+
+func TestStreamDeltaBufferOverflowReturnsError(t *testing.T) {
+	mgr := NewManager(t.TempDir(), nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", mgr.ServeWS)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ext := dialTestWS(t, srv.URL+"/ws")
+	defer ext.conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for mgr.activeClient() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if mgr.activeClient() == nil {
+		t.Fatal("client did not register")
+	}
+
+	acct := config.AccountConfig{
+		ID:      "chatgpt-web-default",
+		Name:    "default",
+		Kind:    config.KindWebChat,
+		Backend: "chatgpt-web",
+	}
+	firstDelta := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- mgr.Stream(context.Background(), acct, backend.ChatRequest{
+			Model:         "chatgpt-web/gpt-5",
+			UpstreamModel: "gpt-5",
+			Conversation:  "thread-overflow",
+			Messages:      []backend.Message{{Role: "user", Content: "Hi"}},
+		}, func(backend.StreamChunk) error {
+			select {
+			case <-firstDelta:
+			default:
+				close(firstDelta)
+			}
+			<-release
+			return nil
+		})
+	}()
+
+	req := ext.readJSON(t)
+	if req.Type != "run_turn" {
+		t.Fatalf("expected run_turn, got %+v", req)
+	}
+	ext.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: req.TurnID, Delta: "first"})
+	select {
+	case <-firstDelta:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream callback was not invoked for first delta")
+	}
+
+	mgr.turnsMu.Lock()
+	ts := mgr.turns[req.TurnID]
+	mgr.turnsMu.Unlock()
+	if ts == nil {
+		t.Fatal("turn stream not registered")
+	}
+
+	// Callback is blocked, so the next deltas fill the 128-slot buffer and overflow.
+	for i := range 200 {
+		ext.sendJSON(t, wireEnvelope{Type: "stream_delta", TurnID: req.TurnID, Delta: fmt.Sprintf("d%d", i)})
+	}
+	ext.sendJSON(t, wireEnvelope{Type: "turn_done", TurnID: req.TurnID, Text: "final"})
+
+	deadline = time.Now().Add(2 * time.Second)
+	for !ts.overflowed.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("delta buffer never overflowed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	unblock()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected stream overflow error, got truncated success")
+		}
+		if !errors.Is(err, errStreamDeltaOverflow) {
+			t.Fatalf("expected overflow error, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not return after overflow")
 	}
 }
