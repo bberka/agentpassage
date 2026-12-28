@@ -31,7 +31,7 @@ type Tokens struct {
 // Image and audio models are billed per image, per minute or per 1,000
 // characters rather than per token; requestPrice below carries their flat
 // reference prices.
-const PricesChecked = "2026-12-16"
+const PricesChecked = "2026-12-28"
 
 func flat(in, cacheRead, cacheWrite, out float64) Rate {
 	return Rate{Input: in, CacheRead: cacheRead, CacheWrite: cacheWrite, Output: out}
@@ -157,6 +157,9 @@ var aliases = map[string]string{
 	"haiku":                              "claude-haiku-5-5",
 	"deepseek-v4-flash":                  "deepseek-flash",
 	"deepseek-v4-flash-vision-exp":       "deepseek-flash",
+	"deepseek-v4.1-flash":                "deepseek-flash",
+	"deepseek-v4.1-flash-1017":           "deepseek-flash",
+	"deepseek-v4.1-flash-1214":           "deepseek-flash",
 	"gemini-3.1-pro-preview-customtools": "gemini-3.1-pro-preview",
 }
 

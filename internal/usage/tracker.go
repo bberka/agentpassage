@@ -166,6 +166,9 @@ type Summary struct {
 	UnpricedRequests int            `json:"unpriced_requests,omitempty"`
 	AvgLatencyMs     int64          `json:"avg_latency_ms"`
 	AvgTokPerSec     float64        `json:"avg_tok_per_sec"`
+	LiveTokPerSec    float64        `json:"live_tok_per_sec"`
+	LiveWindowSec    int            `json:"live_window_sec"`
+	LiveRequests     int            `json:"live_requests,omitempty"`
 	Hourly24h        []Bucket       `json:"hourly_24h"`
 	Daily14d         []Bucket       `json:"daily_14d"`
 	ByAccount        []AccountUsage `json:"by_account"`
@@ -594,6 +597,10 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 	cutoff5h := now.Add(-5 * time.Hour)
 	cutoff24h := now.Add(-24 * time.Hour)
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
+	const liveWindowSec = 10
+	liveStart := now.Add(-liveWindowSec * time.Second)
+	var liveTokens float64
+	var liveReqs int
 
 	type acctAgg struct {
 		u        AccountUsage
@@ -656,6 +663,19 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 			aa.u.Reqs7d++
 			aa.u.Tokens7d += r.TotalTokens
 			s.Requests7d++
+		}
+
+		if r.CompletionTokens > 0 && r.DurationMs > 0 && !r.Time.Before(liveStart) && !r.Time.After(now) {
+			rStart := r.Time.Add(-time.Duration(r.DurationMs) * time.Millisecond)
+			ovStart := rStart
+			if ovStart.Before(liveStart) {
+				ovStart = liveStart
+			}
+			if r.Time.After(ovStart) {
+				overlapMs := float64(r.Time.Sub(ovStart)) / float64(time.Millisecond)
+				liveTokens += float64(r.CompletionTokens) * (overlapMs / float64(r.DurationMs))
+				liveReqs++
+			}
 		}
 
 		if !cutoffPeriod.IsZero() && r.Time.Before(cutoffPeriod) {
@@ -834,6 +854,9 @@ func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 		s.AvgLatencyMs = totalLatMs / int64(s.TotalRequests)
 	}
 	s.AvgTokPerSec = TokPerSec(totalTokOut, totalTokDurMs)
+	s.LiveWindowSec = liveWindowSec
+	s.LiveTokPerSec = liveTokens / float64(liveWindowSec)
+	s.LiveRequests = liveReqs
 	s.CacheHitRate = CacheHitRate(s.PromptTokens, s.CacheReadTokens)
 	for i := range s.Hourly24h {
 		s.Hourly24h[i].CacheHitRate = CacheHitRate(s.Hourly24h[i].PromptTokens, s.Hourly24h[i].CacheReadTokens)

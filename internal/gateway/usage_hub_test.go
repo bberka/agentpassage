@@ -67,10 +67,10 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
 	html := hub.Body.String()
 	for _, want := range []string{
-		`id="kIn"`, `id="kOut"`, `id="kCache"`, `id="kTps"`,
+		`id="kIn"`, `id="kOut"`, `id="kCache"`, `id="kTps"`, `id="kLiveTps"`,
 		`<th class="num">In</th>`, `<th class="num">Out</th>`,
 		`<th class="num">Cache</th>`, `<th class="num">Hit</th>`, `<th class="num">Tok/s</th>`,
-		"tokenCells", "cache_hit_rate", "avg_tok_per_sec",
+		"tokenCells", "cache_hit_rate", "avg_tok_per_sec", "live_tok_per_sec",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("GET /usage missing %q", want)
@@ -118,6 +118,9 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"avg_tok_per_sec":100`) {
 		t.Errorf("/admin/usage JSON missing avg_tok_per_sec: 100")
+	}
+	if !strings.Contains(rec.Body.String(), `"live_tok_per_sec":`) {
+		t.Errorf("/admin/usage JSON missing live_tok_per_sec")
 	}
 }
 
@@ -234,5 +237,39 @@ func TestUsageHubSeparatesLoadedPeriodAndGuardsStaleFetches(t *testing.T) {
 	}
 	if !strings.Contains(fetchBlock[loadAt:], "render();") {
 		t.Error("fetchData does not render after updating loadedPeriodMode")
+	}
+}
+
+func TestUsageHubCustomDropdowns(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+
+	for _, want := range []string{
+		`wrap.className = 'dd';`,
+		`trigger.className = 'dd-trigger';`,
+		`menu.className = 'dd-menu';`,
+		`setAttribute('role', 'listbox')`,
+		`setAttribute('role', 'option')`,
+		`appearance: none;`,
+		`initCustomSelects()`,
+		`syncCustomSelects()`,
+		`closeOpenDropdown`,
+		`placeDropdownMenu`,
+		`focusSelect('periodSel')`,
+		`scrollbar-width: thin;`,
+		`scrollbar-color: var(--line-strong) transparent;`,
+		`::-webkit-scrollbar-thumb`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing custom dropdown piece %q", want)
+		}
 	}
 }
