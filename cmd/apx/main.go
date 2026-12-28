@@ -125,6 +125,8 @@ func run(args []string) error {
 			return cmdBackup(args[1:])
 		case "restore":
 			return cmdRestore(args[1:])
+		case "bundle":
+			return cmdBundle(args[1:])
 		case "export-sessions":
 			return cmdExportSessions(args[1:])
 		case "import-sessions":
@@ -204,6 +206,7 @@ Usage:
   apx export-env [--shell sh]     Print shell exports for OpenAI/Anthropic clients
   apx backup <file.tar.gz>        Full backup: config, keys, logins, sessions, usage (--full keeps all agent profile files)
   apx restore <file.tar.gz>       Restore a backup (refuses while apx runs; --force overrides); replaced files go to restore-backup-<time>/
+  apx bundle <cmd>                Encrypted multi-machine bundles (export -o <path> | inspect <path> | import <path>)
   apx export-sessions <file>      Back up saved conversations (holds chat text)
   apx import-sessions <file>      Restore them; --overwrite replaces newer local ones
   apx gc [--apply] [--sessions-days 0] [--compress-sessions] [--keep-backups 5] [--prune-agy-orphans] [--agy-orphan-hours 24] [--include-agy] [--agy-days 30] [--json]
