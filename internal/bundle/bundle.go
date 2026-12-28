@@ -212,7 +212,7 @@ func decodePayload(payload []byte, lim bundleLimits) (*Bundle, error) {
 		if entryCount > lim.maxEntries {
 			return nil, fmt.Errorf("%w: too many tar entries", ErrInvalidBundle)
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != 0 {
 			return nil, fmt.Errorf("%w: unsupported tar entry type %q for %q", ErrInvalidBundle, hdr.Typeflag, hdr.Name)
 		}
 		if hdr.Size < 0 {

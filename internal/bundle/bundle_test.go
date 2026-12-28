@@ -88,7 +88,7 @@ func buildRawTar(t *testing.T, entries []tarEntry) []byte {
 			Linkname: e.linkname,
 			ModTime:  time.Unix(0, 0),
 		}
-		if e.typeflag != tar.TypeReg && e.typeflag != tar.TypeRegA {
+		if e.typeflag != tar.TypeReg && e.typeflag != 0 {
 			hdr.Size = 0
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
