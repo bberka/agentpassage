@@ -328,6 +328,10 @@ func WriteFile(path string, b *Bundle, passphrase string) error {
 		_ = tmp.Close()
 		return fmt.Errorf("write temporary bundle: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temporary bundle: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temporary bundle: %w", err)
 	}
@@ -340,9 +344,33 @@ func WriteFile(path string, b *Bundle, passphrase string) error {
 
 // ReadFile reads and decodes a bundle from path.
 func ReadFile(path, passphrase string) (*Bundle, error) {
-	data, err := os.ReadFile(path)
+	return readFileWithLimit(path, passphrase, MaxPayloadBytes)
+}
+
+func readFileWithLimit(path, passphrase string, maxPayload int64) (*Bundle, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: bundle is not a regular file", ErrInvalidBundle)
+	}
+	limit := int64(headerSize) + maxPayload
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%w: bundle file exceeds size limit", ErrPayloadTooLarge)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: bundle file exceeds size limit", ErrPayloadTooLarge)
 	}
 	return Decode(data, passphrase)
 }

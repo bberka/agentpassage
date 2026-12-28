@@ -203,6 +203,27 @@ func TestWriteReadFile(t *testing.T) {
 	}
 }
 
+func TestReadFileRejectsOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "oversized"+FileExtension)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	const maxPayload = 1024
+	if err := f.Truncate(int64(headerSize) + maxPayload + 1); err != nil {
+		_ = f.Close()
+		t.Fatalf("Truncate: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, err := readFileWithLimit(path, "passphrase", maxPayload); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("readFileWithLimit error = %v, want ErrPayloadTooLarge", err)
+	}
+}
+
 func TestWriteFileFailureLeavesNoTemp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad"+FileExtension)
