@@ -47,6 +47,10 @@ apx bundle import <path> [--sections docs,skills,...] [--conflict skip|overwrite
 - `--conflict fail` exits non-zero without writing anything when any destination already exists.
 - Unrelated files in the target directories are left alone.
 
+## TUI
+
+In the TUI, open **Settings → Maintenance → Backup & transfer** and pick **Export encrypted bundle**, **Inspect encrypted bundle**, or **Import encrypted bundle**. The forms use masked passphrase fields, section toggles, a conflict mode picker (`skip`, `overwrite`, `fail`), and a preview with an explicit confirm or cancel before an import writes anything. Passphrase fields are cleared when the window closes, cancels, or finishes.
+
 ## Passphrase sources
 
 Passphrases are never accepted as command-line arguments (`--passphrase` is rejected explicitly), so they do not appear in shell history or process lists.
