@@ -236,3 +236,34 @@ func TestUsageHubSeparatesLoadedPeriodAndGuardsStaleFetches(t *testing.T) {
 		t.Error("fetchData does not render after updating loadedPeriodMode")
 	}
 }
+
+func TestUsageHubCustomDropdowns(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+
+	for _, want := range []string{
+		`wrap.className = 'dd';`,
+		`trigger.className = 'dd-trigger';`,
+		`menu.className = 'dd-menu';`,
+		`setAttribute('role', 'listbox')`,
+		`setAttribute('role', 'option')`,
+		`appearance: none;`,
+		`initCustomSelects()`,
+		`syncCustomSelects()`,
+		`closeOpenDropdown`,
+		`placeDropdownMenu`,
+		`focusSelect('periodSel')`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing custom dropdown piece %q", want)
+		}
+	}
+}

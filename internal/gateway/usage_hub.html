@@ -54,7 +54,96 @@
     transition: border-color .14s ease, background-color .14s ease, color .14s ease;
   }
   button, select { cursor: pointer; font-weight: 600; font-size: 13px; }
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239ab0b1' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 12px 12px;
+  }
   button:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--accent-dark); }
+
+  /* Custom accessible dropdowns */
+  .dd { position: relative; display: inline-flex; align-items: center; }
+  .dd-native {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    pointer-events: none;
+  }
+  .dd-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 120px;
+    padding: 6px 10px 6px 11px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .dd-trigger[aria-expanded="true"] {
+    border-color: var(--accent-dark);
+    background: var(--wash);
+  }
+  .dd-chevron {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: transform .14s ease, color .14s ease;
+  }
+  .dd.open .dd-chevron { transform: rotate(180deg); color: var(--accent); }
+  .dd-menu {
+    position: fixed;
+    z-index: 60;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    min-width: 164px;
+    max-height: min(280px, 50vh);
+    overflow-y: auto;
+    background: var(--paper-raised);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, .52), 0 2px 6px rgba(0, 0, 0, .32);
+  }
+  .dd-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .dd-option:hover, .dd-option[data-active="true"] {
+    background: var(--wash);
+    outline: none;
+  }
+  .dd-option[aria-selected="true"] {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .dd-check {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    opacity: 0;
+  }
+  .dd-option[aria-selected="true"] .dd-check { opacity: 1; }
+  .table-toolbar .dd-trigger {
+    min-height: 32px;
+    min-width: 132px;
+    padding: 4px 8px 4px 10px;
+    font-size: 12px;
+  }
+  .table-toolbar .dd-option { padding: 6px 9px; font-size: 12px; }
   button:disabled { cursor: wait; opacity: .65; }
   button.primary {
     background: var(--accent);
@@ -930,7 +1019,7 @@ function showApp() {
   $('topBar').classList.remove('hidden');
   $('app').classList.remove('hidden');
   $('keyInput').value = '';
-  if (wasLocked) $('periodSel').focus();
+  if (wasLocked) focusSelect('periodSel');
 }
 
 function lockDashboard(msg) {
@@ -946,6 +1035,7 @@ function lockDashboard(msg) {
   $('recentSearch').value = '';
   $('acctStateFilter').value = 'all';
   $('recentFilter').value = 'all';
+  syncCustomSelects();
   quotaPage = 0;
   $('unlockBtn').disabled = false;
   $('unlockBtn').textContent = 'Unlock';
@@ -1378,6 +1468,7 @@ function renderSwitchSummary(u) {
     '<button type="button" class="ghost" id="filterDropsBtn">' + (drops > 0 ? 'Show switch drops' : 'Show switched') + '</button>';
   $('filterDropsBtn').onclick = () => {
     $('recentFilter').value = drops > 0 ? 'drops' : 'switched';
+    syncCustomSelects();
     expanded.recent = true;
     render();
     $('recentSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1435,6 +1526,7 @@ function render() {
   const bQuery = $('breakdownSearch').value.trim().toLowerCase();
   const stateFilter = $('acctStateFilter').value;
   $('acctStateFilter').hidden = breakdown !== 'acct';
+  syncCustomSelects();
   const breakdownFiltered = !!bQuery || (breakdown === 'acct' && stateFilter !== 'all');
   $('breakdownReset').classList.toggle('hidden', !breakdownFiltered);
 
@@ -1638,11 +1730,13 @@ function render() {
 function resetBreakdownFilters() {
   $('breakdownSearch').value = '';
   $('acctStateFilter').value = 'all';
+  syncCustomSelects();
   render();
 }
 function resetRecentFilters() {
   $('recentSearch').value = '';
   $('recentFilter').value = 'all';
+  syncCustomSelects();
   render();
 }
 
@@ -1734,6 +1828,7 @@ document.querySelectorAll('[data-breakdown]').forEach(button => {
 // Keyboard shortcuts: '/' focuses breakdown search when not typing; Escape clears active search.
 document.addEventListener('keydown', event => {
   if ($('app').classList.contains('hidden')) return;
+  if (document.querySelector('.dd.open')) return;
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   const inField = tag === 'input' || tag === 'textarea' || tag === 'select';
   if (event.key === '/' && !inField && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -1746,6 +1841,188 @@ document.addEventListener('keydown', event => {
   }
 });
 
+const customSelects = new Map();
+let openDropdown = null;
+
+function focusSelect(id) {
+  const entry = customSelects.get(id);
+  if (entry) entry.trigger.focus();
+  else $(id)?.focus();
+}
+
+function syncCustomSelects() {
+  customSelects.forEach(entry => entry.sync());
+}
+
+function closeOpenDropdown(restoreFocus = false) {
+  if (!openDropdown) return;
+  const { wrap, trigger, menu } = openDropdown;
+  openDropdown = null;
+  wrap.classList.remove('open');
+  trigger.setAttribute('aria-expanded', 'false');
+  menu.hidden = true;
+  if (restoreFocus) trigger.focus();
+}
+
+function placeDropdownMenu(trigger, menu) {
+  const rect = trigger.getBoundingClientRect();
+  const minW = Math.max(rect.width, 164);
+  menu.style.minWidth = minW + 'px';
+  menu.style.maxWidth = Math.max(164, window.innerWidth - 16) + 'px';
+  const menuW = menu.offsetWidth || minW;
+  const menuH = menu.offsetHeight || 160;
+  let left = rect.left;
+  if (left + menuW > window.innerWidth - 8) left = Math.max(8, rect.right - menuW);
+  const spaceBelow = window.innerHeight - rect.bottom - 8;
+  const top = (spaceBelow < menuH && rect.top - 8 > spaceBelow)
+    ? Math.max(8, rect.top - menuH - 6)
+    : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6);
+  menu.style.left = Math.round(left) + 'px';
+  menu.style.top = Math.round(Math.max(8, top)) + 'px';
+}
+
+function initCustomSelects() {
+  const chevronSVG = '<svg class="dd-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+  const checkSVG = '<svg class="dd-check" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.5L5.5 10.5L11.5 3.5"/></svg>';
+
+  document.querySelectorAll('#app select').forEach(sel => {
+    if (customSelects.has(sel.id)) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'dd';
+    wrap.dataset.for = sel.id;
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.classList.add('dd-native');
+    sel.tabIndex = -1;
+    sel.setAttribute('aria-hidden', 'true');
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'dd-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', sel.id + '-menu');
+    const labelText = document.createElement('span');
+    trigger.appendChild(labelText);
+    trigger.insertAdjacentHTML('beforeend', chevronSVG);
+
+    const assocLabel = document.querySelector('label[for="' + sel.id + '"]');
+    if (assocLabel) {
+      if (!assocLabel.id) assocLabel.id = sel.id + '-label';
+      trigger.setAttribute('aria-labelledby', assocLabel.id + ' ' + (trigger.id = sel.id + '-trigger'));
+      assocLabel.onclick = e => {
+        e.preventDefault();
+        trigger.focus();
+      };
+    } else if (sel.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', sel.getAttribute('aria-label'));
+    }
+
+    const menu = document.createElement('ul');
+    menu.className = 'dd-menu';
+    menu.id = sel.id + '-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    if (sel.getAttribute('aria-label')) menu.setAttribute('aria-label', sel.getAttribute('aria-label'));
+
+    const options = Array.from(sel.options).map((opt, idx) => {
+      const li = document.createElement('li');
+      li.className = 'dd-option';
+      li.setAttribute('role', 'option');
+      li.tabIndex = -1;
+      li.dataset.value = opt.value;
+      li.dataset.index = String(idx);
+      const txt = document.createElement('span');
+      txt.textContent = opt.textContent;
+      li.appendChild(txt);
+      li.insertAdjacentHTML('beforeend', checkSVG);
+      menu.appendChild(li);
+      return li;
+    });
+
+    wrap.appendChild(trigger);
+    wrap.appendChild(menu);
+
+    let activeIdx = Math.max(0, sel.selectedIndex);
+    const setActive = idx => {
+      activeIdx = Math.max(0, Math.min(options.length - 1, idx));
+      options.forEach((li, i) => {
+        li.dataset.active = i === activeIdx ? 'true' : 'false';
+      });
+      options[activeIdx]?.focus({ preventScroll: true });
+    };
+
+    const sync = () => {
+      wrap.hidden = sel.hidden;
+      if (sel.hidden && openDropdown?.wrap === wrap) closeOpenDropdown(false);
+      const cur = sel.options[sel.selectedIndex] || sel.options[0];
+      labelText.textContent = cur ? cur.textContent : '';
+      options.forEach((li, i) => {
+        const selected = i === sel.selectedIndex;
+        li.setAttribute('aria-selected', selected ? 'true' : 'false');
+        li.dataset.active = 'false';
+      });
+    };
+
+    const choose = idx => {
+      const opt = sel.options[idx];
+      if (!opt) return;
+      const changed = sel.value !== opt.value;
+      sel.value = opt.value;
+      sync();
+      closeOpenDropdown(true);
+      if (changed) sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    const open = () => {
+      if (openDropdown && openDropdown.wrap !== wrap) closeOpenDropdown(false);
+      wrap.classList.add('open');
+      trigger.setAttribute('aria-expanded', 'true');
+      menu.hidden = false;
+      openDropdown = { wrap, trigger, menu };
+      placeDropdownMenu(trigger, menu);
+      setActive(Math.max(0, sel.selectedIndex));
+    };
+
+    trigger.onclick = () => {
+      if (openDropdown?.wrap === wrap) closeOpenDropdown(false);
+      else open();
+    };
+    trigger.onkeydown = e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    };
+    menu.onkeydown = e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setActive(activeIdx + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(activeIdx - 1); }
+      else if (e.key === 'Home') { e.preventDefault(); setActive(0); }
+      else if (e.key === 'End') { e.preventDefault(); setActive(options.length - 1); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(activeIdx); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeOpenDropdown(true); }
+      else if (e.key === 'Tab') { closeOpenDropdown(false); }
+    };
+    options.forEach((li, idx) => {
+      li.onmouseenter = () => setActive(idx);
+      li.onclick = e => { e.stopPropagation(); choose(idx); };
+    });
+
+    sel.addEventListener('change', sync);
+    customSelects.set(sel.id, { wrap, trigger, menu, sync });
+    sync();
+  });
+
+  document.addEventListener('pointerdown', e => {
+    if (openDropdown && !openDropdown.wrap.contains(e.target)) closeOpenDropdown(false);
+  });
+  window.addEventListener('resize', () => closeOpenDropdown(false));
+  window.addEventListener('scroll', e => {
+    if (openDropdown && !openDropdown.menu.contains(e.target)) closeOpenDropdown(false);
+  }, true);
+}
+
+initCustomSelects();
 initSortableHeaders();
 fetchData();
 setInterval(() => { if (autoRefresh && apiKey) fetchData(); }, 3000);
