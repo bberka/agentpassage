@@ -531,3 +531,48 @@ func TestTrackerReloadsReplacedFileOfEqualSize(t *testing.T) {
 		t.Fatalf("recent = %+v, want replacement record with account b", sum.Recent)
 	}
 }
+
+func TestSummaryLiveTokPerSecConcurrentSum(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	tr := NewWithClock(t.TempDir(), func() time.Time { return now })
+	defer tr.Close()
+
+	// 10 concurrent agents each generating 100 tok/s over the last 10s -> 1000 tok/s global sum.
+	for i := range 10 {
+		tr.Record(Record{
+			Time:             now,
+			Account:          "acct/" + string(rune('a'+i)),
+			Model:            "deepseek-v4.1-flash-1214",
+			Status:           200,
+			DurationMs:       10_000,
+			PromptTokens:     100,
+			CompletionTokens: 1000,
+		})
+	}
+	// A stale request before the 10s window must not contribute to live TPS.
+	tr.Record(Record{
+		Time:             now.Add(-20 * time.Second),
+		Account:          "acct/old",
+		Model:            "deepseek-v4.1-flash-1214",
+		Status:           200,
+		DurationMs:       5_000,
+		PromptTokens:     100,
+		CompletionTokens: 5000,
+	})
+
+	sum := tr.SummaryPeriodAt(now, "1h")
+	if sum.LiveWindowSec != 10 {
+		t.Fatalf("LiveWindowSec = %d, want 10", sum.LiveWindowSec)
+	}
+	if sum.LiveRequests != 10 {
+		t.Fatalf("LiveRequests = %d, want 10", sum.LiveRequests)
+	}
+	if math.Abs(sum.LiveTokPerSec-1000) > 1e-6 {
+		t.Fatalf("LiveTokPerSec = %v, want 1000", sum.LiveTokPerSec)
+	}
+	// After 11s with no new requests, live TPS decays to zero.
+	later := tr.SummaryPeriodAt(now.Add(11*time.Second), "1h")
+	if later.LiveTokPerSec != 0 || later.LiveRequests != 0 {
+		t.Fatalf("decayed LiveTokPerSec/LiveRequests = %v/%d, want 0/0", later.LiveTokPerSec, later.LiveRequests)
+	}
+}

@@ -67,10 +67,10 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	h.ServeHTTP(hub, httptest.NewRequest(http.MethodGet, "/usage", nil))
 	html := hub.Body.String()
 	for _, want := range []string{
-		`id="kIn"`, `id="kOut"`, `id="kCache"`, `id="kTps"`,
+		`id="kIn"`, `id="kOut"`, `id="kCache"`, `id="kTps"`, `id="kLiveTps"`,
 		`<th class="num">In</th>`, `<th class="num">Out</th>`,
 		`<th class="num">Cache</th>`, `<th class="num">Hit</th>`, `<th class="num">Tok/s</th>`,
-		"tokenCells", "cache_hit_rate", "avg_tok_per_sec",
+		"tokenCells", "cache_hit_rate", "avg_tok_per_sec", "live_tok_per_sec",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("GET /usage missing %q", want)
@@ -118,6 +118,9 @@ func TestUsageHubShowsSeparatedTokensAndCacheHits(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"avg_tok_per_sec":100`) {
 		t.Errorf("/admin/usage JSON missing avg_tok_per_sec: 100")
+	}
+	if !strings.Contains(rec.Body.String(), `"live_tok_per_sec":`) {
+		t.Errorf("/admin/usage JSON missing live_tok_per_sec")
 	}
 }
 

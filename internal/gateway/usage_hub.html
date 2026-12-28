@@ -777,9 +777,9 @@
       <dd class="note" id="kCacheSub"></dd>
     </div>
     <div>
-      <dt><span>Average speed</span><span class="hint-mark" title="Effective output tokens per second across completed requests with duration and output tokens." aria-label="Speed info">?</span></dt>
-      <dd class="value" id="kTps"></dd>
-      <dd class="note">Effective output speed</dd>
+      <dt><span>Global speed (10s)</span><span class="hint-mark" title="Sum of output tokens per second across all overlapping requests in the last 10 seconds." aria-label="Global speed info">?</span></dt>
+      <dd class="value" id="kLiveTps"></dd>
+      <dd class="note" id="kTps"></dd>
     </div>
   </dl>
 
@@ -999,6 +999,7 @@ const fmtHit = o => hitRateOf(o).toFixed(0) + '%';
 const fmtTps = v => {
   const n = Number(v || 0);
   if (n <= 0) return '—';
+  if (n >= 999.5) return (n / 1000).toFixed(1) + 'k tok/s';
   return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' tok/s';
 };
 const fmtTpsCell = v => {
@@ -1533,7 +1534,10 @@ function render() {
 
   $('kLat').textContent = u.total_requests ? fmtDur(u.avg_latency_ms) : '—';
   $('kModels').textContent = fmtNum(s.models_count) + ' exposed models' + (s.secrets_backend ? ' · ' + s.secrets_backend : '');
-  $('kTps').textContent = fmtTps(u.avg_tok_per_sec);
+  const liveTps = Number(u.live_tok_per_sec || 0);
+  const liveReqs = Number(u.live_requests || 0);
+  $('kLiveTps').textContent = liveTps > 0 ? fmtTps(liveTps) : '0 tok/s';
+  $('kTps').textContent = 'Avg: ' + fmtTps(u.avg_tok_per_sec) + (liveReqs > 0 ? ' · ' + fmtNum(liveReqs) + ' in last ' + (u.live_window_sec || 10) + 's' : ' · idle');
   $('kCost').textContent = fmtCost(u.estimated_cost_usd);
   $('kCostSub').textContent = 'estimate at list prices' + (u.unpriced_requests ? ' · ' + fmtNum(u.unpriced_requests) + ' unpriced' : '');
 
