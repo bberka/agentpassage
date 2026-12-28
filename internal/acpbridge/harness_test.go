@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/connect"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/secrets"
@@ -634,5 +635,195 @@ func TestAPIKeyExistingHarnessIsolatesConcurrentServers(t *testing.T) {
 	sharedPath := filepath.Join(dir, "profiles", "opencode", "default", ".config", "opencode", "opencode.json")
 	if _, err := os.Stat(sharedPath); !os.IsNotExist(err) {
 		t.Fatalf("expected shared %s not to be written, stat err=%v", sharedPath, err)
+	}
+}
+
+func TestPiHarnessSessionsPersistAcrossClose(t *testing.T) {
+	profileDir := filepath.Join(t.TempDir(), "profiles", "pi", managedHarnessName)
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{}
+	instanceDir, err := srv.ensureHarnessInstanceDir(config.APIKeyHarnessPi, profileDir)
+	if err != nil {
+		t.Fatalf("ensure Pi harness instance dir: %v", err)
+	}
+
+	sharedSessions := filepath.Join(profileDir, "sessions")
+	info, err := os.Stat(sharedSessions)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected persistent shared sessions dir %s, info=%v err=%v", sharedSessions, info, err)
+	}
+
+	sessionPath := filepath.Join(instanceDir, "sessions", "persisted.json")
+	if err := os.WriteFile(sessionPath, []byte(`{"id":"persisted"}`), 0o600); err != nil {
+		t.Fatalf("write session through isolated Pi dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sharedSessions, "persisted.json")); err != nil {
+		t.Fatalf("expected session file in shared profile sessions dir: %v", err)
+	}
+
+	srv.closeLoopback()
+	if _, err := os.Stat(instanceDir); !os.IsNotExist(err) {
+		t.Fatalf("expected instance dir %s removed on close, stat err=%v", instanceDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(sharedSessions, "persisted.json")); err != nil {
+		t.Fatalf("session file lost after server close: %v", err)
+	}
+}
+
+func TestLinkPiProfileEntriesReportsReadError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-profile")
+	if err := linkPiProfileEntries(missing, t.TempDir()); err == nil {
+		t.Fatal("expected missing shared Pi profile to return an error")
+	}
+}
+
+func TestIsolatedHarnessPreservesCustomProviderConfig(t *testing.T) {
+	cases := []struct {
+		name         string
+		harness      string
+		sharedConfig string
+		customMarker string
+	}{
+		{
+			name:         "pi",
+			harness:      config.APIKeyHarnessPi,
+			sharedConfig: `{"providers":{"custom":{"baseUrl":"https://custom.example/v1","apiKey":"custom-key"}}}`,
+			customMarker: `"custom"`,
+		},
+		{
+			name:         "opencode",
+			harness:      config.APIKeyHarnessOpenCode,
+			sharedConfig: `{"theme":"dark","provider":{"anthropic":{"name":"Anthropic"}}}`,
+			customMarker: `"anthropic"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := config.Default()
+			cfg.Accounts = []config.AccountConfig{
+				{
+					ID:      "ds",
+					Name:    "main",
+					Kind:    config.KindAPIKey,
+					Backend: "deepseek",
+					Enabled: true,
+					Models:  []string{"deepseek-chat"},
+				},
+			}
+			cfg.Normalize()
+
+			reg, _ := descriptors.LoadRegistry(dir)
+			sec := secrets.NewFileOnly(dir)
+			gw := gateway.New(dir, cfg, sec, reg, nil)
+			t.Cleanup(func() {
+				_ = gw.Usage().Close()
+				gw.ACP().Close()
+			})
+			srv := New(gw)
+			t.Cleanup(srv.closeLoopback)
+
+			profileDir, err := config.EnsureProfileDir(dir, tc.harness, "default")
+			if err != nil {
+				t.Fatalf("ensure profile dir: %v", err)
+			}
+			sharedPath := connect.HarnessManagedConfigPath(tc.harness, profileDir)
+			if err := os.MkdirAll(filepath.Dir(sharedPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sharedPath, []byte(tc.sharedConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			acct := config.AccountConfig{
+				ID:      "existing-" + tc.harness,
+				Name:    "default",
+				Kind:    config.KindACP,
+				Backend: tc.harness,
+				Enabled: true,
+			}
+			got, err := srv.syncIsolatedHarness(cfg, acct, profileDir, "http://127.0.0.1:12345")
+			if err != nil {
+				t.Fatalf("sync isolated harness: %v", err)
+			}
+
+			var instanceConfig string
+			switch tc.harness {
+			case config.APIKeyHarnessPi:
+				instanceConfig = filepath.Join(got.CustomEnv["PI_CODING_AGENT_DIR"], "models.json")
+			case config.APIKeyHarnessOpenCode:
+				instanceConfig = filepath.Join(got.CustomEnv["XDG_CONFIG_HOME"], "opencode", "opencode.json")
+			}
+			raw, err := os.ReadFile(instanceConfig)
+			if err != nil {
+				t.Fatalf("read instance config %s: %v", instanceConfig, err)
+			}
+			if !strings.Contains(string(raw), tc.customMarker) {
+				t.Fatalf("custom provider %s lost from instance config: %s", tc.customMarker, raw)
+			}
+			if !strings.Contains(string(raw), `"apx"`) {
+				t.Fatalf("apx provider missing from instance config: %s", raw)
+			}
+			sharedAfter, err := os.ReadFile(sharedPath)
+			if err != nil {
+				t.Fatalf("read shared config: %v", err)
+			}
+			if string(sharedAfter) != tc.sharedConfig {
+				t.Fatalf("shared config was modified: got %s, want %s", sharedAfter, tc.sharedConfig)
+			}
+		})
+	}
+}
+
+func TestStaleHarnessInstanceCleanupSkipsLivePID(t *testing.T) {
+	profileDir := filepath.Join(t.TempDir(), "profile")
+	root := filepath.Join(profileDir, harnessInstancesDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	staleDir := filepath.Join(root, "run-stale")
+	liveDir := filepath.Join(root, "run-live")
+	unownedDir := filepath.Join(root, "run-unowned")
+	for _, d := range []string{staleDir, liveDir, unownedDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeHarnessInstanceOwner(staleDir, 999999999); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHarnessInstanceOwner(liveDir, os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "opencode.json"), []byte(`{"apiKey":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(liveDir, "opencode.json"), []byte(`{"apiKey":"live"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{}
+	t.Cleanup(srv.closeLoopback)
+	instanceDir, err := srv.ensureHarnessInstanceDir(config.APIKeyHarnessOpenCode, profileDir)
+	if err != nil {
+		t.Fatalf("ensure OpenCode harness instance dir: %v", err)
+	}
+
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale instance dir %s removed, stat err=%v", staleDir, err)
+	}
+	if _, err := os.Stat(liveDir); err != nil {
+		t.Fatalf("expected live instance dir %s preserved: %v", liveDir, err)
+	}
+	if _, err := os.Stat(unownedDir); err != nil {
+		t.Fatalf("expected unowned instance dir %s preserved: %v", unownedDir, err)
+	}
+	if _, err := os.Stat(instanceDir); err != nil {
+		t.Fatalf("expected new instance dir %s to exist: %v", instanceDir, err)
 	}
 }

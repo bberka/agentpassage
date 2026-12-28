@@ -2,6 +2,7 @@ package acpbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -18,6 +19,17 @@ import (
 
 const managedHarnessName = "apx-harness"
 const harnessInstancesDir = "instances"
+const harnessOwnerFile = ".owner.json"
+
+// piPersistentProfileDirs are directories inside the shared Pi profile that
+// hold state Pi writes while running. They must exist in the shared profile
+// before an isolated instance links to them so a fresh profile still persists
+// its sessions.
+var piPersistentProfileDirs = []string{"sessions"}
+
+type harnessInstanceOwner struct {
+	PID int `json:"pid"`
+}
 
 // ensureLoopback starts an ephemeral 127.0.0.1:0 HTTP listener serving the
 // gateway's own /v1 handler so managed ACP harnesses can call back into apx
@@ -55,8 +67,24 @@ func (s *Server) closeLoopback() {
 		_ = srv.Shutdown(ctx)
 	}
 	for _, dir := range dirs {
-		_ = os.RemoveAll(dir)
+		removeHarnessInstanceDir(dir)
 	}
+}
+
+// removeHarnessInstanceDir removes an instance directory without following
+// directory links into the shared profile. Links and junctions are unlinked
+// first so their targets (including Pi sessions) are never touched.
+func removeHarnessInstanceDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, entry := range entries {
+			info, lerr := os.Lstat(filepath.Join(dir, entry.Name()))
+			if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+	_ = os.RemoveAll(dir)
 }
 
 // ensureHarnessInstanceDir returns a per-Server isolated config directory
@@ -70,16 +98,29 @@ func (s *Server) ensureHarnessInstanceDir(harness, profileDir string) (string, e
 			return dir, nil
 		}
 	}
+	if harness == config.APIKeyHarnessPi {
+		if err := ensurePiProfileDirs(profileDir); err != nil {
+			return "", err
+		}
+	}
 	root := filepath.Join(profileDir, harnessInstancesDir)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", fmt.Errorf("create harness instances dir: %w", err)
 	}
-	instanceDir, err := os.MkdirTemp(root, "run-*")
+	cleanupStaleHarnessInstances(root)
+	instanceDir, err := os.MkdirTemp(root, fmt.Sprintf("run-%d-*", os.Getpid()))
 	if err != nil {
 		return "", fmt.Errorf("create harness instance dir: %w", err)
 	}
+	if err := writeHarnessInstanceOwner(instanceDir, os.Getpid()); err != nil {
+		removeHarnessInstanceDir(instanceDir)
+		return "", err
+	}
 	if harness == config.APIKeyHarnessPi {
-		linkPiProfileEntries(profileDir, instanceDir)
+		if err := linkPiProfileEntries(profileDir, instanceDir); err != nil {
+			removeHarnessInstanceDir(instanceDir)
+			return "", fmt.Errorf("link Pi profile into harness instance: %w", err)
+		}
 	}
 	if s.harnessDirs == nil {
 		s.harnessDirs = make(map[string]string)
@@ -88,13 +129,76 @@ func (s *Server) ensureHarnessInstanceDir(harness, profileDir string) (string, e
 	return instanceDir, nil
 }
 
-// linkPiProfileEntries links non-config entries (sessions, auth.json,
-// settings.json, etc.) from the shared Pi profile into an isolated instance
-// dir so only models.json is scoped per process.
-func linkPiProfileEntries(profileDir, instanceDir string) {
-	entries, err := os.ReadDir(profileDir)
+func ensurePiProfileDirs(profileDir string) error {
+	for _, name := range piPersistentProfileDirs {
+		dir := filepath.Join(profileDir, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create persistent Pi profile dir %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func writeHarnessInstanceOwner(instanceDir string, pid int) error {
+	data, err := json.Marshal(harnessInstanceOwner{PID: pid})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(instanceDir, harnessOwnerFile), data, 0o600); err != nil {
+		return fmt.Errorf("write harness instance owner: %w", err)
+	}
+	return nil
+}
+
+func readHarnessInstanceOwner(instanceDir string) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(instanceDir, harnessOwnerFile))
+	if err != nil {
+		return 0, err
+	}
+	var owner harnessInstanceOwner
+	if err := json.Unmarshal(raw, &owner); err != nil {
+		return 0, err
+	}
+	if owner.PID <= 0 {
+		return 0, fmt.Errorf("invalid harness instance pid %d", owner.PID)
+	}
+	return owner.PID, nil
+}
+
+// cleanupStaleHarnessInstances removes crashed run-* instance dirs whose owner
+// PID is no longer alive. Dirs with a live PID or an unreadable owner record
+// are left alone so a concurrently starting server is never deleted.
+func cleanupStaleHarnessInstances(root string) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "run-") {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		pid, err := readHarnessInstanceOwner(dir)
+		if err != nil || harnessProcessAlive(pid) {
+			continue
+		}
+		removeHarnessInstanceDir(dir)
+	}
+}
+
+// linkPiProfileEntries links non-config entries (sessions, auth.json,
+// settings.json, etc.) from the shared Pi profile into an isolated instance
+// dir so only models.json is scoped per process. Any failure is returned so a
+// missing link (especially sessions) cannot silently send state to the
+// disposable instance dir.
+func linkPiProfileEntries(profileDir, instanceDir string) error {
+	entries, err := os.ReadDir(profileDir)
+	if err != nil {
+		return fmt.Errorf("read shared Pi profile %s: %w", profileDir, err)
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -106,12 +210,55 @@ func linkPiProfileEntries(profileDir, instanceDir string) {
 		if _, err := os.Lstat(link); err == nil {
 			continue
 		}
-		if err := os.Symlink(target, link); err != nil && !entry.IsDir() {
-			if data, rerr := os.ReadFile(target); rerr == nil {
-				_ = os.WriteFile(link, data, 0o600)
+		isDir := entry.IsDir()
+		if entry.Type()&os.ModeSymlink != 0 {
+			if st, serr := os.Stat(target); serr == nil {
+				isDir = st.IsDir()
 			}
 		}
+		if isDir {
+			if err := createHarnessDirLink(target, link); err != nil {
+				return fmt.Errorf("link shared Pi directory %s: %w", name, err)
+			}
+			continue
+		}
+		if err := os.Symlink(target, link); err == nil {
+			continue
+		}
+		data, readErr := os.ReadFile(target)
+		if readErr != nil {
+			return fmt.Errorf("link shared Pi file %s: %w", name, readErr)
+		}
+		if writeErr := os.WriteFile(link, data, 0o600); writeErr != nil {
+			return fmt.Errorf("copy shared Pi file %s: %w", name, writeErr)
+		}
 	}
+	return nil
+}
+
+// seedIsolatedHarnessConfig copies the shared profile's harness config (if it
+// exists) into the instance dir before SyncHarnessConfig merges the apx
+// provider, preserving custom providers and other user settings.
+func seedIsolatedHarnessConfig(harness, profileDir, instanceDir string) error {
+	sharedPath := connect.HarnessManagedConfigPath(harness, profileDir)
+	instancePath := connect.HarnessManagedConfigPath(harness, instanceDir)
+	if sharedPath == "" || instancePath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(sharedPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read shared %s config %s: %w", harness, sharedPath, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(instancePath), 0o700); err != nil {
+		return fmt.Errorf("create isolated %s config dir: %w", harness, err)
+	}
+	if err := os.WriteFile(instancePath, data, 0o600); err != nil {
+		return fmt.Errorf("seed isolated %s config: %w", harness, err)
+	}
+	return nil
 }
 
 // syncIsolatedHarness writes the `apx` provider entry into a per-Server
@@ -119,6 +266,9 @@ func linkPiProfileEntries(profileDir, instanceDir string) {
 func (s *Server) syncIsolatedHarness(cfg *config.Config, acct config.AccountConfig, profileDir, baseURL string) (config.AccountConfig, error) {
 	instanceDir, err := s.ensureHarnessInstanceDir(acct.Backend, profileDir)
 	if err != nil {
+		return config.AccountConfig{}, err
+	}
+	if err := seedIsolatedHarnessConfig(acct.Backend, profileDir, instanceDir); err != nil {
 		return config.AccountConfig{}, err
 	}
 	cfgPath := connect.HarnessManagedConfigPath(acct.Backend, instanceDir)
