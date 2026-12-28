@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -168,8 +169,7 @@ type Tracker struct {
 	now         func() time.Time
 	activity    map[string]map[string]*modelActivity // accountID -> upstreamModel -> activity
 	cached      map[string]*entry
-	cachedMod   time.Time
-	cachedSize  int64
+	cachedInfo  os.FileInfo
 	cachedValid bool
 }
 
@@ -280,29 +280,29 @@ func cloneEntries(src map[string]*entry) map[string]*entry {
 }
 
 func (t *Tracker) load() (map[string]*entry, error) {
-	info, err := os.Stat(t.path)
+	f, err := os.Open(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		t.cached = map[string]*entry{}
-		t.cachedMod = time.Time{}
-		t.cachedSize = 0
+		t.cachedInfo = nil
 		t.cachedValid = true
 		return map[string]*entry{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", t.path, err)
 	}
-	if t.cachedValid && info.ModTime().Equal(t.cachedMod) && info.Size() == t.cachedSize {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.path, err)
+	}
+	if t.cachedValid && t.cachedInfo != nil &&
+		info.Size() == t.cachedInfo.Size() &&
+		info.ModTime().Equal(t.cachedInfo.ModTime()) &&
+		os.SameFile(t.cachedInfo, info) {
 		return cloneEntries(t.cached), nil
 	}
 	entries := map[string]*entry{}
-	data, err := os.ReadFile(t.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		t.cached = map[string]*entry{}
-		t.cachedMod = time.Time{}
-		t.cachedSize = 0
-		t.cachedValid = true
-		return map[string]*entry{}, nil
-	}
+	data, err := io.ReadAll(f)
 	if err == nil {
 		err = json.Unmarshal(data, &entries)
 	}
@@ -310,8 +310,7 @@ func (t *Tracker) load() (map[string]*entry, error) {
 		return nil, fmt.Errorf("read %s: %w", t.path, err)
 	}
 	t.cached = cloneEntries(entries)
-	t.cachedMod = info.ModTime()
-	t.cachedSize = info.Size()
+	t.cachedInfo = info
 	t.cachedValid = true
 	return entries, nil
 }
@@ -336,14 +335,9 @@ func (t *Tracker) save(entries map[string]*entry) error {
 	if err := os.Rename(tmp.Name(), t.path); err != nil {
 		return err
 	}
-	if info, statErr := os.Stat(t.path); statErr == nil {
-		t.cached = cloneEntries(entries)
-		t.cachedMod = info.ModTime()
-		t.cachedSize = info.Size()
-		t.cachedValid = true
-	} else {
-		t.cachedValid = false
-	}
+	t.cached = nil
+	t.cachedInfo = nil
+	t.cachedValid = false
 	return nil
 }
 

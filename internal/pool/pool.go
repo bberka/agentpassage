@@ -101,6 +101,7 @@ type Manager struct {
 	rrCursor        map[string]int // ruleKey -> round-robin index
 	onAutoDisable   func(accountID, reason string)
 	loginCheck      func([]config.AccountConfig) map[string]string
+	loginCheckGen   uint64
 	lastLoginCheck  time.Time
 	onLoginRestored func(acct config.AccountConfig)
 	selectEnricher  SelectEnricher
@@ -188,6 +189,7 @@ func (m *Manager) SyncAccounts(accounts []config.AccountConfig) {
 			delete(m.states, id)
 		}
 	}
+	m.loginCheckGen++
 	m.mu.Unlock()
 	m.runLoginCheck(true)
 }
@@ -551,7 +553,7 @@ func (m *Manager) selectLocked(req SelectRequest, now time.Time, mutate bool, no
 
 	if out.chosen != nil {
 		// An existing conversation stays on its account to keep its context.
-		if mutate && strategy == config.StrategySticky && req.SessionKey != "" {
+		if mutate && req.SessionKey != "" && (strategy == config.StrategySticky || strategy == config.StrategyRoundRobin) {
 			setBoundedPinLocked(m.stickyMap, req.SessionKey, out.chosen.ID, now)
 		}
 		return out
@@ -821,10 +823,10 @@ func (m *Manager) pickLocked(strategy string, req SelectRequest, eligible []*con
 			chosen = eligible[idx]
 			if commit {
 				m.rrCursor[key] = idx + 1
-				if req.SessionKey != "" {
-					setBoundedPinLocked(m.stickyMap, req.SessionKey, chosen.ID, now)
-				}
 			}
+		}
+		if commit && req.SessionKey != "" {
+			setBoundedPinLocked(m.stickyMap, req.SessionKey, chosen.ID, now)
 		}
 
 	case config.StrategyLeastBusy:
@@ -1159,6 +1161,7 @@ func firstNonEmptyStr(vals ...string) string {
 func (m *Manager) SetLoginCheck(fn func([]config.AccountConfig) map[string]string) {
 	m.mu.Lock()
 	m.loginCheck = fn
+	m.loginCheckGen++
 	m.mu.Unlock()
 	m.runLoginCheck(true)
 }
@@ -1184,6 +1187,8 @@ func (m *Manager) runLoginCheck(force bool) {
 	}
 	// Config order is what decides which of two duplicates keeps the account.
 	sort.SliceStable(accts, func(i, j int) bool { return m.order[accts[i].ID] < m.order[accts[j].ID] })
+	m.loginCheckGen++
+	gen := m.loginCheckGen
 	m.mu.Unlock()
 
 	issues := fn(accts)
@@ -1191,7 +1196,7 @@ func (m *Manager) runLoginCheck(force bool) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loginCheck == nil {
+	if m.loginCheck == nil || gen != m.loginCheckGen {
 		return
 	}
 	m.lastLoginCheck = checkedAt

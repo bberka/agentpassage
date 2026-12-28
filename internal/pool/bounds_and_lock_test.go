@@ -127,3 +127,49 @@ func TestLoginCheckRunsOutsidePoolMutex(t *testing.T) {
 		t.Fatal("Snapshots did not finish after releasing loginCheck")
 	}
 }
+
+// An active round-robin conversation must refresh its pin timestamp on each
+// committed hit so it does not expire after the TTL while still in use.
+func TestRoundRobinHitRefreshesPinTimestamp(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m := NewManager([]config.AccountConfig{
+		{ID: "acct-a", Name: "a", Backend: "openai", Kind: config.KindAPIKey, Enabled: true, MaxConcurrency: 4},
+		{ID: "acct-b", Name: "b", Backend: "openai", Kind: config.KindAPIKey, Enabled: true, MaxConcurrency: 4},
+	})
+	m.SetNowFunc(func() time.Time { return now })
+	req := SelectRequest{
+		RuleKey:      "openai/*",
+		Strategy:     config.StrategyRoundRobin,
+		CandidateIDs: []string{"acct-a", "acct-b"},
+		SessionKey:   "sess-1",
+	}
+
+	l1, err := m.Acquire(req)
+	if err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	if l1.Account.ID != "acct-a" {
+		t.Fatalf("first acquire = %s, want acct-a", l1.Account.ID)
+	}
+	l1.Release()
+
+	now = now.Add(sessionPinTTL - time.Minute)
+	l2, err := m.Acquire(req)
+	if err != nil {
+		t.Fatalf("pinned acquire: %v", err)
+	}
+	if l2.Account.ID != "acct-a" {
+		t.Fatalf("pinned acquire = %s, want acct-a", l2.Account.ID)
+	}
+	l2.Release()
+
+	now = now.Add(2 * time.Minute)
+	l3, err := m.Acquire(req)
+	if err != nil {
+		t.Fatalf("refresh acquire: %v", err)
+	}
+	if l3.Account.ID != "acct-a" {
+		t.Fatalf("after TTL from creation but within refreshed TTL got %s, want acct-a", l3.Account.ID)
+	}
+	l3.Release()
+}
