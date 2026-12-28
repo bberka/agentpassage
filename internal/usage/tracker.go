@@ -183,7 +183,9 @@ type Tracker struct {
 	version  uint64
 	cache    map[string]cachedSummary
 	offset   int64 // bytes of the usage file already loaded
+	lastInfo os.FileInfo
 	lastSync time.Time
+	now      func() time.Time
 	// keyDay and keyMonth keep per-key spend per calendar day and month. They
 	// are separate from records so the in-memory ring buffer (maxInMemoryRecords)
 	// cannot drop older spend and undercount a busy month.
@@ -193,9 +195,19 @@ type Tracker struct {
 }
 
 func New(dataDir string) *Tracker {
+	return NewWithClock(dataDir, time.Now)
+}
+
+// NewWithClock creates a Tracker whose retention pruning uses now as the
+// trusted clock. A nil clock falls back to time.Now.
+func NewWithClock(dataDir string, now func() time.Time) *Tracker {
+	if now == nil {
+		now = time.Now
+	}
 	t := &Tracker{
 		records: make([]Record, 0, 256),
 		cache:   make(map[string]cachedSummary),
+		now:     now,
 	}
 	if dataDir != "" {
 		t.path = filepath.Join(dataDir, "usage.jsonl")
@@ -220,6 +232,13 @@ func (t *Tracker) Close() error {
 	return nil
 }
 
+func (t *Tracker) nowTime() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
 // syncLocked loads records appended to the usage file since the last read,
 // including those written by other apx processes (`apx acp`). A line still
 // being written is left for the next call.
@@ -229,7 +248,10 @@ func (t *Tracker) syncLocked() {
 	}
 	t.lastSync = time.Now()
 	info, err := os.Stat(t.path)
-	if err != nil || info.Size() == t.offset {
+	if err != nil {
+		return
+	}
+	if t.lastInfo != nil && os.SameFile(t.lastInfo, info) && info.Size() == t.offset {
 		return
 	}
 	f, err := os.Open(t.path)
@@ -237,7 +259,11 @@ func (t *Tracker) syncLocked() {
 		return
 	}
 	defer f.Close()
-	if info.Size() < t.offset {
+	opened, err := f.Stat()
+	if err != nil {
+		return
+	}
+	if t.lastInfo == nil || !os.SameFile(t.lastInfo, opened) || opened.Size() < t.offset {
 		t.offset, t.records = 0, t.records[:0] // truncated or replaced
 		t.keyDay, t.keyMonth, t.lastPruneDay = nil, nil, ""
 	}
@@ -256,6 +282,7 @@ func (t *Tracker) syncLocked() {
 			t.addRecordLocked(rec)
 		}
 	}
+	t.lastInfo = opened
 	t.trimLocked()
 }
 
@@ -309,11 +336,18 @@ func (t *Tracker) addRecordLocked(rec Record) {
 	if t.keyMonth == nil {
 		t.keyMonth = make(map[string]float64)
 	}
-	t.keyDay[spendBucket(key, day)] += usd
-	t.keyMonth[spendBucket(key, month)] += usd
-	if day > t.lastPruneDay {
-		t.lastPruneDay = day
-		t.pruneSpendMapsLocked(dayTime)
+	now := t.nowTime()
+	dayCutoff := now.AddDate(0, 0, -spendDayRetentionDays).Format("2006-01-02")
+	monthCutoff := now.AddDate(0, -spendMonthRetentionMonths, 0).Format("2006-01")
+	if day >= dayCutoff {
+		t.keyDay[spendBucket(key, day)] += usd
+	}
+	if month >= monthCutoff {
+		t.keyMonth[spendBucket(key, month)] += usd
+	}
+	if nowDay := now.Format("2006-01-02"); nowDay > t.lastPruneDay {
+		t.lastPruneDay = nowDay
+		t.pruneSpendMapsLocked(now)
 	}
 }
 
@@ -370,6 +404,7 @@ func (t *Tracker) Record(rec Record) {
 			if n, err := t.file.Write(line); err == nil {
 				if info, serr := t.file.Stat(); serr == nil && info.Size() == t.offset+int64(n) {
 					t.offset += int64(n)
+					t.lastInfo = info
 					t.addRecordLocked(rec)
 					t.trimLocked()
 					return

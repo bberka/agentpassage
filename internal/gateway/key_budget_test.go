@@ -12,6 +12,7 @@ import (
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/descriptors"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/usage"
 )
 
 // budgetGateway serves one priced model to client keys with different spend
@@ -42,6 +43,8 @@ func budgetGateway(t *testing.T, dir string, clock *time.Time) string {
 	reg, _ := descriptors.LoadRegistry(dir)
 	s := New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
 	s.now = func() time.Time { return *clock }
+	_ = s.usage.Close()
+	s.usage = usage.NewWithClock(dir, s.now)
 	t.Cleanup(func() { _ = s.usage.Close() })
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
@@ -193,6 +196,8 @@ func mediaGatewayServer(t *testing.T, dir string, clock *time.Time) *Server {
 	reg, _ := descriptors.LoadRegistry(dir)
 	s := New(dir, cfg, secrets.NewFileOnly(dir), reg, nil)
 	s.now = func() time.Time { return *clock }
+	_ = s.usage.Close()
+	s.usage = usage.NewWithClock(dir, s.now)
 	t.Cleanup(func() { _ = s.usage.Close() })
 	return s
 }

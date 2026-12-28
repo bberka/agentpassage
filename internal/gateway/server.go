@@ -127,7 +127,6 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 	webchatMgr := webchat.NewManager(dataDir, logs)
 	webchatMgr.SetConfig(cfg.WebChat, cfg.Sessions)
 	webchatMgr.SetDaemonTarget(webchatDaemonURL(cfg), cfg.Server.LocalKey)
-	usageTrk := usage.New(dataDir)
 	s := &Server{
 		dataDir:         dataDir,
 		cfg:             cfg,
@@ -141,13 +140,13 @@ func New(dataDir string, cfg *config.Config, sec *secrets.Store, reg *descriptor
 		cliBE:           cliMgr,
 		webchatBE:       webchatMgr,
 		logs:            logs,
-		usage:           usageTrk,
 		now:             time.Now,
 		authLimiter:     newAuthLimiter(time.Now),
 		lastEffortProbe: make(map[string]time.Time),
 		alerts:          alerts.New(cfg.Alerts),
 		cache:           cache.New(cfg.Cache.MaxEntries, time.Duration(cfg.Cache.TTLSeconds)*time.Second),
 	}
+	s.usage = usage.NewWithClock(dataDir, func() time.Time { return s.now() })
 	webchatMgr.SetTokenCheck(func(tok string) bool {
 		s.mu.RLock()
 		c := s.cfg

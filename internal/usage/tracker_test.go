@@ -1,7 +1,10 @@
 package usage
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -123,6 +126,7 @@ func TestKeySpendSurvivesRename(t *testing.T) {
 
 	trk := New("")
 	defer trk.Close()
+	trk.now = func() time.Time { return at }
 	trk.Record(Record{Time: at, Model: "claude/sonnet", APIKey: "old", APIKeyID: "k1", PromptTokens: 1000, TotalTokens: 1000})
 
 	// A rename keeps the ID, so spend is still found under the new name.
@@ -134,6 +138,7 @@ func TestKeySpendSurvivesRename(t *testing.T) {
 	// A legacy record (no ID) still matches a key that kept its name.
 	legacy := New("")
 	defer legacy.Close()
+	legacy.now = func() time.Time { return at }
 	legacy.Record(Record{Time: at, Model: "claude/sonnet", APIKey: "old", PromptTokens: 1000, TotalTokens: 1000})
 	day, month = legacy.KeySpend("k1", "old", dayStart, monthStart)
 	if math.Abs(day-0.002) > 1e-9 || math.Abs(month-0.002) > 1e-9 {
@@ -148,6 +153,7 @@ func TestMonthlySpendCountsPastTheRingBuffer(t *testing.T) {
 
 	trk := New("")
 	defer trk.Close()
+	trk.now = func() time.Time { return at }
 	const n = maxInMemoryRecords + 50
 	for range n {
 		trk.Record(Record{Time: at, Model: "claude/sonnet", APIKey: "k", APIKeyID: "k", PromptTokens: 1000, TotalTokens: 1000})
@@ -287,6 +293,8 @@ func TestPruneSpendMapsDropsOldEntries(t *testing.T) {
 	day1 := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 	day60 := day1.AddDate(0, 0, 60)
 	month15 := day1.AddDate(0, 15, 0)
+	now := day1
+	tr.now = func() time.Time { return now }
 
 	rec := func(ts time.Time) Record {
 		return Record{
@@ -301,6 +309,10 @@ func TestPruneSpendMapsDropsOldEntries(t *testing.T) {
 	}
 
 	tr.Record(rec(day1))
+	if _, ok := tr.keyDay[spendBucket("k1", day1.Format("2006-01-02"))]; !ok {
+		t.Fatalf("expected day1 entry to remain until it is older than the retention window")
+	}
+	now = day60
 	tr.Record(rec(day60))
 	if _, ok := tr.keyDay[spendBucket("k1", day1.Format("2006-01-02"))]; ok {
 		t.Fatalf("expected day1 entry to be pruned after day60")
@@ -309,6 +321,7 @@ func TestPruneSpendMapsDropsOldEntries(t *testing.T) {
 		t.Fatalf("expected day1 month entry to remain after only 60 days")
 	}
 
+	now = month15
 	tr.Record(rec(month15))
 	if _, ok := tr.keyMonth[spendBucket("k1", day1.Format("2006-01"))]; ok {
 		t.Fatalf("expected day1 month entry to be pruned after 15 months")
@@ -318,5 +331,140 @@ func TestPruneSpendMapsDropsOldEntries(t *testing.T) {
 	}
 	if _, ok := tr.keyMonth[spendBucket("k1", month15.Format("2006-01"))]; !ok {
 		t.Fatalf("expected latest month entry to remain")
+	}
+}
+
+func TestSpendPruningUsesServerClockNotFutureRecord(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	dayStart := time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC)
+	monthStart := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	rec := func(ts time.Time) Record {
+		return Record{
+			Time:             ts,
+			APIKeyID:         "k1",
+			Model:            "gpt-4o",
+			PromptTokens:     1000,
+			CompletionTokens: 1000,
+			TotalTokens:      2000,
+			Status:           200,
+		}
+	}
+	current := rec(now)
+	future := rec(now.AddDate(1, 0, 0))
+	wantCurrent, ok := current.cost()
+	if !ok {
+		t.Fatal("current record has no price")
+	}
+
+	for _, order := range []string{"current-first", "future-first"} {
+		t.Run(order, func(t *testing.T) {
+			tr := New("")
+			defer tr.Close()
+			tr.now = func() time.Time { return now }
+			if order == "current-first" {
+				tr.Record(current)
+				tr.Record(future)
+			} else {
+				tr.Record(future)
+				tr.Record(current)
+			}
+			day, month := tr.KeySpend("k1", "k1", dayStart, monthStart)
+			if math.Abs(day-wantCurrent) > 1e-9 || math.Abs(month-wantCurrent) > 1e-9 {
+				t.Fatalf("current spend = %v day / %v month, want %v", day, month, wantCurrent)
+			}
+			if _, ok := tr.keyDay[spendBucket("k1", now.Format("2006-01-02"))]; !ok {
+				t.Fatal("current day bucket was erased by the future-dated record")
+			}
+			if _, ok := tr.keyMonth[spendBucket("k1", now.Format("2006-01"))]; !ok {
+				t.Fatal("current month bucket was erased by the future-dated record")
+			}
+		})
+	}
+}
+
+func TestSpendMapsHandleOutOfOrderRecords(t *testing.T) {
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	dayStart := time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC)
+	monthStart := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	rec := func(ts time.Time) Record {
+		return Record{
+			Time:             ts,
+			APIKeyID:         "k1",
+			Model:            "gpt-4o",
+			PromptTokens:     1000,
+			CompletionTokens: 1000,
+			TotalTokens:      2000,
+			Status:           200,
+		}
+	}
+	recent := rec(now)
+	withinWindow := rec(now.AddDate(0, 0, -4))
+	expired := rec(now.AddDate(0, 0, -50))
+	wantDay, _ := recent.cost()
+	wantMonth := wantDay
+	if cost, ok := withinWindow.cost(); ok {
+		wantMonth += cost
+	}
+
+	tr := New("")
+	defer tr.Close()
+	tr.now = func() time.Time { return now }
+	tr.Record(recent)
+	tr.Record(withinWindow)
+	tr.Record(expired)
+
+	day, month := tr.KeySpend("k1", "k1", dayStart, monthStart)
+	if math.Abs(day-wantDay) > 1e-9 {
+		t.Fatalf("day spend = %v, want %v", day, wantDay)
+	}
+	if math.Abs(month-wantMonth) > 1e-9 {
+		t.Fatalf("month spend = %v, want %v", month, wantMonth)
+	}
+	if _, ok := tr.keyDay[spendBucket("k1", withinWindow.Time.Format("2006-01-02"))]; !ok {
+		t.Fatal("older record within retention was dropped when it arrived after a newer one")
+	}
+	if _, ok := tr.keyDay[spendBucket("k1", expired.Time.Format("2006-01-02"))]; ok {
+		t.Fatal("expired out-of-order record was kept")
+	}
+}
+
+func TestTrackerReloadsReplacedFileOfEqualSize(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	tr := New(dir)
+	tr.now = func() time.Time { return at }
+	tr.Record(Record{Time: at, Account: "a", Model: "m", APIKey: "old", APIKeyID: "k1", Status: 200, PromptTokens: 10, TotalTokens: 10})
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "usage.jsonl")
+	oldBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(Record{Time: at, Account: "b", Model: "m", APIKey: "new", APIKeyID: "k2", Status: 200, PromptTokens: 10, TotalTokens: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBytes := append(raw, '\n')
+	if len(newBytes) != len(oldBytes) {
+		t.Fatalf("replacement size = %d, want %d", len(newBytes), len(oldBytes))
+	}
+	tmp := filepath.Join(dir, "usage.jsonl.tmp")
+	if err := os.WriteFile(tmp, newBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+
+	tr.Refresh()
+	sum := tr.SummaryAt(at)
+	if sum.TotalRequests != 1 {
+		t.Fatalf("total requests = %d, want 1", sum.TotalRequests)
+	}
+	if len(sum.Recent) != 1 || sum.Recent[0].Account != "b" {
+		t.Fatalf("recent = %+v, want replacement record with account b", sum.Recent)
 	}
 }
