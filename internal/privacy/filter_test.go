@@ -1,6 +1,10 @@
 package privacy
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime/multipart"
 	"strings"
 	"testing"
 
@@ -101,5 +105,107 @@ func BenchmarkPrivacyRedactAndStreamRestore(b *testing.B) {
 			_ = sr.Push(c)
 		}
 		_ = sr.Flush()
+	}
+}
+
+func TestRedactRawOpenAIBodyRedactsInstructions(t *testing.T) {
+	f := NewFilter(config.PrivacyConfig{
+		Enabled:      true,
+		RedactEmails: true,
+	})
+	sess := f.NewSession()
+	raw := []byte(`{"model":"gpt-4","instructions":"Contact ops@example.com for help","input":"hi"}`)
+	out := sess.RedactRawOpenAIBody(raw)
+
+	var decoded map[string]any
+	if err := json.Unmarshal(out, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded["model"] != "gpt-4" {
+		t.Fatalf("model changed: %v", decoded["model"])
+	}
+	instr, _ := decoded["instructions"].(string)
+	if strings.Contains(instr, "ops@example.com") {
+		t.Fatalf("instructions leaked email: %q", instr)
+	}
+	if !strings.Contains(instr, "{{APX_EMAIL_1}}") {
+		t.Fatalf("expected placeholder in instructions, got %q", instr)
+	}
+}
+
+func TestRestoreJSONNoHTMLEscapingAndNoSequentialCollision(t *testing.T) {
+	f := NewFilter(config.PrivacyConfig{
+		Enabled: true,
+		CustomPatterns: []config.PrivacyPattern{
+			{Name: "tok", Pattern: `TOK-[A-Za-z0-9<>&_]+`},
+		},
+	})
+	sess := f.NewSession()
+	_ = sess.RedactText("first TOK-a<b>&c second TOK-{{APX_TOK_1}}")
+	// Directly test that RestoreJSON does not HTML-escape <, >, & and does not
+	// re-expand placeholders inside already-restored values.
+	got := sess.RestoreJSON(`{"a":"{{APX_TOK_1}}","b":"{{APX_TOK_2}}"}`)
+	if strings.Contains(got, `\u003c`) || strings.Contains(got, `\u003e`) || strings.Contains(got, `\u0026`) {
+		t.Fatalf("RestoreJSON HTML-escaped output: %s", got)
+	}
+	if !strings.Contains(got, `"TOK-a<b>&c"`) {
+		t.Fatalf("RestoreJSON missing unescaped first value: %s", got)
+	}
+}
+
+func TestRedactMultipartRedactsPromptAndPreservesBinary(t *testing.T) {
+	f := NewFilter(config.PrivacyConfig{
+		Enabled:      true,
+		RedactEmails: true,
+	})
+	sess := f.NewSession()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField("prompt", "Transcribe for alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	fw, err := mw.CreateFormFile("file", "audio.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := []byte{0x00, 0x01, 0x02, 0xff, 0xfe, 0x80, 'a', '@', 'b', '.', 'c'}
+	if _, err := fw.Write(bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := sess.RedactPassthrough(mw.FormDataContentType(), body.Bytes())
+	if err != nil {
+		t.Fatalf("RedactPassthrough: %v", err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(out), mw.Boundary())
+	var gotPrompt string
+	var gotBin []byte
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.FormName() == "prompt" {
+			gotPrompt = string(data)
+		} else if p.FormName() == "file" {
+			gotBin = data
+		}
+	}
+	if strings.Contains(gotPrompt, "alice@example.com") || !strings.Contains(gotPrompt, "{{APX_EMAIL_1}}") {
+		t.Fatalf("unexpected prompt: %q", gotPrompt)
+	}
+	if !bytes.Equal(gotBin, bin) {
+		t.Fatalf("binary part mutated: got %x, want %x", gotBin, bin)
 	}
 }

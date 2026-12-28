@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -173,25 +174,31 @@ func (b *Buffer) RegisterSecret(s string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if slices.Contains(b.extraSecrets, s) {
+		return
+	}
 	b.extraSecrets = append(b.extraSecrets, s)
 }
 
-func (b *Buffer) Redact(s string) string {
+func (b *Buffer) snapshotSecrets() []string {
+	var out []string
+	if b.secretSource != nil {
+		out = append(out, b.secretSource()...)
+	}
+	b.mu.RLock()
+	if len(b.extraSecrets) > 0 {
+		out = append(out, b.extraSecrets...)
+	}
+	b.mu.RUnlock()
+	return out
+}
+
+func redactWithSecrets(s string, secrets []string) string {
 	if s == "" {
 		return ""
 	}
 	out := s
-	if b.secretSource != nil {
-		for _, sec := range b.secretSource() {
-			if len(sec) >= 6 {
-				out = strings.ReplaceAll(out, sec, "[REDACTED]")
-			}
-		}
-	}
-	b.mu.RLock()
-	extras := append([]string(nil), b.extraSecrets...)
-	b.mu.RUnlock()
-	for _, sec := range extras {
+	for _, sec := range secrets {
 		if len(sec) >= 6 {
 			out = strings.ReplaceAll(out, sec, "[REDACTED]")
 		}
@@ -209,6 +216,13 @@ func (b *Buffer) Redact(s string) string {
 	return out
 }
 
+func (b *Buffer) Redact(s string) string {
+	if s == "" {
+		return ""
+	}
+	return redactWithSecrets(s, b.snapshotSecrets())
+}
+
 func (b *Buffer) Add(e Entry) {
 	if e.Time.IsZero() {
 		e.Time = time.Now()
@@ -216,9 +230,12 @@ func (b *Buffer) Add(e Entry) {
 	if e.Level == "" {
 		e.Level = LevelInfo
 	}
-	e.Message = b.Redact(e.Message)
-	e.Error = b.Redact(e.Error)
-	e.Path = b.Redact(e.Path)
+	if e.Message != "" || e.Error != "" || e.Path != "" {
+		secrets := b.snapshotSecrets()
+		e.Message = redactWithSecrets(e.Message, secrets)
+		e.Error = redactWithSecrets(e.Error, secrets)
+		e.Path = redactWithSecrets(e.Path, secrets)
+	}
 
 	b.mu.Lock()
 	if b.count < b.maxEntries {

@@ -57,61 +57,83 @@ func (a *App) startInstall(tools []descriptors.ACPDescriptor, returnModal modalK
 	return waitInstallEventCmd(ch)
 }
 
+func sendInstallEvent(ctx context.Context, ch chan<- installEventMsg, ev installEventMsg) bool {
+	select {
+	case ch <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.ACPDescriptor, ch chan<- installEventMsg) {
 	defer close(ch)
 	for idx, d := range tools {
+		if ctx.Err() != nil {
+			return
+		}
 		if d.ManagedCodex() {
-			ch <- installEventMsg{toolID: d.ID, line: "Installing the Codex adapter for apx only..."}
-			if err := descriptors.InstallCodex(ctx, dataDir); err != nil {
-				ch <- installEventMsg{toolID: d.ID, line: err.Error(), done: true, err: err}
+			if !sendInstallEvent(ctx, ch, installEventMsg{toolID: d.ID, line: "Installing the Codex adapter for apx only..."}) {
 				return
 			}
-			ch <- installEventMsg{toolID: d.ID, line: "Codex adapter ready. Refresh models for each Codex account."}
+			if err := descriptors.InstallCodex(ctx, dataDir); err != nil {
+				sendInstallEvent(ctx, ch, installEventMsg{toolID: d.ID, line: err.Error(), done: true, err: err})
+				return
+			}
+			if !sendInstallEvent(ctx, ch, installEventMsg{toolID: d.ID, line: "Codex adapter ready. Refresh models for each Codex account."}) {
+				return
+			}
 			continue
 		}
 		argv, err := d.ResolveInstallCommand()
 		if err != nil {
-			ch <- installEventMsg{
+			sendInstallEvent(ctx, ch, installEventMsg{
 				toolID: d.ID,
 				line:   fmt.Sprintf("✗ %s: %v", d.Name, err),
 				done:   true,
 				err:    err,
-			}
+			})
 			return
 		}
 
 		// Case 1: Native binary archive from the ACP Registry.
 		if len(argv) == 0 && d.BinaryArchive != "" {
-			ch <- installEventMsg{
+			if !sendInstallEvent(ctx, ch, installEventMsg{
 				toolID:  d.ID,
 				toolCmd: "download " + d.BinaryArchive,
 				line:    fmt.Sprintf("→ [%d/%d] Downloading %s binary...", idx+1, len(tools), d.Name),
+			}) {
+				return
 			}
 			binPath, err := descriptors.InstallBinary(ctx, dataDir, d, func(msg string) {
-				ch <- installEventMsg{toolID: d.ID, line: "  " + msg}
+				sendInstallEvent(ctx, ch, installEventMsg{toolID: d.ID, line: "  " + msg})
 			})
 			if err != nil {
-				ch <- installEventMsg{
+				sendInstallEvent(ctx, ch, installEventMsg{
 					toolID: d.ID,
 					line:   fmt.Sprintf("✗ %s download failed: %v", d.Name, err),
 					done:   true,
 					err:    err,
-				}
+				})
 				return
 			}
-			ch <- installEventMsg{
+			if !sendInstallEvent(ctx, ch, installEventMsg{
 				toolID: d.ID,
 				line:   fmt.Sprintf("✓ %s installed to %s", d.Name, binPath),
+			}) {
+				return
 			}
 			continue
 		}
 
 		// Case 2: Package manager command (npm / pnpm / bun / uv / custom).
 		cmdStr := strings.Join(argv, " ")
-		ch <- installEventMsg{
+		if !sendInstallEvent(ctx, ch, installEventMsg{
 			toolID:  d.ID,
 			toolCmd: cmdStr,
 			line:    fmt.Sprintf("→ [%d/%d] Installing %s: %s", idx+1, len(tools), d.Name, cmdStr),
+		}) {
+			return
 		}
 
 		cmd := procutil.HideWindow(exec.CommandContext(ctx, argv[0], argv[1:]...))
@@ -122,12 +144,12 @@ func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.AC
 		if err := cmd.Start(); err != nil {
 			_ = pw.Close()
 			_ = pr.Close()
-			ch <- installEventMsg{
+			sendInstallEvent(ctx, ch, installEventMsg{
 				toolID: d.ID,
 				line:   fmt.Sprintf("✗ failed to start %s: %v", argv[0], err),
 				done:   true,
 				err:    err,
-			}
+			})
 			return
 		}
 
@@ -139,7 +161,9 @@ func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.AC
 			for sc.Scan() {
 				line := strings.TrimSpace(sc.Text())
 				if line != "" {
-					ch <- installEventMsg{toolID: d.ID, line: "  " + line}
+					if !sendInstallEvent(ctx, ch, installEventMsg{toolID: d.ID, line: "  " + line}) {
+						return
+					}
 				}
 			}
 		}()
@@ -150,20 +174,22 @@ func runInstallQueue(ctx context.Context, dataDir string, tools []descriptors.AC
 		_ = pr.Close()
 
 		if waitErr != nil {
-			ch <- installEventMsg{
+			sendInstallEvent(ctx, ch, installEventMsg{
 				toolID: d.ID,
 				line:   fmt.Sprintf("✗ %s install failed: %v", d.Name, waitErr),
 				done:   true,
 				err:    waitErr,
-			}
+			})
 			return
 		}
-		ch <- installEventMsg{
+		if !sendInstallEvent(ctx, ch, installEventMsg{
 			toolID: d.ID,
 			line:   fmt.Sprintf("✓ %s installed successfully.", d.Name),
+		}) {
+			return
 		}
 	}
-	ch <- installEventMsg{done: true}
+	sendInstallEvent(ctx, ch, installEventMsg{done: true})
 }
 
 func waitInstallEventCmd(ch <-chan installEventMsg) tea.Cmd {

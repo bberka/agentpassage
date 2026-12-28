@@ -54,19 +54,22 @@ func (s *Session) redactMultipart(body []byte, boundary string) ([]byte, error) 
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(part)
-		if err != nil {
-			return nil, err
-		}
-		if part.FileName() == "" && part.FormName() == "prompt" {
-			data = []byte(s.RedactText(string(data)))
-		}
 		dst, err := w.CreatePart(part.Header)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := dst.Write(data); err != nil {
-			return nil, err
+		if part.FileName() == "" && part.FormName() == "prompt" {
+			data, err := io.ReadAll(part)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := io.WriteString(dst, s.RedactText(string(data))); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := io.Copy(dst, part); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := w.Close(); err != nil {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -182,18 +183,31 @@ type Tracker struct {
 	version  uint64
 	cache    map[string]cachedSummary
 	offset   int64 // bytes of the usage file already loaded
+	lastInfo os.FileInfo
 	lastSync time.Time
+	now      func() time.Time
 	// keyDay and keyMonth keep per-key spend per calendar day and month. They
 	// are separate from records so the in-memory ring buffer (maxInMemoryRecords)
 	// cannot drop older spend and undercount a busy month.
-	keyDay   map[string]float64 // "keyID\x00YYYY-MM-DD" -> USD
-	keyMonth map[string]float64 // "keyID\x00YYYY-MM"   -> USD
+	keyDay       map[string]float64 // "keyID\x00YYYY-MM-DD" -> USD
+	keyMonth     map[string]float64 // "keyID\x00YYYY-MM"   -> USD
+	lastPruneDay string             // latest "YYYY-MM-DD" seen for pruning
 }
 
 func New(dataDir string) *Tracker {
+	return NewWithClock(dataDir, time.Now)
+}
+
+// NewWithClock creates a Tracker whose retention pruning uses now as the
+// trusted clock. A nil clock falls back to time.Now.
+func NewWithClock(dataDir string, now func() time.Time) *Tracker {
+	if now == nil {
+		now = time.Now
+	}
 	t := &Tracker{
 		records: make([]Record, 0, 256),
 		cache:   make(map[string]cachedSummary),
+		now:     now,
 	}
 	if dataDir != "" {
 		t.path = filepath.Join(dataDir, "usage.jsonl")
@@ -218,6 +232,13 @@ func (t *Tracker) Close() error {
 	return nil
 }
 
+func (t *Tracker) nowTime() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
 // syncLocked loads records appended to the usage file since the last read,
 // including those written by other apx processes (`apx acp`). A line still
 // being written is left for the next call.
@@ -227,7 +248,10 @@ func (t *Tracker) syncLocked() {
 	}
 	t.lastSync = time.Now()
 	info, err := os.Stat(t.path)
-	if err != nil || info.Size() == t.offset {
+	if err != nil {
+		return
+	}
+	if t.lastInfo != nil && os.SameFile(t.lastInfo, info) && info.Size() == t.offset {
 		return
 	}
 	f, err := os.Open(t.path)
@@ -235,9 +259,13 @@ func (t *Tracker) syncLocked() {
 		return
 	}
 	defer f.Close()
-	if info.Size() < t.offset {
+	opened, err := f.Stat()
+	if err != nil {
+		return
+	}
+	if t.lastInfo == nil || !os.SameFile(t.lastInfo, opened) || opened.Size() < t.offset {
 		t.offset, t.records = 0, t.records[:0] // truncated or replaced
-		t.keyDay, t.keyMonth = nil, nil
+		t.keyDay, t.keyMonth, t.lastPruneDay = nil, nil, ""
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
 		return
@@ -254,6 +282,7 @@ func (t *Tracker) syncLocked() {
 			t.addRecordLocked(rec)
 		}
 	}
+	t.lastInfo = opened
 	t.trimLocked()
 }
 
@@ -278,6 +307,12 @@ func spendBucket(key, period string) string {
 	return key + "\x00" + period
 }
 
+const (
+	spendDayRetentionDays     = 40
+	spendMonthRetentionMonths = 13
+	maxRecentRecords          = 50
+)
+
 // addRecordLocked appends a record and folds its cost into the per-key day and
 // month aggregates, which the ring-buffer trim never touches.
 func (t *Tracker) addRecordLocked(rec Record) {
@@ -292,7 +327,8 @@ func (t *Tracker) addRecordLocked(rec Record) {
 		return
 	}
 	loc := rec.Time.Location()
-	day := time.Date(rec.Time.Year(), rec.Time.Month(), rec.Time.Day(), 0, 0, 0, 0, loc).Format("2006-01-02")
+	dayTime := time.Date(rec.Time.Year(), rec.Time.Month(), rec.Time.Day(), 0, 0, 0, 0, loc)
+	day := dayTime.Format("2006-01-02")
 	month := time.Date(rec.Time.Year(), rec.Time.Month(), 1, 0, 0, 0, 0, loc).Format("2006-01")
 	if t.keyDay == nil {
 		t.keyDay = make(map[string]float64)
@@ -300,8 +336,34 @@ func (t *Tracker) addRecordLocked(rec Record) {
 	if t.keyMonth == nil {
 		t.keyMonth = make(map[string]float64)
 	}
-	t.keyDay[spendBucket(key, day)] += usd
-	t.keyMonth[spendBucket(key, month)] += usd
+	now := t.nowTime()
+	dayCutoff := now.AddDate(0, 0, -spendDayRetentionDays).Format("2006-01-02")
+	monthCutoff := now.AddDate(0, -spendMonthRetentionMonths, 0).Format("2006-01")
+	if day >= dayCutoff {
+		t.keyDay[spendBucket(key, day)] += usd
+	}
+	if month >= monthCutoff {
+		t.keyMonth[spendBucket(key, month)] += usd
+	}
+	if nowDay := now.Format("2006-01-02"); nowDay > t.lastPruneDay {
+		t.lastPruneDay = nowDay
+		t.pruneSpendMapsLocked(now)
+	}
+}
+
+func (t *Tracker) pruneSpendMapsLocked(ref time.Time) {
+	dayCutoff := ref.AddDate(0, 0, -spendDayRetentionDays).Format("2006-01-02")
+	for k := range t.keyDay {
+		if idx := strings.LastIndexByte(k, 0); idx >= 0 && k[idx+1:] < dayCutoff {
+			delete(t.keyDay, k)
+		}
+	}
+	monthCutoff := ref.AddDate(0, -spendMonthRetentionMonths, 0).Format("2006-01")
+	for k := range t.keyMonth {
+		if idx := strings.LastIndexByte(k, 0); idx >= 0 && k[idx+1:] < monthCutoff {
+			delete(t.keyMonth, k)
+		}
+	}
 }
 
 // Refresh picks up records other processes have written.
@@ -342,6 +404,7 @@ func (t *Tracker) Record(rec Record) {
 			if n, err := t.file.Write(line); err == nil {
 				if info, serr := t.file.Stat(); serr == nil && info.Size() == t.offset+int64(n) {
 					t.offset += int64(n)
+					t.lastInfo = info
 					t.addRecordLocked(rec)
 					t.trimLocked()
 					return
@@ -450,7 +513,7 @@ func (t *Tracker) SummaryPeriod(period string) Summary {
 	ver := t.version
 	t.mu.RUnlock()
 
-	sum := t.SummaryPeriodAt(now, normPeriod)
+	sum := t.summaryPeriodAt(now, normPeriod)
 	t.mu.Lock()
 	if t.version == ver {
 		if t.cache == nil {
@@ -479,6 +542,10 @@ func periodCutoff(now time.Time, period string) (string, time.Time) {
 
 func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 	t.Refresh()
+	return t.summaryPeriodAt(now, period)
+}
+
+func (t *Tracker) summaryPeriodAt(now time.Time, period string) Summary {
 	t.mu.RLock()
 	recs := append([]Record(nil), t.records...)
 	t.mu.RUnlock()
@@ -539,7 +606,8 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 	var totalLatMs int64
 	var totalTokOut int
 	var totalTokDurMs int64
-	var filtered []Record
+	var recentRing [maxRecentRecords]Record
+	var recentTotal int
 
 	for _, r := range recs {
 		// Always compute rolling 1h/5h/24h/7d windows per account for quota/budget tracking.
@@ -573,7 +641,8 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 		if !cutoffPeriod.IsZero() && r.Time.Before(cutoffPeriod) {
 			continue
 		}
-		filtered = append(filtered, r)
+		recentRing[recentTotal%maxRecentRecords] = r
+		recentTotal++
 
 		// Stored costs are ignored so that old records follow price fixes.
 		cost, priced := r.cost()
@@ -808,10 +877,10 @@ func (t *Tracker) SummaryPeriodAt(now time.Time, period string) Summary {
 	})
 
 	// Most recent 50 requests (newest first)
-	recentCount := min(len(filtered), 50)
+	recentCount := min(recentTotal, maxRecentRecords)
 	s.Recent = make([]Record, recentCount)
 	for i := range recentCount {
-		s.Recent[i] = filtered[len(filtered)-1-i]
+		s.Recent[i] = recentRing[(recentTotal-1-i)%maxRecentRecords]
 	}
 
 	return s

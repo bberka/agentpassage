@@ -990,8 +990,11 @@ func (a *App) settingsRows() []settingRow {
 		keyDisp = cfg.Server.LocalKey
 	}
 
-	svc := service.Status()
-	svcVal := fmt.Sprintf("%s: %s", svc.Manager, svc.Detail)
+	svc := a.svcStatus
+	svcVal := "checking..."
+	if svc.Manager != "" || svc.Detail != "" {
+		svcVal = fmt.Sprintf("%s: %s", svc.Manager, svc.Detail)
+	}
 	autoStartVal := "disabled"
 	if svc.Enabled {
 		autoStartVal = "enabled"
