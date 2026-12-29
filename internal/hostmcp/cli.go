@@ -3,6 +3,7 @@ package hostmcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 
 	"github.com/BurntSushi/toml"
@@ -85,7 +86,7 @@ func CLIConfig(agent string, servers map[string]server) ([]byte, error) {
 		err := toml.NewEncoder(&buf).Encode(map[string]any{"mcp_servers": entries})
 		return buf.Bytes(), err
 	case "opencode":
-		return json.Marshal(map[string]any{"mcp": map[string]any{"servers": entries}})
+		return json.Marshal(map[string]any{"mcp": entries})
 	case "gemini", "cursor":
 		return json.MarshalIndent(map[string]any{"mcpServers": entries}, "", "  ")
 	}
@@ -100,23 +101,35 @@ func MergeCLIConfig(agent string, existing, add []byte) ([]byte, error) {
 		return add, nil
 	}
 	var base, extra map[string]any
-	if agent == "grok" {
+	if agent == "codex" || agent == "grok" {
 		if _, err := toml.Decode(string(existing), &base); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("config is not valid TOML")
 		}
 		if _, err := toml.Decode(string(add), &extra); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("config is not valid TOML")
 		}
 	} else {
-		if err := json.Unmarshal(existing, &base); err != nil {
-			return nil, err
+		if err := json.Unmarshal(plainJSON(existing), &base); err != nil {
+			return nil, fmt.Errorf("config is not valid JSON")
 		}
 		if err := json.Unmarshal(add, &extra); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("config is not valid JSON")
 		}
 	}
 	if base == nil {
 		base = make(map[string]any)
+	}
+	if agent == "opencode" {
+		// OpenCode reads servers directly under "mcp" and in the legacy
+		// "mcp.servers" layout. Keep whichever layout the existing file uses.
+		if baseMCP, ok := base["mcp"].(map[string]any); ok {
+			if baseNested, ok := baseMCP["servers"].(map[string]any); ok {
+				if extraMCP, ok := extra["mcp"].(map[string]any); ok {
+					maps.Copy(baseNested, extraMCP)
+					delete(extra, "mcp")
+				}
+			}
+		}
 	}
 	for key, value := range extra {
 		if more, ok := value.(map[string]any); ok {
@@ -127,10 +140,13 @@ func MergeCLIConfig(agent string, existing, add []byte) ([]byte, error) {
 		}
 		base[key] = value
 	}
-	if agent == "grok" {
+	if agent == "codex" || agent == "grok" {
 		var buf bytes.Buffer
 		err := toml.NewEncoder(&buf).Encode(base)
-		return buf.Bytes(), err
+		if err != nil {
+			return nil, fmt.Errorf("encode TOML config")
+		}
+		return buf.Bytes(), nil
 	}
 	return json.MarshalIndent(base, "", "  ")
 }

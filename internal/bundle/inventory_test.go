@@ -124,8 +124,8 @@ backend = "agy"
 	if _, ok := b.Files["config/config.toml"]; !ok {
 		t.Errorf("missing config/config.toml")
 	}
-	if !strings.Contains(string(b.Files["mcp/host-servers.json"]), "demo") {
-		t.Errorf("host MCP snapshot missing demo: %s", b.Files["mcp/host-servers.json"])
+	if !strings.Contains(string(b.Files["mcp/codex.json"]), "demo") {
+		t.Errorf("codex MCP definitions missing demo: %s", b.Files["mcp/codex.json"])
 	}
 	var secrets map[string]string
 	if err := json.Unmarshal(b.Files["secrets/secrets.json"], &secrets); err != nil {

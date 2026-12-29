@@ -18,7 +18,9 @@ import (
 	"github.com/bberka/agentpassage/internal/bundle"
 	"github.com/bberka/agentpassage/internal/config"
 	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/profilesync"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/sharing"
 )
 
 const bundleUsage = `Encrypted multi-machine bundles.
@@ -53,6 +55,8 @@ Import flags:
   --backup-dir <path>                   Store overwrite backups under this directory
   --config-dir <path>                   Home/config root override (default: user home)
   --data-dir <path>                     apx data directory override
+  --apply-mcp                           Write MCP server definitions into external tool configs
+  --sync-profiles                       Run apx profile sync after importing files
 `
 
 func defaultBundleSections() []string {
@@ -74,6 +78,7 @@ type bundleCLIDeps struct {
 	dataDir        func() (string, error)
 	newSecretStore func(dataDir string) *secrets.Store
 	buildVersion   func() string
+	syncProfiles   func(profilesync.Options) (*profilesync.Result, error)
 }
 
 func defaultBundleCLIDeps() bundleCLIDeps {
@@ -86,6 +91,7 @@ func defaultBundleCLIDeps() bundleCLIDeps {
 		dataDir:        config.DataDir,
 		newSecretStore: func(dataDir string) *secrets.Store { return secrets.New(dataDir) },
 		buildVersion:   gateway.BuildVersion,
+		syncProfiles:   profilesync.SyncAll,
 	}
 }
 
@@ -114,6 +120,9 @@ func (deps bundleCLIDeps) withDefaults() bundleCLIDeps {
 	}
 	if deps.buildVersion != nil {
 		base.buildVersion = deps.buildVersion
+	}
+	if deps.syncProfiles != nil {
+		base.syncProfiles = deps.syncProfiles
 	}
 	return base
 }
@@ -569,6 +578,7 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 		sectionsRaw, passEnv, passFile, conflictRaw string
 		configDirFlag, dataDirFlag, backupDirFlag   string
 		dryRun, yes, yesShort                       bool
+		applyMCP, syncProfiles                      bool
 	)
 	fs.StringVar(&sectionsRaw, "sections", "", "comma-separated sections")
 	fs.StringVar(&passEnv, "passphrase-env", "", "environment variable holding the passphrase")
@@ -580,6 +590,8 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 	fs.StringVar(&backupDirFlag, "backup-dir", "", "directory for overwrite backups")
 	fs.StringVar(&configDirFlag, "config-dir", "", "home/config root override")
 	fs.StringVar(&dataDirFlag, "data-dir", "", "apx data directory override")
+	fs.BoolVar(&applyMCP, "apply-mcp", false, "write MCP server definitions into external tool configs")
+	fs.BoolVar(&syncProfiles, "sync-profiles", false, "run profile sync after importing")
 
 	pos, err := parseInterspersedBundleFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -635,13 +647,27 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 		return err
 	}
 	effective := effectiveBundleSections(b.Manifest.Sections, sections)
-	writeBundleImportPreview(deps.stdout, path, b, plan, effective)
+	runMCP := applyMCP && effective["mcp"]
+	var mcpPlan *bundle.MCPPlan
+	if runMCP {
+		mcpPlan, err = bundle.PlanMCPApply(b, bundle.MCPOptions{
+			ConfigDir: configDir,
+			Conflict:  conflict,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	writeBundleImportPreview(deps.stdout, path, b, plan, effective, mcpPlan, runMCP, syncProfiles)
 	if dryRun {
 		fmt.Fprintln(deps.stdout, "Dry run: no files changed.")
 		return nil
 	}
 	if conflict == bundle.ConflictFail && plan.Conflicts() > 0 {
 		return fmt.Errorf("%w: %d destination file(s) already exist; no files were changed", bundle.ErrImportConflict, plan.Conflicts())
+	}
+	if runMCP && conflict == bundle.ConflictFail && mcpPlan.Conflicts() > 0 {
+		return fmt.Errorf("%w: %d external MCP config(s) already exist; no files were changed", bundle.ErrImportConflict, mcpPlan.Conflicts())
 	}
 	if !yes && !yesShort && !promptBundleConfirm(deps, "Proceed with bundle import?") {
 		fmt.Fprintln(deps.stdout, "Cancelled.")
@@ -656,8 +682,35 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 	if err != nil {
 		return err
 	}
-	writeBundleImportResult(deps.stdout, res)
+	var mcpRes *bundle.MCPApplyResult
+	if runMCP && mcpPlan != nil {
+		mcpRes, err = bundle.ApplyMCPApply(b, mcpPlan, bundle.MCPOptions{
+			ConfigDir: configDir,
+			Conflict:  conflict,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	var syncRes *profilesync.Result
+	var syncErr error
+	if syncProfiles {
+		syncRes, syncErr = runBundleProfileSync(deps, dataDir, configDir)
+	}
+	writeBundleImportResult(deps.stdout, res, mcpRes, syncProfiles, syncRes, syncErr)
 	return nil
+}
+
+func runBundleProfileSync(deps bundleCLIDeps, dataDir, home string) (*profilesync.Result, error) {
+	var off []string
+	if choices, err := sharing.Load(dataDir); err == nil {
+		off = choices.SkillsOff
+	}
+	return deps.syncProfiles(profilesync.Options{
+		DataDir:   dataDir,
+		Home:      home,
+		SkillsOff: off,
+	})
 }
 
 func parseBundleConflictMode(raw string) (bundle.ConflictMode, error) {
@@ -673,7 +726,7 @@ func parseBundleConflictMode(raw string) (bundle.ConflictMode, error) {
 	}
 }
 
-func writeBundleImportPreview(out io.Writer, path string, b *bundle.Bundle, plan *bundle.ImportPlan, effective map[string]bool) {
+func writeBundleImportPreview(out io.Writer, path string, b *bundle.Bundle, plan *bundle.ImportPlan, effective map[string]bool, mcpPlan *bundle.MCPPlan, applyMCP, syncProfiles bool) {
 	fmt.Fprintf(out, "Import preview: %s\n", path)
 	fmt.Fprintf(out, "Sections: %s\n", strings.Join(bundleSectionsFromSet(effective, b.Manifest.Sections), ", "))
 	fmt.Fprintf(out, "Creates: %d\n", plan.Creates())
@@ -711,12 +764,20 @@ func writeBundleImportPreview(out io.Writer, path string, b *bundle.Bundle, plan
 	for _, note := range plan.ManualNotes {
 		fmt.Fprintf(out, "  - %s\n", note)
 	}
-	if plan.Manual() > 0 {
-		fmt.Fprintln(out, "MCP entries require manual follow-up; they are not imported automatically.")
+	if plan.Manual() > 0 && !applyMCP {
+		fmt.Fprintln(out, "MCP entries require manual follow-up unless --apply-mcp is set.")
+	}
+	for _, line := range mcpPlan.Lines(applyMCP) {
+		fmt.Fprintln(out, line)
+	}
+	if syncProfiles {
+		fmt.Fprintln(out, "Profile sync after import: on")
+	} else {
+		fmt.Fprintln(out, "Profile sync after import: off")
 	}
 }
 
-func writeBundleImportResult(out io.Writer, res *bundle.ImportResult) {
+func writeBundleImportResult(out io.Writer, res *bundle.ImportResult, mcpRes *bundle.MCPApplyResult, syncEnabled bool, syncRes *profilesync.Result, syncErr error) {
 	fmt.Fprintln(out, "Import complete.")
 	fmt.Fprintf(out, "Applied: %d file(s)\n", res.Applied)
 	fmt.Fprintf(out, "Skipped: %d file(s)\n", res.Skipped)
@@ -731,6 +792,17 @@ func writeBundleImportResult(out io.Writer, res *bundle.ImportResult) {
 	}
 	for _, warning := range res.Warnings {
 		fmt.Fprintf(out, "Warning: %s\n", warning)
+	}
+	if mcpRes != nil {
+		for _, line := range bundle.MCPResultLines(mcpRes, true) {
+			fmt.Fprintln(out, line)
+		}
+	}
+	if syncEnabled {
+		summary := bundle.SummarizeProfileSync(syncRes, syncErr)
+		for _, line := range bundle.ProfileSyncLines(summary, true, syncErr) {
+			fmt.Fprintln(out, line)
+		}
 	}
 }
 
