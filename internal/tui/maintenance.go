@@ -129,6 +129,9 @@ func (a *App) backupTransferItems() []menuItem {
 		{label: "Import sessions (keep newer)", run: func() tea.Cmd { return a.promptImportSessions(defaultSessions, false) }},
 		{label: "Import sessions (overwrite)", run: func() tea.Cmd { return a.promptImportSessions(defaultSessions, true) }},
 		{label: "Export env vars", subTitle: "Export Env Vars", sub: a.exportEnvItems},
+		{label: "Export encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeExport) }},
+		{label: "Inspect encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeInspect) }},
+		{label: "Import encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeImport) }},
 	}
 }
 

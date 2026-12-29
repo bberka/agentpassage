@@ -74,6 +74,7 @@ const (
 	modalDeviceSetup
 	modalUpdate
 	modalInfo
+	modalBundle
 )
 
 type tickMsg time.Time
@@ -124,6 +125,7 @@ type App struct {
 	limitsEditor *limitsEditorState
 	deviceSetup  *deviceSetupState
 	updater      *updateModalState
+	bundleModal  *bundleModalState
 
 	toolChoices   sharing.Choices
 	toolItems     []sharing.Item
@@ -347,6 +349,9 @@ func (a *App) applyTheme(theme string) {
 		a.styles.StyleTextInput(&a.modelPicker.addInput)
 		a.styles.StyleTextInput(&a.modelPicker.effortInput)
 	}
+	if a.bundleModal != nil {
+		a.bundleModal.styleInputs(a)
+	}
 }
 
 func (a *App) Close() {
@@ -355,6 +360,9 @@ func (a *App) Close() {
 	}
 	if a.updater != nil && a.updater.cancel != nil {
 		a.updater.cancel()
+	}
+	if a.bundleModal != nil {
+		a.bundleModal.clearSecrets()
 	}
 	a.srv.Logs().Unsubscribe(a.logSubID)
 	a.srv.ACP().SetPermissionHandler(nil)
@@ -871,6 +879,9 @@ func (a *App) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case modalInfo:
 		return a.updateInfoModal(msg)
 
+	case modalBundle:
+		return a.updateBundleModal(msg)
+
 	case modalSubStrategyWarn:
 		switch msg.String() {
 		case "y", "Y":
@@ -1097,6 +1108,10 @@ func (a *App) renderFooter() string {
 			if a.infoCopyValue != "" {
 				hints = append([]string{a.styles.KeyHint("c", "copy")}, hints...)
 			}
+		case modalBundle:
+			if a.bundleModal != nil {
+				hints = a.bundleModal.footerHints(a)
+			}
 		case modalUpdate:
 			if a.updater != nil && a.updater.running {
 				hints = []string{
@@ -1293,6 +1308,9 @@ func (a *App) viewModal() string {
 
 	case modalInfo:
 		return a.viewInfoModal()
+
+	case modalBundle:
+		return a.viewBundleModal()
 
 	case modalSubStrategyWarn:
 		cardW := clamp(a.width-14, 54, 76)
