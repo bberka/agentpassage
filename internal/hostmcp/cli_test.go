@@ -84,4 +84,21 @@ func TestMergeCLIConfigKeepsOtherKeys(t *testing.T) {
 			t.Errorf("merged grok config lacks %s:\n%s", want, merged)
 		}
 	}
+
+	// Codex keeps its unrelated TOML keys too.
+	codexData, err := CLIConfig("codex", map[string]server{
+		"added": {Command: "/bin/added"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err = MergeCLIConfig("codex", []byte("model = \"gpt\"\n\n[mcp_servers.mine]\ncommand = \"/bin/mine\"\n"), codexData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`model = "gpt"`, "[mcp_servers.mine]", "[mcp_servers.added]", `command = "/bin/added"`} {
+		if !strings.Contains(string(merged), want) {
+			t.Errorf("merged codex config lacks %s:\n%s", want, merged)
+		}
+	}
 }

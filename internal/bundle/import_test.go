@@ -91,8 +91,8 @@ func TestPlanImportIsReadOnly(t *testing.T) {
 	if plan.Secrets() != 1 {
 		t.Fatalf("secrets = %d, want 1", plan.Secrets())
 	}
-	if plan.Manual() != 2 {
-		t.Fatalf("manual = %d, want 2 (mcp/tools.json and mcp/host-servers.json)", plan.Manual())
+	if plan.Manual() != 1 {
+		t.Fatalf("manual = %d, want 1 (mcp/tools.json)", plan.Manual())
 	}
 }
 
@@ -462,8 +462,8 @@ func TestImportMCPItemsAreManual(t *testing.T) {
 			t.Fatalf("mcp item note = %q", item.Note)
 		}
 	}
-	if mcpItems != 2 {
-		t.Fatalf("mcp items = %d, want 2", mcpItems)
+	if mcpItems != 1 {
+		t.Fatalf("mcp items = %d, want 1 (mcp/tools.json)", mcpItems)
 	}
 	if len(plan.ManualNotes) != mcpItems {
 		t.Fatalf("ManualNotes = %v", plan.ManualNotes)

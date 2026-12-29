@@ -15,6 +15,8 @@ import (
 
 	"github.com/bberka/agentpassage/internal/bundle"
 	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/profilesync"
+	"github.com/bberka/agentpassage/internal/sharing"
 )
 
 type bundleModalMode int
@@ -42,6 +44,8 @@ const (
 	bundleRowSection
 	bundleRowFullProfile
 	bundleRowConflict
+	bundleRowApplyMCP
+	bundleRowSyncProfiles
 )
 
 type bundleFormRow struct {
@@ -60,9 +64,11 @@ type bundleModalState struct {
 	passInput    textinput.Model
 	confirmInput textinput.Model
 
-	sections    map[string]bool
-	fullProfile bool
-	conflict    bundle.ConflictMode
+	sections     map[string]bool
+	fullProfile  bool
+	conflict     bundle.ConflictMode
+	applyMCP     bool
+	syncProfiles bool
 
 	summaryTitle string
 	lines        []string
@@ -70,6 +76,7 @@ type bundleModalState struct {
 
 	bundle     *bundle.Bundle
 	plan       *bundle.ImportPlan
+	mcpPlan    *bundle.MCPPlan
 	importOpts bundle.ImportOptions
 }
 
@@ -167,7 +174,11 @@ func (st *bundleModalState) formRows() []bundleFormRow {
 		for _, s := range bundle.ValidSections {
 			rows = append(rows, bundleFormRow{kind: bundleRowSection, section: s, label: s})
 		}
-		rows = append(rows, bundleFormRow{kind: bundleRowConflict, label: "conflict mode"})
+		rows = append(rows,
+			bundleFormRow{kind: bundleRowConflict, label: "conflict mode"},
+			bundleFormRow{kind: bundleRowApplyMCP, label: "apply MCP configs"},
+			bundleFormRow{kind: bundleRowSyncProfiles, label: "sync profiles after import"},
+		)
 	}
 	return rows
 }
@@ -219,6 +230,12 @@ func (st *bundleModalState) toggleFocused() bool {
 		return true
 	case bundleRowConflict:
 		st.cycleConflict(1)
+		return true
+	case bundleRowApplyMCP:
+		st.applyMCP = !st.applyMCP
+		return true
+	case bundleRowSyncProfiles:
+		st.syncProfiles = !st.syncProfiles
 		return true
 	}
 	return false
@@ -278,6 +295,7 @@ func (a *App) updateBundleModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			st.scroll = 0
 			st.bundle = nil
 			st.plan = nil
+			st.mcpPlan = nil
 			st.syncFocus()
 		case "j", "down":
 			a.scrollBundleLines(st, 1)
@@ -513,10 +531,23 @@ func (a *App) submitBundleImportPreview(path, pass string) (tea.Model, tea.Cmd) 
 		return a, nil
 	}
 	effective := bundleEffectiveSections(b.Manifest.Sections, requested)
+	runMCP := st.applyMCP && effective["mcp"]
+	var mcpPlan *bundle.MCPPlan
+	if runMCP {
+		mcpPlan, err = bundle.PlanMCPApply(b, bundle.MCPOptions{
+			ConfigDir: homeDir,
+			Conflict:  st.conflict,
+		})
+		if err != nil {
+			st.errMsg = err.Error()
+			return a, nil
+		}
+	}
 	st.bundle = b
 	st.plan = plan
+	st.mcpPlan = mcpPlan
 	st.importOpts = opts
-	st.lines = bundleImportPreviewLines(path, b, plan, effective)
+	st.lines = bundleImportPreviewLines(path, b, plan, effective, mcpPlan, runMCP, st.syncProfiles)
 	st.step = bundleStepPreview
 	st.scroll = 0
 	st.errMsg = ""
@@ -533,6 +564,10 @@ func (a *App) applyBundleImport() (tea.Model, tea.Cmd) {
 		st.errMsg = fmt.Sprintf("%d conflict(s); change conflict mode to skip or overwrite", st.plan.Conflicts())
 		return a, nil
 	}
+	if st.importOpts.Conflict == bundle.ConflictFail && st.mcpPlan != nil && st.mcpPlan.Conflicts() > 0 {
+		st.errMsg = fmt.Sprintf("%d MCP config conflict(s); change conflict mode to skip or overwrite", st.mcpPlan.Conflicts())
+		return a, nil
+	}
 	opts := st.importOpts
 	if st.plan.Secrets() > 0 {
 		if store := a.srv.Secrets(); store != nil {
@@ -544,16 +579,57 @@ func (a *App) applyBundleImport() (tea.Model, tea.Cmd) {
 		st.errMsg = err.Error()
 		return a, nil
 	}
+	var mcpRes *bundle.MCPApplyResult
+	if st.mcpPlan != nil {
+		mcpRes, err = bundle.ApplyMCPApply(st.bundle, st.mcpPlan, bundle.MCPOptions{
+			ConfigDir: st.importOpts.ConfigDir,
+			Conflict:  st.importOpts.Conflict,
+		})
+		if err != nil {
+			st.errMsg = err.Error()
+			return a, nil
+		}
+	}
+	var syncRes *profilesync.Result
+	var syncErr error
+	if st.syncProfiles {
+		syncRes, syncErr = a.syncBundleProfiles()
+	}
 	st.clearSecrets()
 	st.bundle = nil
 	st.plan = nil
+	st.mcpPlan = nil
 	st.summaryTitle = "Bundle Import Complete"
-	st.lines = bundleImportResultLines(res)
+	st.lines = bundleImportResultLines(res, mcpRes, st.syncProfiles, syncRes, syncErr)
+	status := fmt.Sprintf("Imported bundle: %d applied, %d skipped, %d secrets re-sealed", res.Applied, res.Skipped, res.SecretsApplied)
+	if mcpRes != nil {
+		status += fmt.Sprintf(", %d MCP file(s)", mcpRes.FilesChanged)
+	}
+	if st.syncProfiles {
+		summary := bundle.SummarizeProfileSync(syncRes, syncErr)
+		status += fmt.Sprintf(", %d profile link(s)", summary.Linked+summary.Updated)
+	}
 	st.step = bundleStepSummary
 	st.scroll = 0
 	st.errMsg = ""
-	a.setStatus(fmt.Sprintf("Imported bundle: %d applied, %d skipped, %d secrets re-sealed", res.Applied, res.Skipped, res.SecretsApplied), false)
+	a.setStatus(status, false)
 	return a, nil
+}
+
+func (a *App) syncBundleProfiles() (*profilesync.Result, error) {
+	home, err := bundleHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	var off []string
+	if choices, err := sharing.Load(a.srv.DataDir()); err == nil {
+		off = choices.SkillsOff
+	}
+	return profilesync.SyncAll(profilesync.Options{
+		DataDir:   a.srv.DataDir(),
+		Home:      home,
+		SkillsOff: off,
+	})
 }
 
 func (st *bundleModalState) footerHints(a *App) []string {
@@ -641,7 +717,7 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 	if st.errMsg != "" {
 		fixed++
 	}
-	rowsAvailable := max(contentMax-fixed, 3)
+	rowsAvailable := max(min(contentMax-fixed, a.height-13), 3)
 	start, end := 0, len(rows)
 	if len(rows) > rowsAvailable {
 		start = clamp(st.focus-rowsAvailable/2, 0, len(rows)-rowsAvailable)
@@ -701,6 +777,18 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 				text = fmt.Sprintf("%s %s", box, row.label)
 			case bundleRowConflict:
 				text = "conflict mode: " + bundleConflictName(st.conflict)
+			case bundleRowApplyMCP:
+				box := "[ ]"
+				if st.applyMCP {
+					box = "[x]"
+				}
+				text = fmt.Sprintf("%s %s", box, row.label)
+			case bundleRowSyncProfiles:
+				box := "[ ]"
+				if st.syncProfiles {
+					box = "[x]"
+				}
+				text = fmt.Sprintf("%s %s", box, row.label)
 			}
 			if focused {
 				lines = append(lines, a.styles.Selected.Width(innerW).Render(truncate("> "+text, innerW)))
@@ -825,7 +913,7 @@ func bundleInspectLines(path string, b *bundle.Bundle) []string {
 	return lines
 }
 
-func bundleImportPreviewLines(path string, b *bundle.Bundle, plan *bundle.ImportPlan, effective map[string]bool) []string {
+func bundleImportPreviewLines(path string, b *bundle.Bundle, plan *bundle.ImportPlan, effective map[string]bool, mcpPlan *bundle.MCPPlan, applyMCP, syncProfiles bool) []string {
 	lines := []string{
 		"Bundle: " + path,
 		"Sections: " + strings.Join(bundleOrderedSections(effective, b.Manifest.Sections), ", "),
@@ -864,13 +952,19 @@ func bundleImportPreviewLines(path string, b *bundle.Bundle, plan *bundle.Import
 	for _, note := range plan.ManualNotes {
 		lines = append(lines, "  - "+note)
 	}
-	if plan.Manual() > 0 {
-		lines = append(lines, "MCP entries require manual follow-up; they are not imported automatically.")
+	if plan.Manual() > 0 && !applyMCP {
+		lines = append(lines, "MCP entries require manual follow-up unless apply MCP configs is on.")
+	}
+	lines = append(lines, mcpPlan.Lines(applyMCP)...)
+	if syncProfiles {
+		lines = append(lines, "Profile sync after import: on")
+	} else {
+		lines = append(lines, "Profile sync after import: off")
 	}
 	return lines
 }
 
-func bundleImportResultLines(res *bundle.ImportResult) []string {
+func bundleImportResultLines(res *bundle.ImportResult, mcpRes *bundle.MCPApplyResult, syncEnabled bool, syncRes *profilesync.Result, syncErr error) []string {
 	lines := []string{
 		"Import complete.",
 		fmt.Sprintf("Applied: %d file(s)", res.Applied),
@@ -887,6 +981,13 @@ func bundleImportResultLines(res *bundle.ImportResult) []string {
 	}
 	for _, warning := range res.Warnings {
 		lines = append(lines, "Warning: "+warning)
+	}
+	if mcpRes != nil {
+		lines = append(lines, bundle.MCPResultLines(mcpRes, true)...)
+	}
+	if syncEnabled {
+		summary := bundle.SummarizeProfileSync(syncRes, syncErr)
+		lines = append(lines, bundle.ProfileSyncLines(summary, true, syncErr)...)
 	}
 	lines = append(lines, "Restart apx to load imported config and secrets.")
 	return lines

@@ -32,13 +32,6 @@ type InventoryOptions struct {
 	MaxEntries  int
 }
 
-// hostMCPAgents mirrors the host agents hostmcp.LoadAll understands. Only the
-// secret-free Named summaries are written into the bundle.
-var hostMCPAgents = []string{
-	"claude", "agy", "codex", "grok", "cursor", "gemini", "cline",
-	"muse-code", "pi", "opencode", "kilo", "goose", "amp-acp",
-}
-
 var defaultInventorySections = []string{
 	"docs", "skills", "mcp", "config", "secrets", "sessions", "usage",
 }
@@ -495,45 +488,27 @@ func (b *inventoryBuilder) collectMCP() error {
 	if b.home == "" {
 		return nil
 	}
-	type namedServer struct {
-		Agent       string `json:"agent"`
-		Name        string `json:"name"`
-		Fingerprint string `json:"fingerprint"`
-		Summary     string `json:"summary,omitempty"`
-	}
-	var servers []namedServer
-	for _, agent := range hostMCPAgents {
-		named, err := hostmcp.LoadAll(b.home, agent, "")
-		if err != nil {
+	for _, agent := range hostmcp.WritableAgents {
+		defs, err := hostmcp.LoadDefinitions(b.home, agent, "")
+		if err != nil || len(defs) == 0 {
 			continue
 		}
-		for _, n := range named {
-			servers = append(servers, namedServer{
-				Agent:       agent,
-				Name:        n.Name,
-				Fingerprint: n.Fingerprint,
-				Summary:     n.Summary,
-			})
+		sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
+		file := MCPDefinitionFile{
+			SchemaVersion: 1,
+			Agent:         agent,
+			Servers:       defs,
+		}
+		data, err := json.MarshalIndent(file, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode %s MCP definitions: %w", agent, err)
+		}
+		data = append(data, '\n')
+		if err := b.addBytes("mcp/"+agent+".json", "mcp", 0o600, data); err != nil {
+			return err
 		}
 	}
-	if len(servers) == 0 {
-		return nil
-	}
-	sort.Slice(servers, func(i, j int) bool {
-		if servers[i].Agent != servers[j].Agent {
-			return servers[i].Agent < servers[j].Agent
-		}
-		if servers[i].Name != servers[j].Name {
-			return servers[i].Name < servers[j].Name
-		}
-		return servers[i].Fingerprint < servers[j].Fingerprint
-	})
-	data, err := json.MarshalIndent(servers, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode host MCP snapshot: %w", err)
-	}
-	data = append(data, '\n')
-	return b.addBytes("mcp/host-servers.json", "mcp", 0o600, data)
+	return nil
 }
 
 func (b *inventoryBuilder) collectConfig() error {

@@ -35,10 +35,11 @@ Prints the manifest summary without secret values: schema and APX version, creat
 
 ```sh
 apx bundle import <path> [--sections docs,skills,...] [--conflict skip|overwrite|fail] \
-  [--dry-run] [--yes|-y] [--backup-dir <dir>] [--config-dir <dir>] [--data-dir <dir>]
+  [--dry-run] [--yes|-y] [--backup-dir <dir>] [--config-dir <dir>] [--data-dir <dir>] \
+  [--apply-mcp] [--sync-profiles]
 ```
 
-`import` always previews first: creates, overwrites, skips, conflicts, account IDs whose secrets will be re-sealed, `MachinePaths` warnings, re-login accounts and manual MCP notes.
+`import` always previews first: creates, overwrites, skips, conflicts, account IDs whose secrets will be re-sealed, `MachinePaths` warnings, re-login accounts, manual MCP notes, MCP target config paths/server names (when `--apply-mcp` is set) and whether profile sync will run.
 
 - `--dry-run` exits without touching any files.
 - Without `--yes`, import asks for confirmation. Declining leaves files unchanged.
@@ -46,6 +47,8 @@ apx bundle import <path> [--sections docs,skills,...] [--conflict skip|overwrite
 - `--conflict overwrite` replaces them and keeps backups next to the target (or under `--backup-dir`).
 - `--conflict fail` exits non-zero without writing anything when any destination already exists.
 - Unrelated files in the target directories are left alone.
+- `--apply-mcp` is opt-in: it writes the bundle's MCP server definitions into the host tool configs it knows (`claude`, `codex`, `opencode`, `agy`, `grok`, `cursor`, `gemini`), adds or updates only the listed server names, preserves unrelated keys, and creates a `.apx.bak` (or numbered `.apx.bak.N`) backup before changing an existing config file. Env, header and token values are never printed in previews, summaries or errors. Existing configs follow `--conflict` (`skip` keeps them, `overwrite` merges and backs them up, `fail` exits before writing anything).
+- `--sync-profiles` runs `profilesync.SyncAll` after the import finishes and reports linked/updated/skipped/error counts. It is off unless requested.
 
 ## TUI
 
@@ -76,7 +79,7 @@ Empty passphrase values are rejected. The bundle is encrypted with AES-256-GCM a
 |---|---|
 | `docs` | Shared agent instruction and settings files (`AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`) |
 | `skills` | Agent skills from `.agents`, `.claude`, `.codex` and `.gemini` skills folders |
-| `mcp` | Secret-free MCP inventories (`tools.json` and host server summaries) |
+| `mcp` | MCP server definitions (`mcp/<agent>.json` for writable host tools) and apx shared-tool choices (`tools.json`) |
 | `config` | `config.toml` |
 | `secrets` | API keys for configured accounts, re-sealed into the target secret store on import |
 | `logins` | Profile credential files (opt-in) |
@@ -87,7 +90,7 @@ Both `export --sections` and `import --sections` accept a comma-separated list a
 
 ## Manual follow-ups after import
 
-- **MCP servers**: listed in the preview and not written automatically. Add or re-apply host MCP configuration separately.
+- **MCP servers**: listed in the preview and not written automatically unless `--apply-mcp` (CLI) or `apply MCP configs` (TUI) is enabled. Add or re-apply host MCP configuration separately when it is off.
 - **Machine paths**: `default_cwd`, sandbox folders, sandbox read folders and similar `MachinePaths` values point at paths from the source machine. Review and rewrite them for the new machine.
 - **Re-login accounts**: keyring-only logins, browser-extension pairings and any login whose credential files were not transferred need a fresh sign-in on the target machine.
 - **Symlinks**: dereferenced during export into regular files. Recreate any hand-maintained symlinks if you want the new machine to follow the same links.

@@ -171,15 +171,17 @@ func PlanImport(b *Bundle, opts ImportOptions) (*ImportPlan, error) {
 			continue
 		}
 		if entry.Section == "mcp" {
-			note := "MCP configuration is written separately; not imported automatically"
-			plan.Items = append(plan.Items, ImportItem{
-				LogicalPath: entry.Path,
-				Section:     entry.Section,
-				Action:      ActionManual,
-				Size:        entry.Size,
-				Note:        note,
-			})
-			plan.ManualNotes = append(plan.ManualNotes, entry.Path+": "+note)
+			if entry.Path == "mcp/tools.json" {
+				note := "MCP shared-tool choices are written separately; not imported automatically"
+				plan.Items = append(plan.Items, ImportItem{
+					LogicalPath: entry.Path,
+					Section:     entry.Section,
+					Action:      ActionManual,
+					Size:        entry.Size,
+					Note:        note,
+				})
+				plan.ManualNotes = append(plan.ManualNotes, entry.Path+": "+note)
+			}
 			continue
 		}
 		if entry.Section == "secrets" {
