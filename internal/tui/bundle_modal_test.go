@@ -57,13 +57,6 @@ models = ["claude-sonnet-4-6"]
 	writeBundleTUITestFile(t, data, "limits.json", `{"limits":{}}`)
 }
 
-func typeBundleKeys(t *testing.T, app *App, keys ...tea.KeyMsg) {
-	t.Helper()
-	for _, k := range keys {
-		app.Update(k)
-	}
-}
-
 func typeBundleText(t *testing.T, app *App, s string) {
 	t.Helper()
 	for _, r := range s {
