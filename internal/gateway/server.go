@@ -936,6 +936,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /_apx/webchat/turn", s.webchatBE.ServeProxyTurn)
 	mux.HandleFunc("POST /admin/reload", s.withAdminAuth(s.handleAdminReload))
 	mux.HandleFunc("POST /admin/export", s.withAdminAuth(s.handleAdminExport))
+	mux.HandleFunc("POST /admin/bundle", s.withAdminAuth(s.handleAdminBundle))
 	mux.HandleFunc("GET /v1/models", s.withAuth(s.handleListModels))
 	mux.HandleFunc("POST /v1/chat/completions", s.withAuth(s.withKeyBudget(s.handleChatCompletions)))
 	mux.HandleFunc("POST /v1/responses", s.withAuth(s.withKeyBudget(s.handleOpenAIResponses)))

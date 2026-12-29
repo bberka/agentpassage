@@ -9,6 +9,8 @@ apx bundle export -o laptop.apxbundle
 apx bundle inspect laptop.apxbundle
 apx bundle import laptop.apxbundle --dry-run
 apx bundle import laptop.apxbundle
+apx bundle pull https://host.tailnet.ts.net --key-env APX_KEY --out laptop.apxbundle
+apx bundle pull https://host.tailnet.ts.net --key-env APX_KEY --import
 ```
 
 ### Export
@@ -50,9 +52,26 @@ apx bundle import <path> [--sections docs,skills,...] [--conflict skip|overwrite
 - `--apply-mcp` is opt-in: it writes the bundle's MCP server definitions into the host tool configs it knows (`claude`, `codex`, `opencode`, `agy`, `grok`, `cursor`, `gemini`), adds or updates only the listed server names, preserves unrelated keys, and creates a `.apx.bak` (or numbered `.apx.bak.N`) backup before changing an existing config file. Env, header and token values are never printed in previews, summaries or errors. Existing configs follow `--conflict` (`skip` keeps them, `overwrite` merges and backs them up, `fail` exits before writing anything).
 - `--sync-profiles` runs `profilesync.SyncAll` after the import finishes and reports linked/updated/skipped/error counts. It is off unless requested.
 
+### Pull from another apx
+
+```sh
+apx bundle pull <url> [--key-env <VAR> | --key-file <path> | --key <admin-key>] \
+  (--out <path> | --import) [--sections ...] [--include-logins] [--full-profile] \
+  [--conflict skip|overwrite|fail] [--dry-run] [--yes] \
+  [--apply-mcp] [--sync-profiles] \
+  [--passphrase-env <VAR> | --passphrase-file <path>] [--config-dir <dir>] [--data-dir <dir>] [--backup-dir <dir>]
+```
+
+`pull` asks the source machine's `POST /admin/bundle` endpoint to build an encrypted `.apxbundle` and returns the encrypted bytes over HTTPS or a loopback/SSH-forwarded address. The passphrase travels in the POST body, never in the URL or query string, and is rejected in argv just like `export`/`inspect`/`import`.
+
+- `--out <path>` saves the encrypted bundle without decrypting it locally; `--import` previews, confirms and applies it with the same flags as `apx bundle import` (`--sections`, `--conflict`, `--dry-run`, `--apply-mcp`, `--sync-profiles`, `--yes`). Passing both saves and then previews the import.
+- The endpoint enforces an `admin` key and HTTPS or loopback on the client, and excludes `logins` unless `--include-logins` or `--full-profile` is passed.
+- **Remote access warning:** an `admin` key can call ACP and CLI models, and those agents run on the host with the account's permission mode. Treat an admin key like shell access on that machine, and only send it over HTTPS or a loopback/SSH-forwarded address.
+- Passphrase, admin key, API keys and MCP env/header/token values are never logged or printed.
+
 ## TUI
 
-In the TUI, open **Settings → Maintenance → Backup & transfer** and pick **Export encrypted bundle**, **Inspect encrypted bundle**, or **Import encrypted bundle**. The forms use masked passphrase fields, section toggles, a conflict mode picker (`skip`, `overwrite`, `fail`), and a preview with an explicit confirm or cancel before an import writes anything. Passphrase fields are cleared when the window closes, cancels, or finishes.
+In the TUI, open **Settings → Maintenance → Backup & transfer** and pick **Export encrypted bundle**, **Inspect encrypted bundle**, **Import encrypted bundle**, or **Pull encrypted bundle**. The forms use masked passphrase and admin-key fields, section toggles (logins off by default when exporting or pulling), a conflict mode picker (`skip`, `overwrite`, `fail`), and a preview with an explicit confirm or cancel before an import writes anything. Admin key and passphrase fields are cleared when the window closes, cancels, errors, or finishes.
 
 ## Passphrase sources
 

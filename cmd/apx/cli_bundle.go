@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,6 +21,7 @@ import (
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/profilesync"
 	"github.com/bberka/agentpassage/internal/secrets"
+	"github.com/bberka/agentpassage/internal/setup"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
@@ -29,6 +31,7 @@ Usage:
   apx bundle export -o <path> [flags]   Build an encrypted bundle
   apx bundle inspect <path> [flags]     Show a bundle's manifest summary
   apx bundle import <path> [flags]      Preview and apply a bundle
+  apx bundle pull <url> [flags]         Pull an encrypted bundle over HTTPS/loopback
 
 Passphrase (never pass it on the command line):
   --passphrase-env <VAR>                Read the passphrase from environment variable VAR
@@ -57,6 +60,29 @@ Import flags:
   --data-dir <path>                     apx data directory override
   --apply-mcp                           Write MCP server definitions into external tool configs
   --sync-profiles                       Run apx profile sync after importing files
+
+Pull flags:
+  --url <url>                           Source apx URL (https:// or loopback/SSH-forwarded)
+  --key-env <VAR>                       Read the admin API key from environment variable VAR
+  --key-file <path>                     Read the admin API key from a file
+  --key <admin-key>                     Admin API key (prefer --key-env or --key-file)
+  --out <path>                          Save the encrypted bundle to disk
+  --import                              Preview, confirm and apply the pulled bundle
+  --sections <a,b,...>                  Sections to include or import
+  --include-logins                      Include profile login files (opt-in, off by default)
+  --full-profile                        Include all profile files (implies --include-logins)
+  --conflict skip|overwrite|fail        How to handle existing files (default: skip)
+  --dry-run                             Preview without writing any files
+  -y, --yes                             Apply without the confirmation prompt
+  --backup-dir <path>                   Store overwrite backups under this directory
+  --config-dir <path>                   Home/config root override (default: user home)
+  --data-dir <path>                     apx data directory override
+  --apply-mcp                           Write MCP server definitions into external tool configs
+  --sync-profiles                       Run apx profile sync after importing files
+
+Remote access warning: an admin key can call ACP and CLI models, which run agents
+on the host with the account's permission mode. Treat it like shell access and
+only send it over HTTPS or a loopback/SSH-forwarded address.
 `
 
 func defaultBundleSections() []string {
@@ -151,6 +177,8 @@ func runBundleCommand(args []string, deps bundleCLIDeps) error {
 		return runBundleInspect(args[1:], deps)
 	case "import":
 		return runBundleImport(args[1:], deps)
+	case "pull":
+		return runBundlePull(args[1:], deps)
 	case "help", "-h", "--help":
 		printBundleUsage(deps.stdout)
 		return nil
@@ -635,47 +663,237 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 	if err != nil {
 		return err
 	}
-	opts := bundle.ImportOptions{
-		ConfigDir: configDir,
-		DataDir:   dataDir,
-		Sections:  sections,
-		Conflict:  conflict,
-		BackupDir: strings.TrimSpace(backupDirFlag),
+	return bundleImportFromBundle(b, path, bundleImportOptions{
+		configDir: configDir, dataDir: dataDir, backupDir: backupDirFlag,
+		sections: sections, conflict: conflict,
+		dryRun: dryRun, yes: yes || yesShort, applyMCP: applyMCP, syncProfiles: syncProfiles,
+	}, deps)
+}
+
+func resolveBundleAdminKey(deps bundleCLIDeps, keyFlag, keyEnv, keyFile string) (string, error) {
+	keyFlag = strings.TrimSpace(keyFlag)
+	keyEnv = strings.TrimSpace(keyEnv)
+	keyFile = strings.TrimSpace(keyFile)
+	sources := 0
+	for _, v := range []string{keyFlag, keyEnv, keyFile} {
+		if v != "" {
+			sources++
+		}
 	}
-	plan, err := bundle.PlanImport(b, opts)
+	if sources > 1 {
+		return "", fmt.Errorf("use only one admin key source: --key, --key-env, or --key-file")
+	}
+	if keyFlag != "" {
+		return keyFlag, nil
+	}
+	if keyEnv != "" {
+		v := strings.TrimSpace(os.Getenv(keyEnv))
+		if v == "" {
+			return "", fmt.Errorf("admin key environment variable %s is not set or empty", keyEnv)
+		}
+		return v, nil
+	}
+	if keyFile != "" {
+		data, err := os.ReadFile(keyFile)
+		if err != nil {
+			return "", fmt.Errorf("read admin key file: %w", err)
+		}
+		v := strings.TrimSpace(string(data))
+		if v == "" {
+			return "", fmt.Errorf("admin key file %s is empty", keyFile)
+		}
+		return v, nil
+	}
+	return "", nil
+}
+
+func runBundlePull(args []string, deps bundleCLIDeps) error {
+	deps = deps.withDefaults()
+	if err := rejectPassphraseArg(args); err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("bundle pull", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	var (
+		urlFlag, keyFlag, keyEnv, keyFile       string
+		outPath, sectionsRaw, passEnv, passFile string
+		conflictRaw, configDirFlag, dataDirFlag string
+		backupDirFlag                           string
+		includeLogins, fullProfile              bool
+		importBundle, dryRun, yes, yesShort     bool
+		applyMCP, syncProfiles                  bool
+	)
+	fs.StringVar(&urlFlag, "url", "", "source apx URL (https:// or loopback/SSH-forwarded)")
+	fs.StringVar(&keyFlag, "key", "", "admin API key (prefer --key-env or --key-file)")
+	fs.StringVar(&keyEnv, "key-env", "", "environment variable holding the admin API key")
+	fs.StringVar(&keyFile, "key-file", "", "file holding the admin API key")
+	fs.StringVar(&outPath, "out", "", "save the encrypted bundle to this path")
+	fs.BoolVar(&importBundle, "import", false, "preview, confirm and apply the pulled bundle")
+	fs.StringVar(&sectionsRaw, "sections", "", "comma-separated sections")
+	fs.BoolVar(&includeLogins, "include-logins", false, "include profile login files (opt-in)")
+	fs.BoolVar(&fullProfile, "full-profile", false, "include all profile files (implies --include-logins)")
+	fs.StringVar(&passEnv, "passphrase-env", "", "environment variable holding the passphrase")
+	fs.StringVar(&passFile, "passphrase-file", "", "file holding the passphrase")
+	fs.StringVar(&conflictRaw, "conflict", "skip", "conflict mode: skip, overwrite, or fail")
+	fs.BoolVar(&dryRun, "dry-run", false, "preview without writing files")
+	fs.BoolVar(&yes, "yes", false, "apply without confirmation")
+	fs.BoolVar(&yesShort, "y", false, "alias for --yes")
+	fs.StringVar(&backupDirFlag, "backup-dir", "", "directory for overwrite backups")
+	fs.StringVar(&configDirFlag, "config-dir", "", "home/config root override")
+	fs.StringVar(&dataDirFlag, "data-dir", "", "apx data directory override")
+	fs.BoolVar(&applyMCP, "apply-mcp", false, "write MCP server definitions into external tool configs")
+	fs.BoolVar(&syncProfiles, "sync-profiles", false, "run profile sync after importing")
+
+	pos, err := parseInterspersedBundleFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		printBundleUsage(deps.stdout)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	effective := effectiveBundleSections(b.Manifest.Sections, sections)
-	runMCP := applyMCP && effective["mcp"]
+	if len(pos) > 1 {
+		return fmt.Errorf("usage: apx bundle pull <url> [--key-env VAR | --key-file PATH] [--out <path> | --import] [--passphrase-env VAR | --passphrase-file PATH]")
+	}
+	sourceURL := strings.TrimSpace(urlFlag)
+	if len(pos) == 1 {
+		if sourceURL != "" {
+			return fmt.Errorf("provide the source URL once (either positional or --url)")
+		}
+		sourceURL = strings.TrimSpace(pos[0])
+	}
+	if sourceURL == "" {
+		return fmt.Errorf("usage: apx bundle pull <url> [--key-env VAR | --key-file PATH] [--out <path> | --import]")
+	}
+	ofPath := strings.TrimSpace(outPath)
+	if !importBundle && ofPath == "" {
+		return fmt.Errorf("bundle pull needs --out <path>, --import, or both")
+	}
+	if err := setup.ValidateSecureURL(sourceURL, "pulling a bundle"); err != nil {
+		return err
+	}
+	adminKey, err := resolveBundleAdminKey(deps, keyFlag, keyEnv, keyFile)
+	if err != nil {
+		return err
+	}
+	if adminKey == "" {
+		return fmt.Errorf("an admin API key is required to pull a bundle (use --key-env <VAR> or --key-file <PATH>)")
+	}
+	sections, err := parseBundleSections(sectionsRaw)
+	if err != nil {
+		return err
+	}
+	conflict, err := parseBundleConflictMode(conflictRaw)
+	if err != nil {
+		return err
+	}
+	if includeLogins || fullProfile {
+		if len(sections) == 0 {
+			sections = append(defaultBundleSections(), "logins")
+		} else if !slices.Contains(sections, "logins") {
+			sections = append(sections, "logins")
+		}
+	}
+	passphrase, err := resolveBundlePassphrase(deps, passEnv, passFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	raw, err := setup.FetchEncryptedBundle(ctx, nil, sourceURL, adminKey, setup.BundleExportRequest{
+		Passphrase:    passphrase,
+		Sections:      sections,
+		IncludeLogins: includeLogins || fullProfile,
+		FullProfile:   fullProfile,
+	})
+	if err != nil {
+		return err
+	}
+	if ofPath != "" {
+		if err := bundle.WriteEncryptedFile(ofPath, raw); err != nil {
+			return err
+		}
+		fmt.Fprintf(deps.stdout, "Saved encrypted bundle to %s (%d bytes)\n", ofPath, len(raw))
+	}
+	if !importBundle {
+		return nil
+	}
+	b, err := bundle.Decode(raw, passphrase)
+	if err != nil {
+		return err
+	}
+	configDir := strings.TrimSpace(configDirFlag)
+	if configDir == "" {
+		configDir, err = deps.homeDir()
+		if err != nil {
+			return err
+		}
+	}
+	dataDir := strings.TrimSpace(dataDirFlag)
+	if dataDir == "" {
+		dataDir, err = deps.dataDir()
+		if err != nil {
+			return err
+		}
+	}
+	return bundleImportFromBundle(b, sourceURL, bundleImportOptions{
+		configDir: configDir, dataDir: dataDir, backupDir: backupDirFlag,
+		sections: sections, conflict: conflict,
+		dryRun: dryRun, yes: yes || yesShort, applyMCP: applyMCP, syncProfiles: syncProfiles,
+	}, deps)
+}
+
+type bundleImportOptions struct {
+	configDir, dataDir, backupDir string
+	sections                      []string
+	conflict                      bundle.ConflictMode
+	dryRun, yes                   bool
+	applyMCP, syncProfiles        bool
+}
+
+func bundleImportFromBundle(b *bundle.Bundle, label string, opts bundleImportOptions, deps bundleCLIDeps) error {
+	planOpts := bundle.ImportOptions{
+		ConfigDir: opts.configDir,
+		DataDir:   opts.dataDir,
+		Sections:  opts.sections,
+		Conflict:  opts.conflict,
+		BackupDir: strings.TrimSpace(opts.backupDir),
+	}
+	plan, err := bundle.PlanImport(b, planOpts)
+	if err != nil {
+		return err
+	}
+	effective := effectiveBundleSections(b.Manifest.Sections, opts.sections)
+	runMCP := opts.applyMCP && effective["mcp"]
 	var mcpPlan *bundle.MCPPlan
 	if runMCP {
 		mcpPlan, err = bundle.PlanMCPApply(b, bundle.MCPOptions{
-			ConfigDir: configDir,
-			Conflict:  conflict,
+			ConfigDir: opts.configDir,
+			Conflict:  opts.conflict,
 		})
 		if err != nil {
 			return err
 		}
 	}
-	writeBundleImportPreview(deps.stdout, path, b, plan, effective, mcpPlan, runMCP, syncProfiles)
-	if dryRun {
+	writeBundleImportPreview(deps.stdout, label, b, plan, effective, mcpPlan, runMCP, opts.syncProfiles)
+	if opts.dryRun {
 		fmt.Fprintln(deps.stdout, "Dry run: no files changed.")
 		return nil
 	}
-	if conflict == bundle.ConflictFail && plan.Conflicts() > 0 {
+	if opts.conflict == bundle.ConflictFail && plan.Conflicts() > 0 {
 		return fmt.Errorf("%w: %d destination file(s) already exist; no files were changed", bundle.ErrImportConflict, plan.Conflicts())
 	}
-	if runMCP && conflict == bundle.ConflictFail && mcpPlan.Conflicts() > 0 {
+	if runMCP && opts.conflict == bundle.ConflictFail && mcpPlan.Conflicts() > 0 {
 		return fmt.Errorf("%w: %d external MCP config(s) already exist; no files were changed", bundle.ErrImportConflict, mcpPlan.Conflicts())
 	}
-	if !yes && !yesShort && !promptBundleConfirm(deps, "Proceed with bundle import?") {
+	if !opts.yes && !promptBundleConfirm(deps, "Proceed with bundle import?") {
 		fmt.Fprintln(deps.stdout, "Cancelled.")
 		return nil
 	}
-	applyOpts := opts
+	applyOpts := planOpts
 	if plan.Secrets() > 0 {
-		store := deps.newSecretStore(dataDir)
+		store := deps.newSecretStore(opts.dataDir)
 		applyOpts.SecretSetter = store.Set
 	}
 	res, err := bundle.ApplyImport(b, plan, applyOpts)
@@ -685,8 +903,8 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 	var mcpRes *bundle.MCPApplyResult
 	if runMCP && mcpPlan != nil {
 		mcpRes, err = bundle.ApplyMCPApply(b, mcpPlan, bundle.MCPOptions{
-			ConfigDir: configDir,
-			Conflict:  conflict,
+			ConfigDir: opts.configDir,
+			Conflict:  opts.conflict,
 		})
 		if err != nil {
 			return err
@@ -694,10 +912,10 @@ func runBundleImport(args []string, deps bundleCLIDeps) error {
 	}
 	var syncRes *profilesync.Result
 	var syncErr error
-	if syncProfiles {
-		syncRes, syncErr = runBundleProfileSync(deps, dataDir, configDir)
+	if opts.syncProfiles {
+		syncRes, syncErr = runBundleProfileSync(deps, opts.dataDir, opts.configDir)
 	}
-	writeBundleImportResult(deps.stdout, res, mcpRes, syncProfiles, syncRes, syncErr)
+	writeBundleImportResult(deps.stdout, res, mcpRes, opts.syncProfiles, syncRes, syncErr)
 	return nil
 }
 

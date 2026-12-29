@@ -70,7 +70,11 @@ Remote flags:
   --url <url>                    Existing apx URL (e.g. https://host.tailnet.ts.net)
   --key <api-key>                API key on the existing apx (client or admin role)
   --key-env <VAR>                Read the API key from environment variable VAR
-  --name <name>                  Account name on this device (default: remote-apx)`)
+  --name <name>                  Account name on this device (default: remote-apx)
+
+For docs, skills, MCP definitions, usage and selective sections, use
+apx bundle pull <url> (or Settings -> Maintenance -> Backup & transfer ->
+Pull encrypted bundle in the TUI). An admin key can run ACP/CLI agents on the host.`)
 }
 
 func cmdSetupCopy(args []string, reader *bufio.Reader) error {

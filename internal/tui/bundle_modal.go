@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/bberka/agentpassage/internal/bundle"
 	"github.com/bberka/agentpassage/internal/gateway"
 	"github.com/bberka/agentpassage/internal/profilesync"
+	"github.com/bberka/agentpassage/internal/setup"
 	"github.com/bberka/agentpassage/internal/sharing"
 )
 
@@ -25,6 +28,7 @@ const (
 	bundleModeExport bundleModalMode = iota
 	bundleModeInspect
 	bundleModeImport
+	bundleModePull
 )
 
 type bundleModalStep int
@@ -39,6 +43,8 @@ type bundleRowKind int
 
 const (
 	bundleRowPath bundleRowKind = iota
+	bundleRowURL
+	bundleRowKey
 	bundleRowPassphrase
 	bundleRowConfirm
 	bundleRowSection
@@ -61,6 +67,8 @@ type bundleModalState struct {
 	scroll int
 
 	pathInput    textinput.Model
+	urlInput     textinput.Model
+	keyInput     textinput.Model
 	passInput    textinput.Model
 	confirmInput textinput.Model
 
@@ -69,6 +77,7 @@ type bundleModalState struct {
 	conflict     bundle.ConflictMode
 	applyMCP     bool
 	syncProfiles bool
+	loading      bool
 
 	summaryTitle string
 	lines        []string
@@ -95,7 +104,21 @@ func (a *App) openBundleModal(mode bundleModalMode) tea.Cmd {
 		pathIn.Placeholder = "bundle path to inspect"
 	case bundleModeImport:
 		pathIn.Placeholder = "bundle path to import"
+	case bundleModePull:
+		pathIn.Placeholder = "save path (optional)"
 	}
+
+	urlIn := textinput.New()
+	urlIn.Prompt = ""
+	urlIn.CharLimit = 512
+	urlIn.Placeholder = "https://host.tailnet.ts.net"
+
+	keyIn := textinput.New()
+	keyIn.Prompt = ""
+	keyIn.CharLimit = 256
+	keyIn.Placeholder = "admin API key"
+	keyIn.EchoMode = textinput.EchoPassword
+	keyIn.EchoCharacter = '•'
 
 	passIn := textinput.New()
 	passIn.Prompt = ""
@@ -115,6 +138,8 @@ func (a *App) openBundleModal(mode bundleModalMode) tea.Cmd {
 		mode:         mode,
 		step:         bundleStepForm,
 		pathInput:    pathIn,
+		urlInput:     urlIn,
+		keyInput:     keyIn,
 		passInput:    passIn,
 		confirmInput: confirmIn,
 		sections:     make(map[string]bool),
@@ -122,7 +147,7 @@ func (a *App) openBundleModal(mode bundleModalMode) tea.Cmd {
 	}
 	st.styleInputs(a)
 	for _, s := range bundle.ValidSections {
-		if mode == bundleModeExport {
+		if mode == bundleModeExport || mode == bundleModePull {
 			st.sections[s] = s != "logins"
 		} else {
 			st.sections[s] = true
@@ -136,6 +161,8 @@ func (a *App) openBundleModal(mode bundleModalMode) tea.Cmd {
 
 func (st *bundleModalState) styleInputs(a *App) {
 	a.styles.StyleTextInput(&st.pathInput)
+	a.styles.StyleTextInput(&st.urlInput)
+	a.styles.StyleTextInput(&st.keyInput)
 	a.styles.StyleTextInput(&st.passInput)
 	a.styles.StyleTextInput(&st.confirmInput)
 }
@@ -149,8 +176,10 @@ func (a *App) closeBundleModal() {
 }
 
 func (st *bundleModalState) clearSecrets() {
+	st.keyInput.Reset()
 	st.passInput.Reset()
 	st.confirmInput.Reset()
+	st.keyInput.Blur()
 	st.passInput.Blur()
 	st.confirmInput.Blur()
 }
@@ -179,6 +208,22 @@ func (st *bundleModalState) formRows() []bundleFormRow {
 			bundleFormRow{kind: bundleRowApplyMCP, label: "apply MCP configs"},
 			bundleFormRow{kind: bundleRowSyncProfiles, label: "sync profiles after import"},
 		)
+	case bundleModePull:
+		rows = []bundleFormRow{
+			{kind: bundleRowURL, label: "url"},
+			{kind: bundleRowKey, label: "admin key"},
+			{kind: bundleRowPassphrase, label: "passphrase"},
+			{kind: bundleRowPath, label: "save path"},
+		}
+		for _, s := range bundle.ValidSections {
+			rows = append(rows, bundleFormRow{kind: bundleRowSection, section: s, label: s})
+		}
+		rows = append(rows,
+			bundleFormRow{kind: bundleRowFullProfile, label: "full profile (all profile files)"},
+			bundleFormRow{kind: bundleRowConflict, label: "conflict mode"},
+			bundleFormRow{kind: bundleRowApplyMCP, label: "apply MCP configs"},
+			bundleFormRow{kind: bundleRowSyncProfiles, label: "sync profiles after import"},
+		)
 	}
 	return rows
 }
@@ -194,11 +239,17 @@ func (st *bundleModalState) focusedRow() bundleFormRow {
 
 func (st *bundleModalState) syncFocus() {
 	st.pathInput.Blur()
+	st.urlInput.Blur()
+	st.keyInput.Blur()
 	st.passInput.Blur()
 	st.confirmInput.Blur()
 	switch st.focusedRow().kind {
 	case bundleRowPath:
 		st.pathInput.Focus()
+	case bundleRowURL:
+		st.urlInput.Focus()
+	case bundleRowKey:
+		st.keyInput.Focus()
 	case bundleRowPassphrase:
 		st.passInput.Focus()
 	case bundleRowConfirm:
@@ -214,7 +265,7 @@ func (st *bundleModalState) moveFocus(delta int) tea.Cmd {
 	st.focus = (st.focus + delta + len(rows)) % len(rows)
 	st.syncFocus()
 	switch st.focusedRow().kind {
-	case bundleRowPath, bundleRowPassphrase, bundleRowConfirm:
+	case bundleRowPath, bundleRowURL, bundleRowKey, bundleRowPassphrase, bundleRowConfirm:
 		return textinput.Blink
 	}
 	return nil
@@ -267,6 +318,14 @@ func (a *App) updateBundleModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	st := a.bundleModal
 	if st == nil {
 		a.modal = modalNone
+		return a, nil
+	}
+	if st.loading {
+		if msg.String() == "esc" {
+			st.loading = false
+			st.clearSecrets()
+			st.errMsg = "Cancelled."
+		}
 		return a, nil
 	}
 	switch st.step {
@@ -344,6 +403,10 @@ func (a *App) updateBundleModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch st.focusedRow().kind {
 	case bundleRowPath:
 		st.pathInput, cmd = st.pathInput.Update(msg)
+	case bundleRowURL:
+		st.urlInput, cmd = st.urlInput.Update(msg)
+	case bundleRowKey:
+		st.keyInput, cmd = st.keyInput.Update(msg)
 	case bundleRowPassphrase:
 		st.passInput, cmd = st.passInput.Update(msg)
 	case bundleRowConfirm:
@@ -387,7 +450,152 @@ func (a *App) submitBundleForm() (tea.Model, tea.Cmd) {
 		return a.submitBundleInspect(path, pass)
 	case bundleModeImport:
 		return a.submitBundleImportPreview(path, pass)
+	case bundleModePull:
+		return a.submitBundlePull()
 	}
+	return a, nil
+}
+
+type bundlePullDoneMsg struct {
+	bundle  *bundle.Bundle
+	raw     []byte
+	outPath string
+	err     error
+}
+
+func (a *App) submitBundlePull() (tea.Model, tea.Cmd) {
+	st := a.bundleModal
+	if st == nil {
+		return a, nil
+	}
+	rawURL := strings.TrimSpace(st.urlInput.Value())
+	adminKey := strings.TrimSpace(st.keyInput.Value())
+	pass := st.passInput.Value()
+	if rawURL == "" {
+		st.errMsg = "Source URL is required."
+		return a, nil
+	}
+	if err := setup.ValidateSecureURL(rawURL, "pulling a bundle"); err != nil {
+		st.errMsg = err.Error()
+		return a, nil
+	}
+	if adminKey == "" {
+		st.errMsg = "An admin API key is required to pull a bundle."
+		return a, nil
+	}
+	if pass == "" {
+		st.errMsg = "Passphrase is required."
+		return a, nil
+	}
+	requested := bundleSelectedSections(st.sections)
+	if len(requested) == 0 {
+		st.errMsg = "Select at least one section."
+		return a, nil
+	}
+	outPath := strings.TrimSpace(st.pathInput.Value())
+	fullProfile := st.fullProfile
+	includeLogins := st.sections["logins"] || fullProfile
+	sections := append([]string(nil), requested...)
+	if fullProfile && !slices.Contains(sections, "logins") {
+		sections = append(sections, "logins")
+	}
+	st.loading = true
+	st.errMsg = ""
+	return a, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		raw, err := setup.FetchEncryptedBundle(ctx, nil, rawURL, adminKey, setup.BundleExportRequest{
+			Passphrase:    pass,
+			Sections:      sections,
+			IncludeLogins: includeLogins,
+			FullProfile:   fullProfile,
+		})
+		if err != nil {
+			return bundlePullDoneMsg{err: err}
+		}
+		b, err := bundle.Decode(raw, pass)
+		if err != nil {
+			return bundlePullDoneMsg{err: err}
+		}
+		return bundlePullDoneMsg{bundle: b, raw: raw, outPath: outPath}
+	}
+}
+
+func (a *App) handleBundlePullDone(msg bundlePullDoneMsg) (tea.Model, tea.Cmd) {
+	st := a.bundleModal
+	if st == nil || st.mode != bundleModePull {
+		return a, nil
+	}
+	st.loading = false
+	st.clearSecrets()
+	if msg.err != nil {
+		if errors.Is(msg.err, bundle.ErrWrongPassphrase) {
+			st.errMsg = "Wrong passphrase."
+		} else {
+			st.errMsg = msg.err.Error()
+		}
+		return a, nil
+	}
+	if msg.outPath != "" {
+		if err := bundle.WriteEncryptedFile(msg.outPath, msg.raw); err != nil {
+			st.errMsg = err.Error()
+			return a, nil
+		}
+	}
+	if msg.bundle == nil {
+		st.errMsg = "Bundle response was empty."
+		return a, nil
+	}
+	requested := bundleExportSections(st.sections, st.fullProfile)
+	if len(requested) == 0 {
+		st.errMsg = "Select at least one section."
+		return a, nil
+	}
+	homeDir, err := bundleHomeDir()
+	if err != nil {
+		st.errMsg = "Resolve home directory: " + err.Error()
+		return a, nil
+	}
+	opts := bundle.ImportOptions{
+		ConfigDir: homeDir,
+		DataDir:   a.srv.DataDir(),
+		Sections:  requested,
+		Conflict:  st.conflict,
+	}
+	plan, err := bundle.PlanImport(msg.bundle, opts)
+	if err != nil {
+		st.errMsg = err.Error()
+		return a, nil
+	}
+	effective := bundleEffectiveSections(msg.bundle.Manifest.Sections, requested)
+	runMCP := st.applyMCP && effective["mcp"]
+	var mcpPlan *bundle.MCPPlan
+	if runMCP {
+		mcpPlan, err = bundle.PlanMCPApply(msg.bundle, bundle.MCPOptions{
+			ConfigDir: homeDir,
+			Conflict:  st.conflict,
+		})
+		if err != nil {
+			st.errMsg = err.Error()
+			return a, nil
+		}
+	}
+	label := strings.TrimSpace(st.urlInput.Value())
+	if label == "" {
+		label = "pulled bundle"
+	}
+	lines := bundleImportPreviewLines(label, msg.bundle, plan, effective, mcpPlan, runMCP, st.syncProfiles)
+	if msg.outPath != "" {
+		lines = append([]string{"Saved encrypted bundle to " + msg.outPath}, lines...)
+	}
+	st.lines = lines
+	st.bundle = msg.bundle
+	st.plan = plan
+	st.mcpPlan = mcpPlan
+	st.importOpts = opts
+	st.step = bundleStepPreview
+	st.scroll = 0
+	st.errMsg = ""
 	return a, nil
 }
 
@@ -669,6 +877,19 @@ func (st *bundleModalState) footerHints(a *App) []string {
 			a.styles.KeyHint("enter", enterDesc),
 			a.styles.KeyHint("esc", "close"),
 		}
+	case bundleModePull:
+		if last {
+			enterDesc = "pull"
+		}
+		if st.loading {
+			return []string{a.styles.KeyHint("esc", "cancel")}
+		}
+		return []string{
+			a.styles.KeyHint("tab", "field"),
+			a.styles.KeyHint("space", "toggle"),
+			a.styles.KeyHint("enter", enterDesc),
+			a.styles.KeyHint("esc", "close"),
+		}
 	default:
 		if last {
 			enterDesc = "preview"
@@ -707,12 +928,17 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 		title = "Bundle Inspect"
 	case bundleModeImport:
 		title = "Bundle Import"
+	case bundleModePull:
+		title = "Bundle Pull"
 	}
 	contentMax := max(a.height-6, 8)
-	warn := st.mode == bundleModeExport && (st.sections["logins"] || st.fullProfile)
+	warn := (st.mode == bundleModeExport || st.mode == bundleModePull) && (st.sections["logins"] || st.fullProfile)
 	fixed := 2
 	if warn {
 		fixed++
+	}
+	if st.mode == bundleModePull {
+		fixed += 2
 	}
 	if st.errMsg != "" {
 		fixed++
@@ -741,7 +967,7 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 		row := rows[i]
 		focused := i == st.focus
 		switch row.kind {
-		case bundleRowPath, bundleRowPassphrase, bundleRowConfirm:
+		case bundleRowPath, bundleRowURL, bundleRowKey, bundleRowPassphrase, bundleRowConfirm:
 			prefix := a.surfaceText("  ")
 			labelStyle := a.styles.Muted
 			if focused {
@@ -753,6 +979,10 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 			switch row.kind {
 			case bundleRowPath:
 				in = st.pathInput
+			case bundleRowURL:
+				in = st.urlInput
+			case bundleRowKey:
+				in = st.keyInput
 			case bundleRowPassphrase:
 				in = st.passInput
 			case bundleRowConfirm:
@@ -795,6 +1025,13 @@ func (a *App) viewBundleForm(st *bundleModalState, cardW, innerW int) string {
 			} else {
 				lines = append(lines, a.surfaceText(truncate("  "+text, innerW)))
 			}
+		}
+	}
+	if st.mode == bundleModePull {
+		if st.loading {
+			lines = append(lines, a.styles.Highlight.Render(truncate("Pulling encrypted bundle...", innerW)))
+		} else {
+			lines = append(lines, a.styles.Muted.Render(truncate("Admin keys can run ACP/CLI agents on the host. Use HTTPS or loopback only.", innerW)))
 		}
 	}
 	if warn {

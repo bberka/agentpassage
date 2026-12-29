@@ -307,6 +307,16 @@ func WriteFile(path string, b *Bundle, passphrase string) error {
 	if err != nil {
 		return err
 	}
+	return WriteEncryptedFile(path, data)
+}
+
+// WriteEncryptedFile atomically writes already-encrypted bundle bytes to path
+// with 0600 permissions. It is used when saving a bundle pulled from another
+// apx server without re-encrypting it.
+func WriteEncryptedFile(path string, data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty encrypted bundle", ErrInvalidBundle)
+	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".apxbundle-*")
 	if err != nil {

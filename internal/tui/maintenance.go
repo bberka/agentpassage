@@ -132,6 +132,7 @@ func (a *App) backupTransferItems() []menuItem {
 		{label: "Export encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeExport) }},
 		{label: "Inspect encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeInspect) }},
 		{label: "Import encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModeImport) }},
+		{label: "Pull encrypted bundle", run: func() tea.Cmd { return a.openBundleModal(bundleModePull) }},
 	}
 }
 

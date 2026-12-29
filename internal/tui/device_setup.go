@@ -479,7 +479,7 @@ func (a *App) viewDeviceSetupModal() string {
 	case dsStepForm:
 		if ds.mode == dsModeCopy {
 			lines = append(lines, a.surfaceText("Copy setup and run on this device"))
-			lines = append(lines, a.styles.Muted.Render("Needs an admin key and HTTPS (or a loopback/SSH-forwarded address)."))
+			lines = append(lines, a.styles.Muted.Render("Needs an admin key and HTTPS (or a loopback/SSH-forwarded address). Admin keys can run agents on the host."))
 		} else {
 			lines = append(lines, a.surfaceText("Use another apx as a remote API"))
 			lines = append(lines, a.styles.Muted.Render("Agents stay on the host. For API-key models, tool calls pass through."))

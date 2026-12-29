@@ -149,11 +149,33 @@ curl -s https://ai.yourdomain.com/v1/models \
 ### Quick reference command
 Run `apx remote` anytime (or open `7 Settings`, then `Remote Access`, in the TUI) to print and copy commands pre-filled with your active `apx` port.
 
+## Moving a setup with an encrypted bundle (Tailscale/HTTPS)
+
+Use `apx bundle pull` when you want to move docs, skills, MCP definitions, config, API keys, sessions and usage between machines as an encrypted `.apxbundle` rather than copying the whole setup:
+
+```sh
+# On the source machine, expose apx over Tailscale Serve HTTPS (see Option A):
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+
+# On the new device, pull with an admin key:
+export APX_KEY='apx_...'
+apx bundle pull https://my-workstation.tail1234.ts.net --key-env APX_KEY --out laptop.apxbundle
+apx bundle pull https://my-workstation.tail1234.ts.net --key-env APX_KEY --import --apply-mcp --sync-profiles
+```
+
+In the TUI, open **7 Settings → Maintenance → Backup & transfer → Pull encrypted bundle**. The form takes the HTTPS URL, a masked admin key and masked passphrase, section toggles (logins off by default), and optional conflict mode, `apply MCP configs` and `sync profiles after import` toggles. It previews the import and requires an explicit `y` confirm before writing anything; admin key and passphrase fields are cleared on close, cancel, error, or completion.
+
+`apx bundle pull` enforces HTTPS or a loopback/SSH-forwarded address on the client and the source apx `POST /admin/bundle` endpoint enforces an `admin` key. The passphrase is sent in the POST body and never in the URL.
+
+> **Warning:** an `admin` key can call ACP and CLI models, which run agents on the host with the account's `permission_mode`. Treat an admin key like shell access on that machine, and only send it over HTTPS (Tailscale Serve, Cloudflare Tunnel, or an SSH forward).
+
+See [Encrypted multi-machine bundles](bundle.md) for all flags and sections.
+
 ## Setting up a second device
 
 Run `apx setup` on the new device (or press `e` in the TUI setup screen / open `Use existing apx` in the Accounts menu) to choose between:
 
-1. **Copy the setup and run here** (`apx setup copy`): copies accounts, models, routing, and settings from your existing `apx` over HTTPS (or an SSH-forwarded loopback address) using an `admin` key. ACP and CLI agents run locally on the new device.
+1. **Copy the setup and run here** (`apx setup copy`): copies accounts, models, routing, and settings from your existing `apx` over HTTPS (or an SSH-forwarded loopback address) using an `admin` key. ACP and CLI agents run locally on the new device. For docs, skills, MCP definitions, usage and selective sections, use `apx bundle pull` (or **Pull encrypted bundle** in the TUI) instead.
    - Asks separately before copying API-key account secrets into the new device's keychain.
    - Never copies subscription (ACP/CLI) tokens; sign in again on the new device. Two devices on one subscription track quota separately and providers may treat it as account sharing, so imported subscription accounts stay disabled unless you opt in.
    - Previews imported `start_command`, `stop_command`, `custom_command`, and `custom_login` entries before keeping them, and flags folder paths that do not exist on the new device.
