@@ -116,11 +116,12 @@ func NormalizeGatewayURL(raw string) (baseURL, v1URL string, err error) {
 	return baseURL, v1URL, nil
 }
 
-// ValidateExportURL checks that raw uses an encrypted transport (HTTPS) or a
-// loopback address (such as an SSH local port forward) before sending an admin
-// key or receiving API keys.
-func ValidateExportURL(raw string) error {
-	baseURL, _, err := NormalizeGatewayURL(raw)
+// ValidateSecureURL checks that rawURL uses an encrypted transport (HTTPS) or
+// a loopback address (such as an SSH local port forward) before sending an
+// admin key, a passphrase, or receiving sensitive data. action names the caller
+// in the error message, for example "copying setup" or "pulling a bundle".
+func ValidateSecureURL(rawURL, action string) error {
+	baseURL, _, err := NormalizeGatewayURL(rawURL)
 	if err != nil {
 		return err
 	}
@@ -134,7 +135,18 @@ func ValidateExportURL(raw string) error {
 	if IsLoopbackHost(u.Hostname()) {
 		return nil
 	}
-	return fmt.Errorf("copying setup requires an https:// URL (or a loopback/SSH-forwarded address) so your admin key and API keys stay encrypted")
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "this request"
+	}
+	return fmt.Errorf("%s requires an https:// URL (or a loopback/SSH-forwarded address) so your admin key and data stay encrypted", action)
+}
+
+// ValidateExportURL checks that raw uses an encrypted transport (HTTPS) or a
+// loopback address (such as an SSH local port forward) before sending an admin
+// key or receiving API keys.
+func ValidateExportURL(raw string) error {
+	return ValidateSecureURL(raw, "copying setup")
 }
 
 // IsLoopbackHost reports whether host is localhost or a loopback IP address.
@@ -264,6 +276,89 @@ func FetchExport(ctx context.Context, client *http.Client, rawURL, adminKey stri
 		return nil, fmt.Errorf("decode export bundle: %w", err)
 	}
 	return &bundle, nil
+}
+
+// BundleExportRequest is sent to POST /admin/bundle on an existing apx server
+// to build an encrypted bundle from that machine. The passphrase travels in
+// the POST body, never in the URL or query string. Logins are excluded unless
+// IncludeLogins is explicitly true.
+type BundleExportRequest struct {
+	Passphrase    string   `json:"passphrase"`
+	Sections      []string `json:"sections,omitempty"`
+	IncludeLogins bool     `json:"include_logins,omitempty"`
+	FullProfile   bool     `json:"full_profile,omitempty"`
+}
+
+// FetchEncryptedBundle asks an existing apx server to build an encrypted
+// .apxbundle and returns the raw bundle bytes. It validates that rawURL uses
+// HTTPS or loopback before sending the admin key and passphrase. Callers must
+// never log the passphrase, the admin key, or the returned encrypted bytes.
+func FetchEncryptedBundle(ctx context.Context, client *http.Client, rawURL, adminKey string, req BundleExportRequest) ([]byte, error) {
+	if err := ValidateSecureURL(rawURL, "pulling a bundle"); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Passphrase) == "" {
+		return nil, fmt.Errorf("a passphrase is required to export a remote bundle")
+	}
+	baseURL, _, err := NormalizeGatewayURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	adminKey = strings.TrimSpace(adminKey)
+	if adminKey == "" {
+		return nil, fmt.Errorf("an admin API key is required to pull a bundle")
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 120 * time.Second}
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("encode bundle request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/admin/bundle", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+adminKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/octet-stream")
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("connect to %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read bundle response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := extractAPIError(body)
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			if msg == "" {
+				msg = "invalid or missing admin API key"
+			}
+			return nil, fmt.Errorf("authentication failed: %s", msg)
+		case http.StatusForbidden:
+			if msg == "" {
+				msg = "bundle export requires an admin API key over HTTPS"
+			}
+			return nil, fmt.Errorf("bundle export refused: %s", msg)
+		case http.StatusNotFound:
+			return nil, fmt.Errorf("the other apx server does not support /admin/bundle yet (update it to a newer build)")
+		default:
+			if msg == "" {
+				msg = strings.TrimSpace(string(body))
+			}
+			return nil, fmt.Errorf("bundle export failed (%s): %s", resp.Status, msg)
+		}
+	}
+	if len(body) == 0 {
+		return nil, fmt.Errorf("bundle export returned an empty bundle")
+	}
+	return body, nil
 }
 
 // ProbeRemoteAPI tests connecting to an existing apx server's /v1/models

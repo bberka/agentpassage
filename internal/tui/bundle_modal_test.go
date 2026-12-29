@@ -1,12 +1,20 @@
 package tui
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/bberka/agentpassage/internal/config"
+	"github.com/bberka/agentpassage/internal/descriptors"
+	"github.com/bberka/agentpassage/internal/gateway"
+	"github.com/bberka/agentpassage/internal/logbuf"
+	"github.com/bberka/agentpassage/internal/secrets"
 )
 
 const (
@@ -527,6 +535,231 @@ func TestBundleModalFitsTerminalAtEveryStep(t *testing.T) {
 		assertFits(t, stripANSI(app.View()), sz)
 		app.Update(tea.KeyMsg{Type: tea.KeyEsc})
 		app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+		app.openBundleModal(bundleModePull)
+		st = app.bundleModal
+		st.urlInput.SetValue("https://host.tailnet.ts.net")
+		st.focus = len(st.formRows()) - 1
+		st.syncFocus()
+		assertFits(t, stripANSI(app.View()), sz)
+		if errMsg := st.errMsg; errMsg != "" {
+			t.Fatalf("%dx%d pull form err=%q", sz.width, sz.height, errMsg)
+		}
+		app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	}
+}
+
+func startBundlePullSourceAPX(t *testing.T, home string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	store := secrets.NewFileOnly(dir)
+	if err := store.Set("deepseek-main", testBundleSecret); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Server.LocalKey = "bundle-admin-key"
+	cfg.Server.APIKeys = []config.ClientKey{
+		{ID: "laptop", Name: "laptop", Key: "bundle-client-key", Role: config.KeyRoleClient},
+	}
+	cfg.Accounts = []config.AccountConfig{
+		{ID: "deepseek-main", Name: "main", Kind: config.KindAPIKey, Backend: "deepseek", Enabled: true, Models: []string{"deepseek-chat"}},
+		{ID: "claude-main", Name: "main", Kind: config.KindACP, Backend: "claude", Enabled: true, Models: []string{"claude-sonnet-4-6"}},
+	}
+	cfg.Normalize()
+	writeBundleTUISourceFixture(t, home, dir)
+	writeBundleTUIMCPFixture(t, home, dir)
+	writeBundleTUITestFile(t, dir, "profiles/claude/main/.credentials.json", `{"token":"claude-file-login"}`)
+	origHome := gateway.BundleExportHomeDir
+	gateway.BundleExportHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { gateway.BundleExportHomeDir = origHome })
+	reg, _ := descriptors.LoadRegistry(dir)
+	srv := gateway.New(dir, cfg, store, reg, logbuf.New(64, "", nil))
+	t.Cleanup(func() { _ = srv.Usage().Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts.URL, "bundle-admin-key"
+}
+
+func TestBundleModalPullFlowMaskingSecretsAndMenuWiring(t *testing.T) {
+	app := newRenderApp(t)
+	app.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	srcHome := t.TempDir()
+	srcURL, adminKey := startBundlePullSourceAPX(t, srcHome)
+	targetHome := t.TempDir()
+	origHome := bundleHomeDir
+	bundleHomeDir = func() (string, error) { return targetHome, nil }
+	t.Cleanup(func() { bundleHomeDir = origHome })
+
+	app.Update(runes("7"))
+	app.settingCursor = settingMaintenance
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	pickMenuItem(t, app, "Backup & transfer")
+	if !menuHasLabel(app, "Pull encrypted bundle") {
+		t.Fatalf("Backup & transfer menu missing Pull encrypted bundle: %v", menuLabels(app))
+	}
+	pickMenuItem(t, app, "Pull encrypted bundle")
+	if app.modal != modalBundle || app.bundleModal == nil || app.bundleModal.mode != bundleModePull {
+		t.Fatalf("pull modal not opened: modal=%v state=%+v", app.modal, app.bundleModal)
+	}
+	st := app.bundleModal
+	if st.sections["logins"] || st.fullProfile || st.applyMCP || st.syncProfiles {
+		t.Fatal("pull defaults must keep logins, full profile, MCP apply and profile sync off")
+	}
+	if st.keyInput.EchoMode != textinput.EchoPassword || st.passInput.EchoMode != textinput.EchoPassword {
+		t.Fatal("admin key and passphrase inputs must be masked")
+	}
+
+	// Reject a plain remote HTTP URL before sending the admin key or passphrase.
+	st.urlInput.SetValue("http://192.168.1.9:8787")
+	st.keyInput.SetValue(adminKey)
+	st.passInput.SetValue(testBundlePassphrase)
+	st.focus = len(st.formRows()) - 1
+	st.syncFocus()
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if st.errMsg == "" || !strings.Contains(st.errMsg, "https://") {
+		t.Fatalf("expected https error, got %q", st.errMsg)
+	}
+	assertBundleNoSecretLeak(t, app, adminKey)
+
+	// A failed pull (bad admin key) clears both the admin key and passphrase.
+	st.urlInput.SetValue(srcURL)
+	st.keyInput.SetValue("wrong-admin-key")
+	st.passInput.SetValue(testBundlePassphrase)
+	st.pathInput.SetValue("")
+	st.focus = len(st.formRows()) - 1
+	st.syncFocus()
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected pull command for bad key")
+	}
+	_, _ = app.Update(cmd())
+	if st.errMsg == "" || st.loading {
+		t.Fatalf("bad key pull: err=%q loading=%v", st.errMsg, st.loading)
+	}
+	if st.keyInput.Value() != "" || st.passInput.Value() != "" {
+		t.Fatal("secrets not cleared after failed pull")
+	}
+	assertBundleNoSecretLeak(t, app, adminKey, "wrong-admin-key")
+
+	// Pull to disk and inspect the preview; cancel without writing files.
+	outPath := filepath.Join(t.TempDir(), "pulled.apxbundle")
+	st.pathInput.SetValue(outPath)
+	st.urlInput.SetValue(srcURL)
+	st.keyInput.SetValue(adminKey)
+	st.passInput.SetValue(testBundlePassphrase)
+	st.focus = len(st.formRows()) - 1
+	st.syncFocus()
+	view := stripANSI(app.View())
+	for _, want := range []string{"Bundle Pull", "Admin keys can run ACP/CLI agents on the host"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("pull form missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, adminKey) || strings.Contains(view, testBundlePassphrase) {
+		t.Fatalf("admin key or passphrase rendered in plaintext:\n%s", view)
+	}
+	_, cmd = app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected pull command")
+	}
+	_, _ = app.Update(cmd())
+	if st.loading || st.step != bundleStepPreview || st.errMsg != "" {
+		t.Fatalf("pull preview failed: loading=%v step=%v err=%q", st.loading, st.step, st.errMsg)
+	}
+	if st.keyInput.Value() != "" || st.passInput.Value() != "" {
+		t.Fatal("secrets not cleared after pull")
+	}
+	if _, err := os.Stat(outPath); err != nil {
+		t.Fatalf("pulled bundle not saved: %v", err)
+	}
+	assertBundleNoSecretLeak(t, app, adminKey)
+	preview := stripANSI(app.View())
+	for _, want := range []string{"Saved encrypted bundle to ", "Bundle: ", "Sections:", "MCP config apply: off", "Profile sync after import: off"} {
+		if !strings.Contains(preview, want) {
+			t.Fatalf("pull preview missing %q:\n%s", want, preview)
+		}
+	}
+	app.Update(runes("n"))
+	if app.bundleModal != nil || (app.modal != modalNone && app.modal != modalMenu) {
+		t.Fatalf("cancel left modal=%v state=%v", app.modal, app.bundleModal)
+	}
+	if _, err := os.Stat(filepath.Join(targetHome, ".agents", "AGENTS.md")); err == nil {
+		t.Fatal("cancel wrote imported files")
+	}
+
+	// Pull with MCP apply, profile sync, overwrite conflict and confirm.
+	app.openBundleModal(bundleModePull)
+	st = app.bundleModal
+	for i, r := range st.formRows() {
+		switch {
+		case r.kind == bundleRowConflict:
+			st.focus = i
+		}
+	}
+	st.syncFocus()
+	app.Update(runes(" ")) // cycle conflict mode skip -> overwrite
+	if bundleConflictName(st.conflict) != "overwrite" {
+		t.Fatalf("conflict = %s, want overwrite", bundleConflictName(st.conflict))
+	}
+	if !setBundleImportFocus(st, bundleRowApplyMCP) {
+		t.Fatal("apply MCP toggle missing")
+	}
+	app.Update(runes(" "))
+	if !setBundleImportFocus(st, bundleRowSyncProfiles) {
+		t.Fatal("sync profiles toggle missing")
+	}
+	app.Update(runes(" "))
+	// Exclude usage so the test does not rename the live usage file open on Windows.
+	for i, r := range st.formRows() {
+		if r.kind == bundleRowSection && r.section == "usage" {
+			st.focus = i
+		}
+	}
+	st.syncFocus()
+	app.Update(runes(" "))
+	st.urlInput.SetValue(srcURL)
+	st.keyInput.SetValue(adminKey)
+	st.passInput.SetValue(testBundlePassphrase)
+	st.pathInput.SetValue("")
+	st.focus = len(st.formRows()) - 1
+	st.syncFocus()
+	_, cmd = app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected pull+import command")
+	}
+	_, _ = app.Update(cmd())
+	if st.step != bundleStepPreview || st.errMsg != "" {
+		t.Fatalf("pull+import preview failed: step=%v err=%q", st.step, st.errMsg)
+	}
+	preview = stripANSI(app.View())
+	for _, want := range []string{"MCP config apply: on", "servers: add: local, remote", "Profile sync after import: on"} {
+		if !strings.Contains(preview, want) {
+			t.Fatalf("pull+import preview missing %q:\n%s", want, preview)
+		}
+	}
+	assertBundleNoSecretLeak(t, app, adminKey)
+	if bundleFixtureExistsTUI(targetHome, ".config/opencode/opencode.json") || bundleFixtureExistsTUI(targetHome, ".codex/config.toml") {
+		t.Fatal("preview wrote an MCP config")
+	}
+	app.Update(runes("y"))
+	if st.step != bundleStepSummary || st.errMsg != "" {
+		t.Fatalf("pull+import apply failed: step=%v err=%q", st.step, st.errMsg)
+	}
+	summary := stripANSI(app.View())
+	for _, want := range []string{"Bundle Import Complete", "Import complete.", "MCP configs updated: 2 file(s)", "Profile sync: linked"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("pull+import summary missing %q:\n%s", want, summary)
+		}
+	}
+	if !bundleFixtureExistsTUI(targetHome, ".config/opencode/opencode.json") || !bundleFixtureExistsTUI(targetHome, ".codex/config.toml") {
+		t.Fatal("pull+import did not write MCP configs")
+	}
+	if got, err := app.srv.Secrets().Get("deepseek-main"); err != nil || got != testBundleSecret {
+		t.Fatalf("pulled secret = %q, %v", got, err)
+	}
+	assertBundleNoSecretLeak(t, app, adminKey)
+	if st.keyInput.Value() != "" || st.passInput.Value() != "" {
+		t.Fatal("secrets not cleared after apply")
 	}
 }
 

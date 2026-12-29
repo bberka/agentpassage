@@ -610,6 +610,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case deviceSetupFetchedMsg:
 		return a.handleDeviceSetupFetched(msg)
 
+	case bundlePullDoneMsg:
+		return a.handleBundlePullDone(msg)
+
 	case deviceSetupKeysMsg:
 		return a.handleDeviceSetupKeys(msg)
 

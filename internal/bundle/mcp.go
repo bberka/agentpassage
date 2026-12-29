@@ -618,7 +618,7 @@ func (p *MCPPlan) Lines(enabled bool) []string {
 			lines = append(lines, fmt.Sprintf("      servers: %s", detail))
 		}
 		if t.Backup != "" {
-			lines = append(lines, fmt.Sprintf("      backup: %s.apx.bak (before changes)", t.RelPath))
+			lines = append(lines, fmt.Sprintf("      backup: %s (before changes)", filepath.Base(t.Backup)))
 		}
 	}
 	if p != nil {
