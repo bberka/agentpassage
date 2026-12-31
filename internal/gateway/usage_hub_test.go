@@ -273,3 +273,39 @@ func TestUsageHubCustomDropdowns(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageHubLayoutControlsAndQuotaRows(t *testing.T) {
+	now := time.Now()
+	srv := mediaGatewayServer(t, t.TempDir(), &now)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /usage status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+
+	for _, want := range []string{
+		"const QUOTA_PAGE_SIZE = 10;",
+		"function quotaGridCols()",
+		"function quotaPageSize()",
+		"const pageSize = quotaPageSize();",
+		".quota-actions { display: flex; flex-wrap: nowrap;",
+		".table-toolbar {\n    display: flex;\n    flex-wrap: nowrap;",
+		"flex: 0 1 14rem;",
+		".glossary {\n    display: block;",
+		"border-top: 1px solid var(--line);",
+		"window.addEventListener('resize'",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /usage missing layout piece %q", want)
+		}
+	}
+	if strings.Contains(html, "width: min(100%, 14rem);") {
+		t.Error("GET /usage still uses width: min(100%, 14rem) inside flex toolbars")
+	}
+	if strings.Contains(html, "const QUOTA_PAGE_SIZE = 8;") {
+		t.Error("GET /usage still hardcodes QUOTA_PAGE_SIZE = 8")
+	}
+}
