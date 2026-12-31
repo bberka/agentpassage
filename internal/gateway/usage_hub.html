@@ -397,11 +397,8 @@
 
   /* Glossary / Metric hints strip */
   .glossary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 18px;
-    padding: 9px 14px;
+    display: block;
+    padding: 10px 16px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--paper);
@@ -416,18 +413,22 @@
     list-style: none;
     user-select: none;
   }
+  .glossary summary:hover { color: var(--ink); }
   .glossary summary::-webkit-details-marker { display: none; }
   .glossary summary::before { content: "▸ "; color: var(--accent); }
   .glossary[open] summary::before { content: "▾ "; }
   .glossary-grid {
     width: 100%;
-    margin-top: 10px;
+    margin: 10px 0 0;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px 18px;
+    gap: 12px 20px;
   }
-  .glossary-grid dt { color: var(--ink); font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
-  .glossary-grid dd { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .glossary-grid dt { color: var(--ink); font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .glossary-grid dd { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .glossary-grid code { color: var(--ink); background: var(--wash); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
 
   /* Panels */
   .panel {
@@ -448,9 +449,9 @@
   .section-head button { min-height: 32px; padding: 4px 10px; font-size: 12px; }
 
   /* Quotas */
-  .quota-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
-  .quota-actions input { width: min(100%, 14rem); min-height: 32px; padding: 4px 10px; font-size: 13px; }
-  .quota-pages { display: flex; gap: 6px; }
+  .quota-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; max-width: 100%; }
+  .quota-actions input { width: 14rem; flex: 0 1 14rem; max-width: 100%; min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  .quota-pages { display: flex; gap: 6px; flex-shrink: 0; }
   .quota-pages button[aria-disabled="true"] { opacity: .45; cursor: default; }
   .q-grid {
     display: grid;
@@ -539,14 +540,16 @@
   .breakdown-nav button[aria-pressed="true"] { color: #06140f; background: var(--accent); border-color: var(--accent); }
   .table-toolbar {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 8px;
+    max-width: 100%;
   }
-  .table-toolbar input[type="search"] { width: min(100%, 14rem); min-height: 32px; padding: 4px 10px; font-size: 13px; }
+  .table-toolbar input[type="search"] { width: 14rem; flex: 0 1 14rem; max-width: 100%; min-height: 32px; padding: 4px 10px; font-size: 13px; }
   .table-toolbar select { min-height: 32px; padding: 4px 8px; font-size: 12px; }
-  .table-toolbar button { min-height: 32px; padding: 4px 10px; font-size: 12px; }
-  .filter-meta { color: var(--muted); font-size: 12px; font-family: var(--mono); white-space: nowrap; }
+  .table-toolbar .dd-trigger { min-height: 32px; padding: 4px 10px 4px 11px; font-size: 12px; }
+  .table-toolbar button { min-height: 32px; padding: 4px 10px; font-size: 12px; flex-shrink: 0; }
+  .filter-meta { color: var(--muted); font-size: 12px; font-family: var(--mono); white-space: nowrap; flex-shrink: 0; }
 
   /* Tables with sticky header & sticky first column */
   .table-wrap {
@@ -677,8 +680,8 @@
     .chart { grid-template-rows: 136px auto; }
     th:first-child, td:first-child { padding-left: 14px; max-width: 170px; }
     th:last-child, td:last-child { padding-right: 14px; }
-    .table-toolbar { width: 100%; }
-    .table-toolbar input[type="search"] { flex: 1 1 140px; width: auto; }
+    .quota-actions, .table-toolbar { flex-wrap: wrap; width: 100%; }
+    .quota-actions input, .table-toolbar input[type="search"] { flex: 1 1 140px; width: auto; }
   }
   @media (max-width: 440px) {
     .metrics { grid-template-columns: 1fr; }
@@ -942,7 +945,21 @@ let breakdown = 'acct';
 let chartMarkup = '';
 let quotaPage = 0;
 
-const QUOTA_PAGE_SIZE = 8;
+const QUOTA_PAGE_SIZE = 10;
+const QUOTA_ROWS = 2;
+let lastQuotaCols = 0;
+function quotaGridCols() {
+  const grid = $('quotaGrid');
+  if (!grid || !grid.isConnected) return 0;
+  const tpl = getComputedStyle(grid).gridTemplateColumns || '';
+  return tpl.trim() ? tpl.trim().split(/\s+/).filter(Boolean).length : 0;
+}
+function quotaPageSize() {
+  const cols = quotaGridCols();
+  if (cols < 1) return QUOTA_PAGE_SIZE;
+  lastQuotaCols = cols;
+  return cols === 1 ? 6 : cols * QUOTA_ROWS;
+}
 const ROW_LIMIT = { acct: 8, model: 8, key: 8, proj: 8, recent: 10 };
 const expanded = { acct: false, model: false, key: false, proj: false, recent: false };
 const sortState = {
@@ -1275,10 +1292,11 @@ function renderQuotas() {
   const matches = query ? accounts.filter(q =>
     [q.account_name, q.backend].some(value => (value || '').toLowerCase().includes(query))
   ) : accounts;
-  const lastPage = Math.max(0, Math.ceil(matches.length / QUOTA_PAGE_SIZE) - 1);
+  const pageSize = quotaPageSize();
+  const lastPage = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
   quotaPage = Math.min(quotaPage, lastPage);
-  const start = quotaPage * QUOTA_PAGE_SIZE;
-  const end = Math.min(start + QUOTA_PAGE_SIZE, matches.length);
+  const start = quotaPage * pageSize;
+  const end = Math.min(start + pageSize, matches.length);
   const range = lastPage ? (start + 1) + '–' + end + ' of ' : '';
   const noun = query ? (matches.length === 1 ? ' match' : ' matches')
     : (matches.length === 1 ? ' account' : ' accounts');
@@ -1818,6 +1836,10 @@ $('recentReset').onclick = resetRecentFilters;
     quotaPage += step;
     renderQuotas();
   };
+});
+window.addEventListener('resize', () => {
+  const cols = quotaGridCols();
+  if (cols > 0 && cols !== lastQuotaCols && lastQuota) renderQuotas();
 });
 const chartButtons = document.querySelectorAll('[data-chart]');
 chartButtons.forEach(button => {
