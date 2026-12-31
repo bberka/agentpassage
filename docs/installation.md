@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/bberka/agentpassage/main/install.sh
 irm https://raw.githubusercontent.com/bberka/agentpassage/main/install.ps1 | iex
 ```
 
-Both scripts require Go 1.24+, build a static binary, install it into your user bin directory (`~/.local/bin/apx` on Linux/macOS, `%LOCALAPPDATA%\apx\bin\apx.exe` on Windows), and restart the `apx` background service automatically if already installed.
+On Windows, `install.ps1` refreshes `PATH` and downloads a temporary Go toolchain automatically if Go 1.24+ isn't found. On Linux/macOS, `install.sh` requires Go 1.24+. Both build a static binary, install it into your user bin directory (`~/.local/bin/apx` on Linux/macOS, `%LOCALAPPDATA%\apx\bin\apx.exe` on Windows), and restart the `apx` background service automatically if already installed.
 
 ## Build from a local clone
 
